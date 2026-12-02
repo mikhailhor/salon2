@@ -3,6 +3,7 @@ import { useData } from "@/context/DataContext";
 import { SectionLabel, GoldButton } from "@/components/primitives";
 import BeforeAfterSlider from "@/components/ui/BeforeAfterSlider";
 import { cn } from "@/utils/cn";
+import { mainCategories, itemBelongsToCategory } from "@/lib/categories";
 import { MEDIA_TYPE_LABEL } from "@/constants/lookbookFilters";
 
 interface Props {
@@ -11,7 +12,7 @@ interface Props {
 
 export default function LookbookSection({ onOpenGallery }: Props) {
   const { categories, lookbook } = useData();
-  const mainCats = useMemo(() => categories.filter((c) => !c.parentId && c.isActive).sort((a, b) => a.order - b.order), [categories]);
+  const mainCats = useMemo(() => mainCategories(categories), [categories]);
   const [selectedCat, setSelectedCat] = useState<string>(() => mainCats[0]?.id ?? "");
 
   // update when cats load
@@ -21,7 +22,7 @@ export default function LookbookSection({ onOpenGallery }: Props) {
 
   const previewItem = useMemo(() => {
     if (!selectedCat) return null;
-    const items = lookbook.filter((l) => l.isActive && (l.categoryId === selectedCat || categories.find((c) => c.id === l.subCategoryId)?.parentId === selectedCat)).sort((a, b) => a.order - b.order);
+    const items = lookbook.filter((l) => l.isActive && itemBelongsToCategory(categories, l.categoryId, l.subCategoryId, selectedCat)).sort((a, b) => a.order - b.order);
     if (items.length === 0) return null;
     // ترجیح: اول beforeAfter، بعد single، بعد video؛ در صورت نبود، اولین آیتم
     const beforeAfter = items.find((i) => i.mediaType === "beforeAfter" && i.beforeImage && i.afterImage);

@@ -2,7 +2,21 @@ import type { LookbookItem, Service, ServiceCategory, Specialist, SiteSection, S
 import { IMAGES, MEDIA } from "@/data/salon";
 
 export function seedCategories(): ServiceCategory[] {
+  // ترتیب رسمی دسته‌های اصلی سایت (۸ دسته):
+  // ۱- لاین تخصصی پیگمنتیشن ابرو  ۲- رنگ مو  ۳- کوتاهی اختصاصی  ۴- لاین شنیون و استایل
+  // ۵- بافت مو  ۶- ناخن  ۷- بن مژه و خط چشم دائم  ۸- شیدینگ و رژ لب دائم
   const cats: Omit<ServiceCategory, "order">[] = [
+    {
+      id: "cat_brow_pigmentation",
+      slug: "brow-pigmentation",
+      nameFa: "لاین تخصصی پیگمنتیشن ابرو",
+      nameEn: "Brow Pigmentation",
+      descriptionFa: "کامل‌ترین لاین پیگمنتیشن ابرو با تکنیک‌های روز دنیا",
+      descriptionEn: "Advanced brow pigmentation atelier",
+      image: IMAGES.pigCover,
+      parentId: null,
+      isActive: true,
+    },
     {
       id: "cat_hair_color",
       slug: "hair-color",
@@ -28,8 +42,8 @@ export function seedCategories(): ServiceCategory[] {
     {
       id: "cat_hair_styling",
       slug: "hair-styling",
-      nameFa: "شنیون و استایل مو",
-      nameEn: "Hair Styling",
+      nameFa: "لاین شنیون و استایل",
+      nameEn: "Blowout & Styling Line",
       descriptionFa: "شنیون عروس، استایل ادیتوریال و براشینگ حرفه‌ای",
       descriptionEn: "Bridal updos and editorial styling",
       image: IMAGES.styleCover,
@@ -80,41 +94,9 @@ export function seedCategories(): ServiceCategory[] {
       parentId: null,
       isActive: true,
     },
-    {
-      id: "cat_brow_pigmentation",
-      slug: "brow-pigmentation",
-      nameFa: "لاین تخصصی پیگمنتیشن ابرو",
-      nameEn: "Brow Pigmentation",
-      descriptionFa: "کامل‌ترین لاین پیگمنتیشن ابرو با تکنیک‌های روز دنیا",
-      descriptionEn: "Advanced brow pigmentation atelier",
-      image: IMAGES.pigCover,
-      parentId: null,
-      isActive: true,
-    },
-    {
-      id: "cat_lash_lift",
-      slug: "lash-lift",
-      nameFa: "لیفت مژه",
-      nameEn: "Lash Lift",
-      descriptionFa: "لیفت، لمینت و کراتینه مژه برای فر طبیعی و جذاب",
-      descriptionEn: "Lash lift and lamination",
-      image: IMAGES.lashLiftCover,
-      parentId: null,
-      isActive: true,
-    },
-    {
-      id: "cat_lash_ext",
-      slug: "lash-extension",
-      nameFa: "اکستنشن مژه",
-      nameEn: "Lash Extension",
-      descriptionFa: "اکستنشن کلاسیک، والیوم و مگاوالیوم",
-      descriptionEn: "Classic, volume and mega volume extensions",
-      image: IMAGES.lashExtCover,
-      parentId: null,
-      isActive: true,
-    },
   ];
 
+  // زیردسته‌ها — لاین مژه (لیفت و اکستنشن) هم اکنون زیر لاین تخصصی پیگمنتیشن ابرو قرار دارد
   const subCats: Omit<ServiceCategory, "order">[] = [
     { id: "sub_phi_brows", slug: "phibrows", nameFa: "فیبروز ابرو", nameEn: "PhiBrows", descriptionFa: "فیبروز با متد آکادمی فی", descriptionEn: "PhiBrows technique", image: IMAGES.pigHero, parentId: "cat_brow_pigmentation", isActive: true },
     { id: "sub_microblading", slug: "microblading", nameFa: "میکروبلیدینگ", nameEn: "Microblading", descriptionFa: "میکروبلیدینگ دستی با ظرافت تار به تار", descriptionEn: "Handmade microblading", image: IMAGES.pigResultA, parentId: "cat_brow_pigmentation", isActive: true },
@@ -122,6 +104,8 @@ export function seedCategories(): ServiceCategory[] {
     { id: "sub_brow_shading", slug: "brow-shading", nameFa: "شیدینگ ابرو", nameEn: "Brow Shading", descriptionFa: "سایه پودری نرم و طبیعی", descriptionEn: "Powder shading", image: IMAGES.pigBeforeAfterDetail, parentId: "cat_brow_pigmentation", isActive: true },
     { id: "sub_nano_brows", slug: "nano-brows", nameFa: "نانو بروز", nameEn: "Nano Brows", descriptionFa: "تارهای نانویی فوق ظریف با ماندگاری بالا", descriptionEn: "Ultra-fine nano strokes", image: IMAGES.pigNaturalC, parentId: "cat_brow_pigmentation", isActive: true },
     { id: "sub_combination", slug: "combination-brows", nameFa: "تکنیک ترکیبی ابرو", nameEn: "Combination Brows", descriptionFa: "ترکیب میکروبلیدینگ و شیدینگ", descriptionEn: "Microblading + shading combo", image: IMAGES.pigCompareFull, parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "cat_lash_lift", slug: "lash-lift", nameFa: "لیفت مژه", nameEn: "Lash Lift", descriptionFa: "لیفت، لمینت و کراتینه مژه برای فر طبیعی و جذاب", descriptionEn: "Lash lift and lamination", image: IMAGES.lashLiftCover, parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "cat_lash_ext", slug: "lash-extension", nameFa: "اکستنشن مژه", nameEn: "Lash Extension", descriptionFa: "اکستنشن کلاسیک، والیوم و مگاوالیوم", descriptionEn: "Classic, volume and mega volume extensions", image: IMAGES.lashExtCover, parentId: "cat_brow_pigmentation", isActive: true },
   ];
 
   const all = [...cats, ...subCats].map((c, idx) => ({ ...c, order: idx + 1 }));
@@ -172,13 +156,14 @@ export function seedServices(): Service[] {
     { id: "svc_combo", slug: "combo-brows-service", nameFa: "تکنیک ترکیبی ابرو", nameEn: "Combination Brows", categoryId: "cat_brow_pigmentation", subCategoryId: "sub_combination", description: "ترکیب تار و سایه برای عمق طبیعی", image: IMAGES.pigCompareFull, gallery: PIG_GALLERY, durationMinutes: 150, price: 5800000, priceType: "fixed", depositEnabled: true, depositType: "percent", depositValue: 30, bookingEnabled: true, order: 25, isActive: true, featured: true },
 
     // Lash Lift
-    { id: "svc_lash_lift", slug: "lash-lift-service", nameFa: "لیفت مژه", nameEn: "Lash Lift", categoryId: "cat_lash_lift", description: "فر مژه با کراتین", image: IMAGES.lashLiftCover, gallery: [IMAGES.lashLiftResult, MEDIA.lashLiftProcess], durationMinutes: 60, price: 1500000, priceType: "fixed", depositEnabled: false, depositType: "fixed", depositValue: 0, bookingEnabled: true, order: 26, isActive: true },
-    { id: "svc_lash_laminate", slug: "lash-lamination", nameFa: "لمینت مژه", nameEn: "Lash Lamination", categoryId: "cat_lash_lift", description: "لمینت و رنگ مژه", image: IMAGES.makeup, gallery: [IMAGES.makeup], durationMinutes: 75, price: 1800000, priceType: "fixed", depositEnabled: false, depositType: "fixed", depositValue: 0, bookingEnabled: true, order: 27, isActive: true },
+    // لیفت/لمینت مژه و اکستنشن مژه — زیردسته‌های «لاین تخصصی پیگمنتیشن ابرو»
+    { id: "svc_lash_lift", slug: "lash-lift-service", nameFa: "لیفت مژه", nameEn: "Lash Lift", categoryId: "cat_brow_pigmentation", subCategoryId: "cat_lash_lift", description: "فر مژه با کراتین", image: IMAGES.lashLiftCover, gallery: [IMAGES.lashLiftResult, MEDIA.lashLiftProcess], durationMinutes: 60, price: 1500000, priceType: "fixed", depositEnabled: false, depositType: "fixed", depositValue: 0, bookingEnabled: true, order: 26, isActive: true },
+    { id: "svc_lash_laminate", slug: "lash-lamination", nameFa: "لمینت مژه", nameEn: "Lash Lamination", categoryId: "cat_brow_pigmentation", subCategoryId: "cat_lash_lift", description: "لمینت و رنگ مژه", image: IMAGES.makeup, gallery: [IMAGES.makeup], durationMinutes: 75, price: 1800000, priceType: "fixed", depositEnabled: false, depositType: "fixed", depositValue: 0, bookingEnabled: true, order: 27, isActive: true },
 
     // Lash Extension
-    { id: "svc_classic_ext", slug: "classic-extension", nameFa: "اکستنشن کلاسیک", nameEn: "Classic Extension", categoryId: "cat_lash_ext", description: "تار به تار طبیعی", image: IMAGES.lashExtCover, gallery: [IMAGES.lashExtResult, MEDIA.lashExtProcess1, MEDIA.lashExtProcess2], durationMinutes: 90, price: 2000000, priceType: "fixed", depositEnabled: true, depositType: "percent", depositValue: 20, bookingEnabled: true, order: 28, isActive: true },
-    { id: "svc_volume_ext", slug: "volume-extension", nameFa: "اکستنشن والیوم", nameEn: "Volume Extension", categoryId: "cat_lash_ext", description: "فن 3D تا 6D", image: IMAGES.lashExtCover, gallery: [IMAGES.lashExtResult, MEDIA.lashExtProcess1, MEDIA.lashExtProcess2], durationMinutes: 120, price: 2800000, priceType: "fixed", depositEnabled: true, depositType: "percent", depositValue: 20, bookingEnabled: true, order: 29, isActive: true },
-    { id: "svc_mega_ext", slug: "mega-volume", nameFa: "مگاوالیوم", nameEn: "Mega Volume", categoryId: "cat_lash_ext", description: "پر و مخملی", image: IMAGES.lashExtCover, gallery: [IMAGES.lashExtResult, MEDIA.lashExtProcess1, MEDIA.lashExtProcess2], durationMinutes: 150, price: 3500000, priceType: "fixed", depositEnabled: true, depositType: "percent", depositValue: 25, bookingEnabled: true, order: 30, isActive: true },
+    { id: "svc_classic_ext", slug: "classic-extension", nameFa: "اکستنشن کلاسیک", nameEn: "Classic Extension", categoryId: "cat_brow_pigmentation", subCategoryId: "cat_lash_ext", description: "تار به تار طبیعی", image: IMAGES.lashExtCover, gallery: [IMAGES.lashExtResult, MEDIA.lashExtProcess1, MEDIA.lashExtProcess2], durationMinutes: 90, price: 2000000, priceType: "fixed", depositEnabled: true, depositType: "percent", depositValue: 20, bookingEnabled: true, order: 28, isActive: true },
+    { id: "svc_volume_ext", slug: "volume-extension", nameFa: "اکستنشن والیوم", nameEn: "Volume Extension", categoryId: "cat_brow_pigmentation", subCategoryId: "cat_lash_ext", description: "فن 3D تا 6D", image: IMAGES.lashExtCover, gallery: [IMAGES.lashExtResult, MEDIA.lashExtProcess1, MEDIA.lashExtProcess2], durationMinutes: 120, price: 2800000, priceType: "fixed", depositEnabled: true, depositType: "percent", depositValue: 20, bookingEnabled: true, order: 29, isActive: true },
+    { id: "svc_mega_ext", slug: "mega-volume", nameFa: "مگاوالیوم", nameEn: "Mega Volume", categoryId: "cat_brow_pigmentation", subCategoryId: "cat_lash_ext", description: "پر و مخملی", image: IMAGES.lashExtCover, gallery: [IMAGES.lashExtResult, MEDIA.lashExtProcess1, MEDIA.lashExtProcess2], durationMinutes: 150, price: 3500000, priceType: "fixed", depositEnabled: true, depositType: "percent", depositValue: 25, bookingEnabled: true, order: 30, isActive: true },
   ];
   return services;
 }
@@ -199,7 +184,7 @@ export function seedSpecialists(): Specialist[] {
     { id: "sp_1", name: "لیندا جعفرپناه", role: "موسس و مدیر هنری", bio: "بنیان‌گذار لیندا، متخصص پیگمنتیشن و رنگ با ۱۵ سال تجربه بین‌المللی.", image: IMAGES.brandModel, categoryIds: ["cat_brow_pigmentation", "cat_hair_color", "cat_lash_line", "cat_lip_blush"], isActive: true, workingHours: makeHours(), capacityPerSlot: 1 },
     { id: "sp_2", name: "سارا رحیمی", role: "آتلیه رنگ", bio: "بالیاژ و لایت تخصصی، مدرس بین‌المللی رنگ.", image: IMAGES.color, categoryIds: ["cat_hair_color", "cat_hair_styling"], isActive: true, workingHours: makeHours([0]), capacityPerSlot: 1 },
     { id: "sp_3", name: "نگار عباسی", role: "استایلیست مو", bio: "کوتاهی و شنیون عروس، برنده جشنواره استایل ۱۴۰۲.", image: IMAGES.hair, categoryIds: ["cat_hair_cut", "cat_hair_styling", "cat_braids"], isActive: true, workingHours: makeHours(), capacityPerSlot: 1 },
-    { id: "sp_4", name: "آوا کریمی", role: "ناخن و مژه", bio: "ناخن‌کار حرفه‌ای و مژه‌کار والیوم.", image: IMAGES.nails, categoryIds: ["cat_nail", "cat_lash_ext", "cat_lash_lift"], isActive: true, workingHours: makeHours(), capacityPerSlot: 2 },
+    { id: "sp_4", name: "آوا کریمی", role: "ناخن و مژه", bio: "ناخن‌کار حرفه‌ای و مژه‌کار والیوم.", image: IMAGES.nails, categoryIds: ["cat_nail", "cat_brow_pigmentation", "cat_lash_lift", "cat_lash_ext"], isActive: true, workingHours: makeHours(), capacityPerSlot: 2 },
   ];
 }
 
@@ -218,13 +203,13 @@ export function seedLookbook(): LookbookItem[] {
     { id: "lb_6", titleFa: "مانیکور شامپاین", description: "کاشت ژل با طراحی مینیمال", categoryId: "cat_nail", serviceName: "کاشت ژل", serviceId: "svc_gel_ext", mediaType: "single", image: IMAGES.nailCover, featured: false, isActive: true, order: 6, createdAt: new Date().toISOString() },
     { id: "lb_7", titleFa: "جلسه بن مژه", description: "ویدیویی از لحظه‌های جلسه بن مژه", categoryId: "cat_lash_line", serviceName: "بن مژه", serviceId: "svc_ben_moje", mediaType: "video", videoUrl: MEDIA.bonProcess, featured: true, isActive: true, order: 7, createdAt: new Date().toISOString() },
     { id: "lb_8", titleFa: "رژ لب دائم", description: "شیدینگ لب نود", categoryId: "cat_lip_blush", serviceName: "شیدینگ لب", serviceId: "svc_lip_blush", mediaType: "single", image: IMAGES.lipCover, featured: false, isActive: true, order: 8, createdAt: new Date().toISOString() },
-    { id: "lb_9", titleFa: "لیفت مژه", description: "لیفت و لمینت مژه — قبل، حین و بعد", categoryId: "cat_lash_lift", serviceName: "لیفت مژه", serviceId: "svc_lash_lift", mediaType: "single", image: IMAGES.lashLiftResult, featured: false, isActive: true, order: 9, createdAt: new Date().toISOString() },
-    { id: "lb_10", titleFa: "اکستنشن والیوم", description: "نتیجه قبل و بعد اکستنشن والیوم", categoryId: "cat_lash_ext", serviceName: "اکستنشن والیوم", serviceId: "svc_volume_ext", mediaType: "single", image: IMAGES.lashExtResult, featured: true, isActive: true, order: 10, createdAt: new Date().toISOString() },
+    { id: "lb_9", titleFa: "لیفت مژه", description: "لیفت و لمینت مژه — قبل، حین و بعد", categoryId: "cat_brow_pigmentation", subCategoryId: "cat_lash_lift", serviceName: "لیفت مژه", serviceId: "svc_lash_lift", mediaType: "single", image: IMAGES.lashLiftResult, featured: false, isActive: true, order: 9, createdAt: new Date().toISOString() },
+    { id: "lb_10", titleFa: "اکستنشن والیوم", description: "نتیجه قبل و بعد اکستنشن والیوم", categoryId: "cat_brow_pigmentation", subCategoryId: "cat_lash_ext", serviceName: "اکستنشن والیوم", serviceId: "svc_volume_ext", mediaType: "single", image: IMAGES.lashExtResult, featured: true, isActive: true, order: 10, createdAt: new Date().toISOString() },
     { id: "lb_11", titleFa: "رنگ مو ویدیو", description: "پروسه بالیاژ از نزدیک — ویدیو", categoryId: "cat_hair_color", serviceName: "بالیاژ", serviceId: "svc_bal", mediaType: "video", videoUrl: MEDIA.colorSilverStreaks, featured: false, isActive: true, order: 11, createdAt: new Date().toISOString() },
     { id: "lb_12", titleFa: "بافت هلندی", description: "بافت کف سر هلندی — نمای سینمایی", categoryId: "cat_braids", serviceName: "بافت کف سر", serviceId: "svc_cornrows", mediaType: "single", image: IMAGES.baftCover, featured: false, isActive: true, order: 12, createdAt: new Date().toISOString() },
-    { id: "lb_13", titleFa: "پروسه لیفت مژه", description: "ویدیوی کوتاه از مراحل لیفت و لمینت مژه", categoryId: "cat_lash_lift", serviceName: "لیفت مژه", serviceId: "svc_lash_lift", mediaType: "video", videoUrl: MEDIA.lashLiftProcess, featured: false, isActive: true, order: 13, createdAt: new Date().toISOString() },
-    { id: "lb_14", titleFa: "پروسه اکستنشن مژه ۱", description: "ویدیوی کوتاه از مراحل اکستنشن مژه", categoryId: "cat_lash_ext", serviceName: "اکستنشن والیوم", serviceId: "svc_volume_ext", mediaType: "video", videoUrl: MEDIA.lashExtProcess1, featured: false, isActive: true, order: 14, createdAt: new Date().toISOString() },
-    { id: "lb_15", titleFa: "پروسه اکستنشن مژه ۲", description: "ویدیوی کوتاه از مراحل اکستنشن مژه", categoryId: "cat_lash_ext", serviceName: "اکستنشن والیوم", serviceId: "svc_volume_ext", mediaType: "video", videoUrl: MEDIA.lashExtProcess2, featured: false, isActive: true, order: 15, createdAt: new Date().toISOString() },
+    { id: "lb_13", titleFa: "پروسه لیفت مژه", description: "ویدیوی کوتاه از مراحل لیفت و لمینت مژه", categoryId: "cat_brow_pigmentation", subCategoryId: "cat_lash_lift", serviceName: "لیفت مژه", serviceId: "svc_lash_lift", mediaType: "video", videoUrl: MEDIA.lashLiftProcess, featured: false, isActive: true, order: 13, createdAt: new Date().toISOString() },
+    { id: "lb_14", titleFa: "پروسه اکستنشن مژه ۱", description: "ویدیوی کوتاه از مراحل اکستنشن مژه", categoryId: "cat_brow_pigmentation", subCategoryId: "cat_lash_ext", serviceName: "اکستنشن والیوم", serviceId: "svc_volume_ext", mediaType: "video", videoUrl: MEDIA.lashExtProcess1, featured: false, isActive: true, order: 14, createdAt: new Date().toISOString() },
+    { id: "lb_15", titleFa: "پروسه اکستنشن مژه ۲", description: "ویدیوی کوتاه از مراحل اکستنشن مژه", categoryId: "cat_brow_pigmentation", subCategoryId: "cat_lash_ext", serviceName: "اکستنشن والیوم", serviceId: "svc_volume_ext", mediaType: "video", videoUrl: MEDIA.lashExtProcess2, featured: false, isActive: true, order: 15, createdAt: new Date().toISOString() },
     { id: "lb_pig_phi", titleFa: "فیبروز ابرو امضایی", description: "تارهای فیبروزی ظریف و پر از فرم با متد فی", categoryId: "cat_brow_pigmentation", subCategoryId: "sub_phi_brows", serviceName: "فیبروز ابرو", serviceId: "svc_phi_brows", mediaType: "single", image: IMAGES.pigHero, featured: false, isActive: true, order: 21, createdAt: new Date().toISOString() },
     { id: "lb_pig_nano", titleFa: "تارهای طبیعی", description: "نانو بروز؛ تارهایی که با ابروی واقعی اشتباه گرفته می‌شوند", categoryId: "cat_brow_pigmentation", subCategoryId: "sub_nano_brows", serviceName: "نانو بروز", serviceId: "svc_nano", mediaType: "single", image: IMAGES.pigNaturalB, featured: false, isActive: true, order: 22, createdAt: new Date().toISOString() },
     { id: "lb_pig_machine", titleFa: "فرم دقیق و پر", description: "پودر بروز با دستگاه؛ خطوط قاطع و حجم یکنواخت", categoryId: "cat_brow_pigmentation", subCategoryId: "sub_machine_brows", serviceName: "میکرو ابرو با دستگاه", serviceId: "svc_machine", mediaType: "single", image: IMAGES.pigResultB, featured: false, isActive: true, order: 23, createdAt: new Date().toISOString() },
@@ -319,7 +304,7 @@ export function migrateLiftLookbook(lookbook: LookbookItem[]): LookbookItem[] {
     const maxOrder = items.reduce((m, l) => Math.max(m, l.order || 0), 0);
     items = [
       ...items,
-      { id: "lb_13", titleFa: "پروسه لیفت مژه", description: "ویدیوی کوتاه از مراحل لیفت و لمینت مژه", categoryId: "cat_lash_lift", serviceName: "لیفت مژه", serviceId: "svc_lash_lift", mediaType: "video", videoUrl: MEDIA.lashLiftProcess, featured: false, isActive: true, order: maxOrder + 1, createdAt: new Date().toISOString() },
+      { id: "lb_13", titleFa: "پروسه لیفت مژه", description: "ویدیوی کوتاه از مراحل لیفت و لمینت مژه", categoryId: "cat_brow_pigmentation", subCategoryId: "cat_lash_lift", serviceName: "لیفت مژه", serviceId: "svc_lash_lift", mediaType: "video", videoUrl: MEDIA.lashLiftProcess, featured: false, isActive: true, order: maxOrder + 1, createdAt: new Date().toISOString() },
     ];
   }
   // ویدیوی پروسه لیفت مژه بدون کاور تصویری: اگر thumbnail قدیمی ذخیره شده باشد پاک می‌شود (idempotent)
@@ -353,8 +338,8 @@ export function migrateExtLookbook(lookbook: LookbookItem[]): LookbookItem[] {
       ? { ...l, mediaType: "single" as const, image: IMAGES.lashExtResult, beforeImage: undefined, afterImage: undefined, videoUrl: undefined, videoThumbnail: undefined }
       : l
   );
-  const want1 = { id: "lb_14", titleFa: "پروسه اکستنشن مژه ۱", description: "ویدیوی کوتاه از مراحل اکستنشن مژه", categoryId: "cat_lash_ext", serviceName: "اکستنشن والیوم", serviceId: "svc_volume_ext", mediaType: "video" as const, videoUrl: MEDIA.lashExtProcess1, featured: false, isActive: true };
-  const want2 = { id: "lb_15", titleFa: "پروسه اکستنشن مژه ۲", description: "ویدیوی کوتاه از مراحل اکستنشن مژه", categoryId: "cat_lash_ext", serviceName: "اکستنشن والیوم", serviceId: "svc_volume_ext", mediaType: "video" as const, videoUrl: MEDIA.lashExtProcess2, featured: false, isActive: true };
+  const want1 = { id: "lb_14", titleFa: "پروسه اکستنشن مژه ۱", description: "ویدیوی کوتاه از مراحل اکستنشن مژه", categoryId: "cat_brow_pigmentation", subCategoryId: "cat_lash_ext", serviceName: "اکستنشن والیوم", serviceId: "svc_volume_ext", mediaType: "video" as const, videoUrl: MEDIA.lashExtProcess1, featured: false, isActive: true };
+  const want2 = { id: "lb_15", titleFa: "پروسه اکستنشن مژه ۲", description: "ویدیوی کوتاه از مراحل اکستنشن مژه", categoryId: "cat_brow_pigmentation", subCategoryId: "cat_lash_ext", serviceName: "اکستنشن والیوم", serviceId: "svc_volume_ext", mediaType: "video" as const, videoUrl: MEDIA.lashExtProcess2, featured: false, isActive: true };
   if (!items.some((l) => l.id === "lb_14") || !items.some((l) => l.id === "lb_15")) {
     let maxOrder = items.reduce((m, l) => Math.max(m, l.order || 0), 0);
     if (!items.some((l) => l.id === "lb_14")) items = [...items, { ...want1, order: (maxOrder += 1), createdAt: new Date().toISOString() }];
@@ -1088,4 +1073,105 @@ export function migrateColorLookbook(lookbook: LookbookItem[]): LookbookItem[] {
     }
   }
   return items;
+}
+
+// ---- مهاجرت ساختار دسته‌بندی‌ها (لاین مژه → زیردسته‌ی لاین پیگمنتیشن ابرو) ----
+// داده‌ی قدیمی در localStorage ممکن است هنوز «لیفت مژه» و «اکستنشن مژه» را به‌عنوان
+// دسته‌ی اصلی داشته باشد؛ با این توابع (idempotent) ساختار جدید بر آن اعمال می‌شود:
+//   ۱- لاین تخصصی پیگمنتیشن ابرو (زیردسته‌ها: فیبروز، میکروبلیدینگ، میکرو با دستگاه،
+//      شیدینگ، نانو، ترکیبی، لیفت مژه، اکستنشن مژه)
+//   ۲- رنگ مو   ۳- کوتاهی اختصاصی   ۴- لاین شنیون و استایل   ۵- بافت مو
+//   ۶- ناخن   ۷- بن مژه و خط چشم دائم   ۸- شیدینگ و رژ لب دائم
+
+export const BROW_LINE_ID = "cat_brow_pigmentation";
+export const LASH_LINE_SUB_IDS = ["cat_lash_lift", "cat_lash_ext"];
+
+const CANONICAL_TOP_ORDER = [
+  "cat_brow_pigmentation",
+  "cat_hair_color",
+  "cat_hair_cut",
+  "cat_hair_styling",
+  "cat_braids",
+  "cat_nail",
+  "cat_lash_line",
+  "cat_lip_blush",
+];
+
+const CANONICAL_BROW_SUBS = [
+  "sub_phi_brows",
+  "sub_microblading",
+  "sub_machine_brows",
+  "sub_brow_shading",
+  "sub_nano_brows",
+  "sub_combination",
+  "cat_lash_lift",
+  "cat_lash_ext",
+];
+
+export function migrateBrowLineCategories(categories: ServiceCategory[]): ServiceCategory[] {
+  // ۱) لیفت/اکستنشن مژه به زیردسته‌ی لاین پیگمنتیشن ابرو تبدیل می‌شوند + تغییر نام لاین شنیون
+  let cats = categories.map((c) => {
+    if (LASH_LINE_SUB_IDS.includes(c.id) && c.parentId !== BROW_LINE_ID) {
+      return { ...c, parentId: BROW_LINE_ID };
+    }
+    if (c.id === "cat_hair_styling" && (c.nameFa === "شنیون و استایل مو" || c.nameFa === "شنیون و استایل")) {
+      return { ...c, nameFa: "لاین شنیون و استایل", nameEn: "Blowout & Styling Line" };
+    }
+    return c;
+  });
+
+  // ۲) اگر رکورد زیردسته‌های مژه در داده‌ی ذخیره‌شده غایب باشد، از سید ساخته می‌شود
+  const present = new Set(cats.map((c) => c.id));
+  const seedCats = seedCategories();
+  for (const id of LASH_LINE_SUB_IDS) {
+    if (!present.has(id)) {
+      const s = seedCats.find((c) => c.id === id);
+      if (s) cats = [...cats, s];
+    }
+  }
+
+  // ۳) ترتیب رسمی دسته‌های اصلی
+  const mains = cats.filter((c) => !c.parentId).slice().sort((a, b) => a.order - b.order);
+  const orderedMains: ServiceCategory[] = [
+    ...(CANONICAL_TOP_ORDER.map((id) => mains.find((c) => c.id === id)).filter(Boolean) as ServiceCategory[]),
+    ...mains.filter((c) => !CANONICAL_TOP_ORDER.includes(c.id)), // دسته‌های تعریف‌شده توسط مدیر، بعد از دسته‌های رسمی
+  ];
+
+  // ۴) ترتیب رسمی زیردسته‌های لاین پیگمنتیشن ابرو
+  const pigSubs = cats.filter((c) => c.parentId === BROW_LINE_ID).slice().sort((a, b) => a.order - b.order);
+  const orderedPigSubs: ServiceCategory[] = [
+    ...(CANONICAL_BROW_SUBS.map((id) => pigSubs.find((c) => c.id === id)).filter(Boolean) as ServiceCategory[]),
+    ...pigSubs.filter((c) => !CANONICAL_BROW_SUBS.includes(c.id)),
+  ];
+
+  const orderMap = new Map<string, number>();
+  orderedMains.forEach((c, i) => orderMap.set(c.id, i + 1));
+  orderedPigSubs.forEach((c, i) => orderMap.set(c.id, orderedMains.length + i + 1));
+
+  return cats.map((c) => (orderMap.has(c.id) ? { ...c, order: orderMap.get(c.id)! } : c));
+}
+
+export function migrateBrowLineServices(services: Service[]): Service[] {
+  return services.map((s) =>
+    LASH_LINE_SUB_IDS.includes(s.categoryId)
+      ? { ...s, categoryId: BROW_LINE_ID, subCategoryId: s.subCategoryId || s.categoryId }
+      : s
+  );
+}
+
+export function migrateBrowLineLookbook(lookbook: LookbookItem[]): LookbookItem[] {
+  return lookbook.map((l) =>
+    LASH_LINE_SUB_IDS.includes(l.categoryId)
+      ? { ...l, categoryId: BROW_LINE_ID, subCategoryId: l.subCategoryId || l.categoryId }
+      : l
+  );
+}
+
+export function migrateBrowLineSpecialists(specialists: Specialist[]): Specialist[] {
+  return specialists.map((sp) => {
+    if (!sp.categoryIds?.some((id) => LASH_LINE_SUB_IDS.includes(id))) return sp;
+    const kept = sp.categoryIds.filter((id) => !LASH_LINE_SUB_IDS.includes(id));
+    const withLine = kept.includes(BROW_LINE_ID) ? kept : [...kept, BROW_LINE_ID];
+    return { ...sp, categoryIds: Array.from(new Set([...withLine, ...LASH_LINE_SUB_IDS])) };
+  });
 }
