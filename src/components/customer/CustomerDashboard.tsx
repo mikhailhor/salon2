@@ -126,7 +126,7 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
           <div className="mt-6 space-y-3 sm:mt-8">
             {myBookings.map((b) => {
               const svc = getServiceById(b.serviceId);
-              const cat = getCategoryById(b.categoryId);
+              const cat = getCategoryById(b.subCategoryId || b.categoryId);
               const sp = specialists.find((s) => s.id === b.specialistId);
               return (
                 <div key={b.id} className="overflow-hidden rounded-2xl border border-white/10 bg-ink-2">

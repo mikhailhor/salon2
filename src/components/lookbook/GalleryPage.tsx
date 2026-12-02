@@ -5,6 +5,7 @@ import BeforeAfterSlider from "@/components/ui/BeforeAfterSlider";
 import { GoldButton, GhostButton } from "@/components/primitives";
 import { cn } from "@/utils/cn";
 import { LOOKBOOK_FILTERS, MEDIA_TYPE_LABEL } from "@/constants/lookbookFilters";
+import { mainCategories, itemBelongsToCategory } from "@/lib/categories";
 import type { LookbookMediaType } from "@/types";
 
 interface Props {
@@ -16,7 +17,7 @@ interface Props {
 export default function GalleryPage({ initialCategory, initialType, onBack }: Props) {
   const { lookbook, categories } = useData();
   const { setBooking, openBooking } = useSalon();
-  const mainCats = useMemo(() => categories.filter((c) => !c.parentId && c.isActive).sort((a, b) => a.order - b.order), [categories]);
+  const mainCats = useMemo(() => mainCategories(categories), [categories]);
 
   const [catFilter, setCatFilter] = useState<string | null>(initialCategory);
   const [typeFilter, setTypeFilter] = useState<"" | LookbookMediaType>(initialType || "");
@@ -43,7 +44,7 @@ export default function GalleryPage({ initialCategory, initialType, onBack }: Pr
   const visible = useMemo(() => {
     return lookbook
       .filter((x) => x.isActive)
-      .filter((x) => !catFilter || x.categoryId === catFilter || categories.find((c) => c.id === x.subCategoryId)?.parentId === catFilter)
+      .filter((x) => !catFilter || itemBelongsToCategory(categories, x.categoryId, x.subCategoryId, catFilter))
       .filter((x) => !typeFilter || x.mediaType === typeFilter)
       .sort((a, b) => a.order - b.order);
   }, [lookbook, catFilter, typeFilter, categories]);

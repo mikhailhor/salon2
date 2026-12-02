@@ -3,23 +3,19 @@ import { useData } from "@/context/DataContext";
 import { SectionLabel } from "@/components/primitives";
 import BeforeAfterSlider from "@/components/ui/BeforeAfterSlider";
 import { cn } from "@/utils/cn";
+import { mainCategories, itemBelongsToCategory } from "@/lib/categories";
 
 export default function NewLookbook() {
   const { lookbook, categories } = useData();
   const [filter, setFilter] = useState<string>("all");
   const [selected, setSelected] = useState<string | null>(null);
 
-  const mainCats = useMemo(() => categories.filter((c) => !c.parentId && c.isActive).sort((a, b) => a.order - b.order), [categories]);
+  const mainCats = useMemo(() => mainCategories(categories), [categories]);
 
   const filtered = useMemo(() => {
     let items = lookbook.filter((l) => l.isActive);
     if (filter !== "all") {
-      items = items.filter((l) => {
-        if (l.categoryId === filter) return true;
-        const sub = categories.find((c) => c.id === l.subCategoryId);
-        if (sub?.parentId === filter) return true;
-        return false;
-      });
+      items = items.filter((l) => itemBelongsToCategory(categories, l.categoryId, l.subCategoryId, filter));
     }
     return items.sort((a, b) => a.order - b.order);
   }, [lookbook, filter, categories]);

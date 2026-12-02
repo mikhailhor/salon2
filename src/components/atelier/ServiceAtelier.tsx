@@ -2,7 +2,8 @@ import { useMemo, useState, useRef } from "react";
 import { useData } from "@/context/DataContext";
 import { useSalon } from "@/context/SalonContext";
 import { SectionLabel } from "@/components/primitives";
-import { formatToman, formatDuration } from "@/lib/format";
+import { formatToman, formatDuration, toFaDigits } from "@/lib/format";
+import { mainCategories, subCategoriesOf, servicesInCategory, groupServicesBySubCategory } from "@/lib/categories";
 import { cn } from "@/utils/cn";
 
 export default function ServiceAtelier() {
@@ -11,22 +12,24 @@ export default function ServiceAtelier() {
   const [activeCat, setActiveCat] = useState<string | null>(null);
   const detailRef = useRef<HTMLDivElement>(null);
 
-  const mainCategories = useMemo(
-    () => categories.filter((c) => !c.parentId && c.isActive).sort((a, b) => a.order - b.order),
-    [categories]
-  );
+  const mainCats = useMemo(() => mainCategories(categories), [categories]);
 
   const activeCategory = activeCat ? categories.find((c) => c.id === activeCat) : null;
-  const subCategories = useMemo(
-    () => (activeCat ? categories.filter((c) => c.parentId === activeCat && c.isActive) : []),
+  const subCats = useMemo(
+    () => (activeCat ? subCategoriesOf(categories, activeCat) : []),
     [categories, activeCat]
   );
 
   const displayedServices = useMemo(() => {
     if (!activeCat) return [];
-    const svc = services.filter((s) => s.categoryId === activeCat || (s.subCategoryId && categories.find((c) => c.id === s.subCategoryId)?.parentId === activeCat)).filter((s) => s.isActive);
-    return svc.sort((a, b) => a.order - b.order);
+    return servicesInCategory(services, categories, activeCat).filter((s) => s.isActive);
   }, [activeCat, services, categories]);
+
+  // خدمات گروه‌بندی‌شده بر اساس زیردسته — سلسله‌مراتب دسته‌بندی در نمایش خدمات
+  const serviceGroups = useMemo(
+    () => (activeCat ? groupServicesBySubCategory(displayedServices, categories, activeCat) : []),
+    [displayedServices, categories, activeCat]
+  );
 
   const handleSelect = (catId: string) => {
     const isActive = activeCat === catId;
@@ -44,19 +47,19 @@ export default function ServiceAtelier() {
             <SectionLabel className="mb-3 text-[11px] sm:mb-4 sm:text-[13px]">آتلیه خدمات</SectionLabel>
             <h2 className="font-serif text-[1.7rem] font-light leading-[1.1] text-ivory sm:text-4xl lg:text-6xl">خدمات تخصصی</h2>
             <p className="mt-3 max-w-xl text-[13px] leading-7 text-ivory-2/90 sm:mt-4 sm:text-sm sm:leading-relaxed">
-              ده آتلیه تخصصی با استاندارد بین‌المللی؛ هر خدمت با مشاوره اختصاصی، مواد اورجینال و گارانتی بازگشت.
+              {toFaDigits(mainCats.length)} آتلیه تخصصی با استاندارد بین‌المللی؛ هر خدمت با مشاوره اختصاصی، مواد اورجینال و گارانتی بازگشت.
             </p>
           </div>
           <div className="flex items-center gap-3 self-start md:self-auto">
-            <span className="hidden text-xs tracking-[0.15em] text-mist sm:inline">۱۰ دسته · {services.filter((s) => s.isActive).length} خدمت فعال</span>
+            <span className="hidden text-xs tracking-[0.15em] text-mist sm:inline">{toFaDigits(mainCats.length)} دسته · {toFaDigits(services.filter((s) => s.isActive).length)} خدمت فعال</span>
             <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-ivory sm:hidden">{services.filter((s) => s.isActive).length} خدمت</span>
           </div>
         </div>
 
         {/* کارت‌ها — روی موبایل ۱ ستون، بعد ۲، ۳، ۵ */}
         <div className="grid grid-cols-1 gap-3 grid-cols-2 sm:gap-4 md:grid-cols-3 lg:grid-cols-5">
-          {mainCategories.map((cat) => {
-            const count = services.filter((s) => s.categoryId === cat.id || categories.find((sc) => sc.id === s.subCategoryId)?.parentId === cat.id).length;
+          {mainCats.map((cat) => {
+            const count = servicesInCategory(services, categories, cat.id).length;
             const isActive = activeCat === cat.id;
             return (
               <button
@@ -128,49 +131,53 @@ export default function ServiceAtelier() {
 
               <div className="p-4 sm:p-6 md:p-8">
                 <p className="text-xs leading-6 text-ivory-2/90 sm:hidden">{activeCategory.descriptionFa}</p>
-                {subCategories.length > 0 && (
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    {subCategories.map((sub) => (
-                      <span key={sub.id} className="rounded-full border border-champagne/20 bg-champagne/10 px-3 py-1.5 text-xs font-medium text-champagne">
-                        {sub.nameFa}
-                      </span>
-                    ))}
-                  </div>
-                )}
 
-                <div className="mt-6 grid gap-3 sm:mt-8 sm:gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {displayedServices.length === 0 ? (
-                    <p className="col-span-full rounded-xl border border-dashed border-white/10 py-12 text-center text-sm text-mist">خدمتی در این دسته ثبت نشده است.</p>
-                  ) : (
-                    displayedServices.map((svc) => (
-                      <div key={svc.id} className="group flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-ink transition-all hover:border-champagne/20 hover:bg-ink-3">
-                        <div className="flex gap-3 p-4">
-                          <img src={svc.image} alt={svc.nameFa} className="h-14 w-14 shrink-0 rounded-xl bg-ink-3 object-contain sm:h-16 sm:w-16" loading="lazy" />
-                          <div className="min-w-0 flex-1">
-                            <h4 className="truncate font-serif text-base text-ivory sm:text-lg">{svc.nameFa}</h4>
-                            <p className="truncate text-[10px] tracking-[0.15em] text-mist uppercase sm:text-[11px]">{svc.nameEn}</p>
-                            <p className="mt-1 line-clamp-2 text-xs leading-6 text-ivory-2/80">{svc.description}</p>
-                          </div>
+                {serviceGroups.length === 0 ? (
+                  <div className="mt-6">
+                    <p className="rounded-xl border border-dashed border-white/10 py-12 text-center text-sm text-mist">خدمتی در این دسته ثبت نشده است.</p>
+                  </div>
+                ) : (
+                  serviceGroups.map((group, gi) => (
+                    <div key={group.sub?.id || `rest-${gi}`} className={cn(gi > 0 && "mt-7 sm:mt-9")}>
+                      {group.label && (
+                        <div className="mb-3 flex items-center gap-3 sm:mb-4">
+                          <span className="h-px flex-1 bg-white/10" />
+                          <span className="text-[11px] font-bold tracking-[0.14em] text-champagne sm:text-xs">{group.label}</span>
+                          <span className="h-px flex-1 bg-white/10" />
                         </div>
-                        <div className="mt-auto flex items-center justify-between border-t border-white/5 bg-ink-2/50 px-4 py-3">
-                          <div>
-                            <p className="text-xs text-champagne">{formatDuration(svc.durationMinutes)}</p>
-                            <p className="text-sm font-bold text-ivory">{formatToman(svc.price)}{svc.priceMax ? ` – ${formatToman(svc.priceMax)}` : ""}</p>
+                      )}
+                      <div className="grid gap-3 sm:gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                        {group.services.map((svc) => (
+                          <div key={svc.id} className="group flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-ink transition-all hover:border-champagne/20 hover:bg-ink-3">
+                            <div className="flex gap-3 p-4">
+                              <img src={svc.image} alt={svc.nameFa} className="h-14 w-14 shrink-0 rounded-xl bg-ink-3 object-contain sm:h-16 sm:w-16" loading="lazy" />
+                              <div className="min-w-0 flex-1">
+                                <h4 className="truncate font-serif text-base text-ivory sm:text-lg">{svc.nameFa}</h4>
+                                <p className="truncate text-[10px] tracking-[0.15em] text-mist uppercase sm:text-[11px]">{svc.nameEn}</p>
+                                <p className="mt-1 line-clamp-2 text-xs leading-6 text-ivory-2/80">{svc.description}</p>
+                              </div>
+                            </div>
+                            <div className="mt-auto flex items-center justify-between border-t border-white/5 bg-ink-2/50 px-4 py-3">
+                              <div>
+                                <p className="text-xs text-champagne">{formatDuration(svc.durationMinutes)}</p>
+                                <p className="text-sm font-bold text-ivory">{formatToman(svc.price)}{svc.priceMax ? ` – ${formatToman(svc.priceMax)}` : ""}</p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => openBooking(svc.id)}
+                                className="min-h-[40px] rounded-full bg-champagne px-5 py-2 text-xs font-bold tracking-[0.12em] text-ink transition-all hover:bg-champagne-2 active:scale-95"
+                              >
+                                رزرو
+                              </button>
+                            </div>
+                            {!svc.bookingEnabled && <p className="bg-amber-500/10 px-4 py-1.5 text-center text-[11px] text-amber-300">رزرو آنلاین غیرفعال — تماس بگیرید</p>}
+                            {svc.depositEnabled && <p className="px-4 pb-2 text-center text-[11px] text-mist">بیعانه: {svc.depositType === "percent" ? `${svc.depositValue}%` : formatToman(svc.depositValue)}</p>}
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => openBooking(svc.id)}
-                            className="min-h-[40px] rounded-full bg-champagne px-5 py-2 text-xs font-bold tracking-[0.12em] text-ink transition-all hover:bg-champagne-2 active:scale-95"
-                          >
-                            رزرو
-                          </button>
-                        </div>
-                        {!svc.bookingEnabled && <p className="bg-amber-500/10 px-4 py-1.5 text-center text-[11px] text-amber-300">رزرو آنلاین غیرفعال — تماس بگیرید</p>}
-                        {svc.depositEnabled && <p className="px-4 pb-2 text-center text-[11px] text-mist">بیعانه: {svc.depositType === "percent" ? `${svc.depositValue}%` : formatToman(svc.depositValue)}</p>}
+                        ))}
                       </div>
-                    ))
-                  )}
-                </div>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           </div>

@@ -6,6 +6,7 @@ import { GoldButton, GhostButton, IconClose, SectionLabel } from "@/components/p
 import { cn } from "@/utils/cn";
 import { JalaliCalendar } from "@/components/ui/JalaliCalendar";
 import { formatToman, calcDeposit, formatDuration, TIME_SLOTS, toFaDigits } from "@/lib/format";
+import { mainCategories, subCategoriesOf, groupServicesBySubCategory } from "@/lib/categories";
 import { toJalaliString } from "@/lib/jalali";
 
 const STEPS = ["دسته‌بندی", "خدمت", "متخصص", "تاریخ و ساعت", "اطلاعات", "تأیید"] as const;
@@ -19,7 +20,7 @@ export default function NewBookingModal() {
   const [success, setSuccess] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
 
-  const mainCategories = useMemo(() => categories.filter((c) => !c.parentId && c.isActive).sort((a, b) => a.order - b.order), [categories]);
+  const mainCats = useMemo(() => mainCategories(categories), [categories]);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -41,9 +42,17 @@ export default function NewBookingModal() {
 
   const servicesForCategory = useMemo(() => {
     if (!selectedCategoryId) return [];
-    const subs = categories.filter((c) => c.parentId === selectedCategoryId).map((c) => c.id);
-    return services.filter((s) => (s.categoryId === selectedCategoryId || subs.includes(s.subCategoryId || "")) && s.isActive && s.bookingEnabled).sort((a, b) => a.order - b.order);
+    const subs = new Set(categories.filter((c) => c.parentId === selectedCategoryId).map((c) => c.id));
+    return services
+      .filter((s) => (s.categoryId === selectedCategoryId || (!!s.subCategoryId && subs.has(s.subCategoryId))) && s.isActive && s.bookingEnabled)
+      .sort((a, b) => a.order - b.order);
   }, [selectedCategoryId, services, categories]);
+
+  // گروه‌بندی خدمات مرحله‌ی انتخاب بر اساس زیردسته — سلسله‌مراتب دسته‌بندی در نوبت‌دهی
+  const groupedBookingServices = useMemo(
+    () => (selectedCategoryId ? groupServicesBySubCategory(servicesForCategory, categories, selectedCategoryId) : []),
+    [servicesForCategory, categories, selectedCategoryId]
+  );
 
   const selectedService = useMemo(() => services.find((s) => s.id === booking.serviceId), [services, booking.serviceId]);
   const selectedSpecialist = useMemo(() => specialists.find((s) => s.id === booking.stylistId), [specialists, booking.stylistId]);
@@ -249,9 +258,9 @@ export default function NewBookingModal() {
                   {step === 0 && (
                     <div>
                       <h3 className="font-serif text-lg text-ivory sm:text-xl">دسته‌بندی را انتخاب کنید</h3>
-                      <p className="mt-1 text-xs text-mist sm:text-sm">۱۰ آتلیه تخصصی — یکی را لمس کنید</p>
+                      <p className="mt-1 text-xs text-mist sm:text-sm">{toFaDigits(mainCats.length)} آتلیه تخصصی — یکی را لمس کنید</p>
                       <div className="mt-4 grid gap-3 sm:mt-6 sm:grid-cols-2">
-                        {mainCategories.map((cat) => (
+                        {mainCats.map((cat) => (
                           <button
                             key={cat.id}
                             type="button"
@@ -274,26 +283,37 @@ export default function NewBookingModal() {
                   {step === 1 && (
                     <div>
                       <h3 className="font-serif text-lg text-ivory sm:text-xl">خدمت را انتخاب کنید</h3>
-                      <p className="mt-1 text-xs text-mist">{servicesForCategory.length} خدمت در این دسته</p>
+                      <p className="mt-1 text-xs text-mist">{toFaDigits(servicesForCategory.length)} خدمت در این دسته</p>
                       {servicesForCategory.length === 0 ? (
                         <p className="py-12 text-center text-sm text-mist">خدمتی یافت نشد.</p>
                       ) : (
-                        <div className="mt-4 grid gap-3 sm:mt-6 sm:grid-cols-2">
-                          {servicesForCategory.map((s) => (
-                            <button
-                              key={s.id}
-                              type="button"
-                              onClick={() => setBooking({ serviceId: s.id, stylistId: null })}
-                              className={cn("rounded-2xl border p-4 text-right transition-all active:scale-[0.98]", booking.serviceId === s.id ? "border-champagne bg-champagne/10" : "border-white/10 bg-ink-2 hover:border-white/15")}
-                            >
-                              <p className="font-serif text-sm font-bold text-ivory sm:text-base">{s.nameFa}</p>
-                              <p className="mt-1 text-xs tracking-[0.12em] text-mist">{s.nameEn} · {formatDuration(s.durationMinutes)}</p>
-                              <p className="mt-2 text-sm font-bold text-champagne">{formatToman(s.price)}{s.priceMax ? ` – ${formatToman(s.priceMax)}` : ""}</p>
-                              <p className="mt-2 line-clamp-2 text-xs leading-5 text-ivory-2/80">{s.description}</p>
-                              {s.depositEnabled && <p className="mt-2 inline-flex rounded-full bg-white/5 px-2 py-1 text-[11px] text-mist">بیعانه: {s.depositType === "percent" ? `${s.depositValue}%` : formatToman(s.depositValue)}</p>}
-                            </button>
-                          ))}
-                        </div>
+                        groupedBookingServices.map((group, gi) => (
+                          <div key={group.sub?.id || `rest-${gi}`} className={cn(gi > 0 && "mt-6 border-t border-white/5 pt-5")}>
+                            {group.label && (
+                              <div className="mb-3 flex items-center gap-3">
+                                <span className="h-px flex-1 bg-white/10" />
+                                <span className="text-[11px] font-bold tracking-[0.14em] text-champagne sm:text-xs">{group.label}</span>
+                                <span className="h-px flex-1 bg-white/10" />
+                              </div>
+                            )}
+                            <div className="mt-3 grid gap-3 sm:mt-3 sm:grid-cols-2">
+                              {group.services.map((s) => (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  onClick={() => setBooking({ serviceId: s.id, stylistId: null })}
+                                  className={cn("rounded-2xl border p-4 text-right transition-all active:scale-[0.98]", booking.serviceId === s.id ? "border-champagne bg-champagne/10" : "border-white/10 bg-ink-2 hover:border-white/15")}
+                                >
+                                  <p className="font-serif text-sm font-bold text-ivory sm:text-base">{s.nameFa}</p>
+                                  <p className="mt-1 text-xs tracking-[0.12em] text-mist">{s.nameEn} · {formatDuration(s.durationMinutes)}</p>
+                                  <p className="mt-2 text-sm font-bold text-champagne">{formatToman(s.price)}{s.priceMax ? ` – ${formatToman(s.priceMax)}` : ""}</p>
+                                  <p className="mt-2 line-clamp-2 text-xs leading-5 text-ivory-2/80">{s.description}</p>
+                                  {s.depositEnabled && <p className="mt-2 inline-flex rounded-full bg-white/5 px-2 py-1 text-[11px] text-mist">بیعانه: {s.depositType === "percent" ? `${s.depositValue}%` : formatToman(s.depositValue)}</p>}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        ))
                       )}
                     </div>
                   )}

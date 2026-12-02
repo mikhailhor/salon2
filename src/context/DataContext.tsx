@@ -14,7 +14,8 @@ import type {
   Specialist,
 } from "@/types";
 import { loadFromStorage, saveToStorage, STORAGE_KEYS, uid } from "@/lib/storage";
-import { migrateBaftCategories, migrateBaftLookbook, migrateBaftServices, migrateBonCategories, migrateBonLookbook, migrateBonServices, migrateColorCategories, migrateColorLookbook, migrateColorServices, migrateExtCategories, migrateExtLookbook, migrateExtServices, migrateHairCategories, migrateHairLookbook, migrateHairServices, migrateKutCategories, migrateKutLookbook, migrateKutServices, migrateLiftCategories, migrateLiftLookbook, migrateLiftServices, migrateLipCategories, migrateLipLookbook, migrateLipServices, migrateNailCategories, migrateNailLookbook, migrateNailServices, migratePigCategories, migratePigLookbook, migratePigServices, seedCategories, seedLookbook, seedSections, seedServices, seedSettings, seedSpecialists } from "@/lib/seed";
+import { itemBelongsToCategory } from "@/lib/categories";
+import { migrateBaftCategories, migrateBaftLookbook, migrateBaftServices, migrateBonCategories, migrateBonLookbook, migrateBonServices, migrateBrowLineCategories, migrateBrowLineLookbook, migrateBrowLineServices, migrateBrowLineSpecialists, migrateColorCategories, migrateColorLookbook, migrateColorServices, migrateExtCategories, migrateExtLookbook, migrateExtServices, migrateHairCategories, migrateHairLookbook, migrateHairServices, migrateKutCategories, migrateKutLookbook, migrateKutServices, migrateLiftCategories, migrateLiftLookbook, migrateLiftServices, migrateLipCategories, migrateLipLookbook, migrateLipServices, migrateNailCategories, migrateNailLookbook, migrateNailServices, migratePigCategories, migratePigLookbook, migratePigServices, seedCategories, seedLookbook, seedSections, seedServices, seedSettings, seedSpecialists } from "@/lib/seed";
 import { TIME_SLOTS } from "@/lib/format";
 
 interface DataContextValue {
@@ -93,17 +94,17 @@ const DataContext = createContext<DataContextValue | null>(null);
 export function DataProvider({ children }: { children: React.ReactNode }) {
   const [categories, setCategories] = useState<ServiceCategory[]>(() => {
     const stored = loadFromStorage<ServiceCategory[] | null>(STORAGE_KEYS.categories, null);
-    if (stored && stored.length > 0) return migrateColorCategories(migrateKutCategories(migrateBaftCategories(migrateBonCategories(migrateLipCategories(migrateNailCategories(migratePigCategories(migrateHairCategories(migrateExtCategories(migrateLiftCategories(stored))))))))))
+    if (stored && stored.length > 0) return migrateBrowLineCategories(migrateColorCategories(migrateKutCategories(migrateBaftCategories(migrateBonCategories(migrateLipCategories(migrateNailCategories(migratePigCategories(migrateHairCategories(migrateExtCategories(migrateLiftCategories(stored)))))))))))
     return seedCategories();
   });
   const [services, setServices] = useState<Service[]>(() => {
     const stored = loadFromStorage<Service[] | null>(STORAGE_KEYS.services, null);
-    if (stored && stored.length > 0) return migrateColorServices(migrateKutServices(migrateBaftServices(migrateBonServices(migrateLipServices(migrateNailServices(migratePigServices(migrateHairServices(migrateExtServices(migrateLiftServices(stored))))))))))
+    if (stored && stored.length > 0) return migrateBrowLineServices(migrateColorServices(migrateKutServices(migrateBaftServices(migrateBonServices(migrateLipServices(migrateNailServices(migratePigServices(migrateHairServices(migrateExtServices(migrateLiftServices(stored)))))))))))
     return seedServices();
   });
   const [specialists, setSpecialists] = useState<Specialist[]>(() => {
     const stored = loadFromStorage<Specialist[] | null>(STORAGE_KEYS.specialists, null);
-    if (stored && stored.length > 0) return stored;
+    if (stored && stored.length > 0) return migrateBrowLineSpecialists(stored);
     return seedSpecialists();
   });
   const [lookbook, setLookbook] = useState<LookbookItem[]>(() => {
@@ -137,7 +138,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       // migration: دارایی‌های جدید کوتاهی اختصاصی (کاور + گالری + نمونه‌کارها)
       const kuted = migrateKutLookbook(bafted);
       // migration: دارایی‌های جدید رنگ مو (کاور + گالری + نمونه‌کارها + ویدیوها)
-      return migrateColorLookbook(kuted);
+      // migration: بازچینی ساختار دسته‌بندی‌ها (لاین مژه زیر لاین پیگمنتیشن ابرو) — آخرین مرحله
+      return migrateBrowLineLookbook(migrateColorLookbook(kuted));
     }
     return seedLookbook();
   });
@@ -525,7 +527,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const getCategoryTree = useCallback(() => categories.slice().sort((a, b) => a.order - b.order), [categories]);
-  const getServicesByCategory = useCallback((catId: string) => services.filter((s) => s.categoryId === catId || s.subCategoryId === catId).sort((a,b)=>a.order-b.order), [services]);
+  const getServicesByCategory = useCallback((catId: string) => services.filter((s) => itemBelongsToCategory(categories, s.categoryId, s.subCategoryId, catId)).sort((a,b)=>a.order-b.order), [services, categories]);
   const getCategoryById = useCallback((id: string) => categories.find((c) => c.id === id), [categories]);
   const getServiceById = useCallback((id: string) => services.find((s) => s.id === id), [services]);
   const getBookingsByCustomer = useCallback((customerId: string) => bookings.filter((b) => b.customerId === customerId).sort((a,b)=> b.createdAt.localeCompare(a.createdAt)), [bookings]);
