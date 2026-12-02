@@ -135,7 +135,19 @@ export default function LookbookGallery() {
                       )}
                     >
                       <div className="relative h-[160px] overflow-hidden bg-ink-2">
-                        {thumb ? <img src={thumb} alt={item.titleFa} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]" /> : <div className="flex h-full items-center justify-center text-xs text-mist">بدون تصویر</div>}
+                        {thumb ? (
+                          <img src={thumb} alt={item.titleFa} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]" />
+                        ) : item.mediaType === "video" && item.videoUrl ? (
+                          // ویدیو بدون کاور تصویری: خود ویدیو به‌عنوان پیش‌نمایش زنده پوش می‌کند
+                          <video src={item.videoUrl} muted loop autoPlay playsInline className="h-full w-full object-cover" />
+                        ) : (
+                          <div className="flex h-full items-center justify-center text-xs text-mist">بدون تصویر</div>
+                        )}
+                        {item.mediaType === "video" && !thumb && (
+                          <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-ink/70 text-sm text-ivory shadow backdrop-blur">▶</span>
+                          </span>
+                        )}
                         <span className="absolute right-2 top-2 rounded-full bg-ink/80 px-2 py-1 text-[10px] font-bold text-ivory backdrop-blur-sm">{MEDIA_TYPE_LABEL[item.mediaType]}</span>
                       </div>
                       <div className="p-3">

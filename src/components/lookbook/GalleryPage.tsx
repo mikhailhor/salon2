@@ -125,9 +125,20 @@ export default function GalleryPage({ initialCategory, initialType, onBack }: Pr
               return (
                 <div key={item.id} className="group flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-ink-2 transition-colors hover:border-white/15">
                   <button type="button" onClick={() => setActiveId(item.id)} className="relative aspect-[4/3] w-full overflow-hidden bg-ink-3 text-right">
-                    {thumb ? <img src={thumb} alt={item.titleFa} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.02]" loading="lazy" /> : <div className="flex h-full items-center justify-center text-xs text-mist">بدون تصویر</div>}
+                    {thumb ? (
+                      <img src={thumb} alt={item.titleFa} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.02]" loading="lazy" />
+                    ) : item.mediaType === "video" && item.videoUrl ? (
+                      // ویدیو بدون کاور تصویری: خود ویدیو به‌عنوان پوش پیش‌نمایش زنده
+                      <video src={item.videoUrl} muted loop autoPlay playsInline className="h-full w-full object-cover" />
+                    ) : (
+                      <div className="flex h-full items-center justify-center text-xs text-mist">بدون تصویر</div>
+                    )}
                     <span className="absolute right-3 top-3 rounded-full bg-ink/75 px-2.5 py-1 text-[10px] font-bold text-ivory backdrop-blur">{MEDIA_TYPE_LABEL[item.mediaType]}</span>
-                    {item.mediaType === "video" && <span className="absolute inset-0 flex items-center justify-center"><span className="flex h-10 w-10 items-center justify-center rounded-full bg-white/90 text-ink shadow">▶</span></span>}
+                    {item.mediaType === "video" && (
+                      <span className="absolute inset-0 flex items-center justify-center">
+                        <span className={cn("flex h-10 w-10 items-center justify-center rounded-full shadow", item.videoThumbnail ? "bg-white/90 text-ink" : "bg-ink/70 text-ivory backdrop-blur")}>▶</span>
+                      </span>
+                    )}
                     {item.featured && <span className="absolute left-3 top-3 rounded-full bg-champagne px-2.5 py-1 text-[10px] font-bold text-ink">ویژه</span>}
                   </button>
                   <div className="flex flex-1 flex-col p-4 text-right">

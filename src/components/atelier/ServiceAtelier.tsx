@@ -69,11 +69,12 @@ export default function ServiceAtelier() {
                   isActive ? "border-champagne bg-champagne/10 shadow-[0_8px_24px_rgba(198,165,106,0.15)]" : "border-white/10 bg-ink-2 hover:border-white/20 hover:bg-ink-3 active:scale-[0.98]"
                 )}
               >
-                <div className="relative aspect-[16/10] overflow-hidden sm:aspect-[4/3]">
+                <div className="relative aspect-[16/10] overflow-hidden bg-ink-3 sm:aspect-[4/3]">
+                  {/* object-contain: تصویر کامل بدون برش — پس‌زمینه تیره با تم سایت می‌جوشد */}
                   <img
                     src={cat.image}
                     alt={cat.nameFa}
-                    className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-105"
+                    className="h-full w-full object-contain transition-transform duration-700 group-hover:scale-105"
                     loading="lazy"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-ink via-ink/20 to-transparent" />
@@ -100,13 +101,13 @@ export default function ServiceAtelier() {
         {activeCategory && (
           <div ref={detailRef} className="mt-6 scroll-mt-24 animate-[fade-up_0.5s_ease] sm:mt-10">
             <div className="overflow-hidden rounded-2xl border border-white/10 bg-ink-2 sm:rounded-3xl">
-              <div className="relative h-32 overflow-hidden sm:h-40">
-                <img src={activeCategory.image} alt={activeCategory.nameFa} className="h-full w-full object-cover" />
+              <div className="relative h-32 overflow-hidden bg-ink-3 sm:h-40">
+                <img src={activeCategory.image} alt={activeCategory.nameFa} className="h-full w-full object-contain" />
                 <div className="absolute inset-0 bg-gradient-to-t from-ink-2 via-ink-2/40 to-transparent" />
                 <div className="absolute inset-x-0 bottom-0 flex items-end justify-between p-4 sm:p-6 md:p-8">
                   <div className="flex gap-3 sm:gap-4">
-                    <div className="hidden h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-white/10 sm:block sm:h-20 sm:w-20">
-                      <img src={activeCategory.image} alt="" className="h-full w-full object-cover" />
+                    <div className="hidden h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-ink-3 sm:block sm:h-20 sm:w-20">
+                      <img src={activeCategory.image} alt="" className="h-full w-full object-contain" />
                     </div>
                     <div>
                       <h3 className="font-serif text-xl text-ivory sm:text-2xl">{activeCategory.nameFa}</h3>
@@ -144,7 +145,7 @@ export default function ServiceAtelier() {
                     displayedServices.map((svc) => (
                       <div key={svc.id} className="group flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-ink transition-all hover:border-champagne/20 hover:bg-ink-3">
                         <div className="flex gap-3 p-4">
-                          <img src={svc.image} alt={svc.nameFa} className="h-14 w-14 shrink-0 rounded-xl object-cover sm:h-16 sm:w-16" loading="lazy" />
+                          <img src={svc.image} alt={svc.nameFa} className="h-14 w-14 shrink-0 rounded-xl bg-ink-3 object-contain sm:h-16 sm:w-16" loading="lazy" />
                           <div className="min-w-0 flex-1">
                             <h4 className="truncate font-serif text-base text-ivory sm:text-lg">{svc.nameFa}</h4>
                             <p className="truncate text-[10px] tracking-[0.15em] text-mist uppercase sm:text-[11px]">{svc.nameEn}</p>

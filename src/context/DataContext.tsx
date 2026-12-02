@@ -14,7 +14,7 @@ import type {
   Specialist,
 } from "@/types";
 import { loadFromStorage, saveToStorage, STORAGE_KEYS, uid } from "@/lib/storage";
-import { seedCategories, seedLookbook, seedSections, seedServices, seedSettings, seedSpecialists } from "@/lib/seed";
+import { migrateBaftCategories, migrateBaftLookbook, migrateBaftServices, migrateBonCategories, migrateBonLookbook, migrateBonServices, migrateColorCategories, migrateColorLookbook, migrateColorServices, migrateExtCategories, migrateExtLookbook, migrateExtServices, migrateHairCategories, migrateHairLookbook, migrateHairServices, migrateKutCategories, migrateKutLookbook, migrateKutServices, migrateLiftCategories, migrateLiftLookbook, migrateLiftServices, migrateLipCategories, migrateLipLookbook, migrateLipServices, migrateNailCategories, migrateNailLookbook, migrateNailServices, migratePigCategories, migratePigLookbook, migratePigServices, seedCategories, seedLookbook, seedSections, seedServices, seedSettings, seedSpecialists } from "@/lib/seed";
 import { TIME_SLOTS } from "@/lib/format";
 
 interface DataContextValue {
@@ -93,12 +93,12 @@ const DataContext = createContext<DataContextValue | null>(null);
 export function DataProvider({ children }: { children: React.ReactNode }) {
   const [categories, setCategories] = useState<ServiceCategory[]>(() => {
     const stored = loadFromStorage<ServiceCategory[] | null>(STORAGE_KEYS.categories, null);
-    if (stored && stored.length > 0) return stored;
+    if (stored && stored.length > 0) return migrateColorCategories(migrateKutCategories(migrateBaftCategories(migrateBonCategories(migrateLipCategories(migrateNailCategories(migratePigCategories(migrateHairCategories(migrateExtCategories(migrateLiftCategories(stored))))))))))
     return seedCategories();
   });
   const [services, setServices] = useState<Service[]>(() => {
     const stored = loadFromStorage<Service[] | null>(STORAGE_KEYS.services, null);
-    if (stored && stored.length > 0) return stored;
+    if (stored && stored.length > 0) return migrateColorServices(migrateKutServices(migrateBaftServices(migrateBonServices(migrateLipServices(migrateNailServices(migratePigServices(migrateHairServices(migrateExtServices(migrateLiftServices(stored))))))))))
     return seedServices();
   });
   const [specialists, setSpecialists] = useState<Specialist[]>(() => {
@@ -110,7 +110,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const stored = loadFromStorage<LookbookItem[] | null>(STORAGE_KEYS.lookbook, null);
     if (stored && stored.length > 0) {
       // migration: اگر آیتم قدیمی بدون mediaType بود، به beforeAfter تبدیل شود
-      return stored.map((item: any) => {
+      const migrated = stored.map((item: any) => {
         if (!item.mediaType) {
           if (item.beforeImage && item.afterImage) return { ...item, mediaType: "beforeAfter" as const };
           if (item.beforeImage || item.image) return { ...item, mediaType: "single" as const, image: item.image || item.afterImage || item.beforeImage };
@@ -118,6 +118,26 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         }
         return item;
       });
+      // migration: دارایی‌های جدید لیفت مژه (کاور + گالری + ویدیو)
+      const lifted = migrateLiftLookbook(migrated);
+      // migration: دارایی‌های جدید اکستنشن مژه (کاور + گالری + ویدیو)
+      const exted = migrateExtLookbook(lifted);
+      // migration: دارایی‌های جدید شنیون و استایل مو (کاور + گالری + نمونه‌کارها)
+      const styled = migrateHairLookbook(exted);
+      // migration: دارایی‌های جدید پیگمنتیشن ابرو (کاور + گالری + نمونه‌کارها + ویدیوها)
+      const pigged = migratePigLookbook(styled);
+      // migration: دارایی‌های جدید ناخن (کاور + گالری + نمونه‌کارها)
+      const niled = migrateNailLookbook(pigged);
+      // migration: دارایی‌های جدید رژ لب دائم / شیدینگ لب (کاور + گالری + نمونه‌کارها)
+      const lipped = migrateLipLookbook(niled);
+      // migration: دارایی‌های جدید بن مژه و خط چشم دائم (کاور + گالری + نمونه‌کارها + ویدیوها)
+      const bonned = migrateBonLookbook(lipped);
+      // migration: دارایی‌های جدید بافت مو (کاور + گالری + نمونه‌کارها)
+      const bafted = migrateBaftLookbook(bonned);
+      // migration: دارایی‌های جدید کوتاهی اختصاصی (کاور + گالری + نمونه‌کارها)
+      const kuted = migrateKutLookbook(bafted);
+      // migration: دارایی‌های جدید رنگ مو (کاور + گالری + نمونه‌کارها + ویدیوها)
+      return migrateColorLookbook(kuted);
     }
     return seedLookbook();
   });
