@@ -1,4 +1,4 @@
-import type { LookbookItem, Service, ServiceCategory, Specialist, SiteSection, SiteSettings } from "@/types";
+import type { Booking, LookbookItem, Service, ServiceCategory, Specialist, SiteSection, SiteSettings } from "@/types";
 import { IMAGES, MEDIA } from "@/data/salon";
 
 export function seedCategories(): ServiceCategory[] {
@@ -75,11 +75,22 @@ export function seedCategories(): ServiceCategory[] {
     {
       id: "cat_lash_line",
       slug: "lash-line",
-      nameFa: "بن مژه و خط چشم دائم",
+      nameFa: "بن مژه",
       nameEn: "Lash Line",
-      descriptionFa: "بن مژه ظریف و خط چشم دائم با ماندگاری بالا",
-      descriptionEn: "Permanent eyeliner and lash line enhancement",
+      descriptionFa: "بن مژه ظریف و تقویت خط مژه با پیگمنت طبیعی و ماندگاری بالا",
+      descriptionEn: "Lash line enhancement",
       image: IMAGES.bonCover,
+      parentId: null,
+      isActive: true,
+    },
+    {
+      id: "cat_eyeliner",
+      slug: "permanent-eyeliner",
+      nameFa: "خط چشم دائم",
+      nameEn: "Permanent Eyeliner",
+      descriptionFa: "خط چشم دائم کلاسیک و دنباله‌دار با پیگمنت مخصوص چشم",
+      descriptionEn: "Permanent eyeliner",
+      image: IMAGES.bonEyelinerCinematic,
       parentId: null,
       isActive: true,
     },
@@ -141,7 +152,7 @@ export function seedServices(): Service[] {
 
     // Lash Line
     { id: "svc_ben_moje", slug: "lash-line-enhancement", nameFa: "بن مژه", nameEn: "Lash Line Enhancement", categoryId: "cat_lash_line", description: "تقویت خط مژه با پیگمنت طبیعی", image: IMAGES.bonCover, gallery: BON_GALLERY, durationMinutes: 90, price: 3500000, priceType: "fixed", depositEnabled: true, depositType: "percent", depositValue: 30, bookingEnabled: true, order: 16, isActive: true },
-    { id: "svc_eyeliner", slug: "permanent-eyeliner", nameFa: "خط چشم دائم", nameEn: "Permanent Eyeliner", categoryId: "cat_lash_line", description: "خط چشم کلاسیک و دنباله‌دار", image: IMAGES.bonEyelinerCinematic, gallery: BON_GALLERY, durationMinutes: 120, price: 4500000, priceType: "fixed", depositEnabled: true, depositType: "percent", depositValue: 30, bookingEnabled: true, order: 17, isActive: true },
+    { id: "svc_eyeliner", slug: "permanent-eyeliner", nameFa: "خط چشم دائم", nameEn: "Permanent Eyeliner", categoryId: "cat_eyeliner", description: "خط چشم کلاسیک و دنباله‌دار", image: IMAGES.bonEyelinerCinematic, gallery: BON_GALLERY, durationMinutes: 120, price: 4500000, priceType: "fixed", depositEnabled: true, depositType: "percent", depositValue: 30, bookingEnabled: true, order: 17, isActive: true },
 
     // Lip Blush
     { id: "svc_lip_blush", slug: "lip-blush-service", nameFa: "شیدینگ لب", nameEn: "Lip Blush", categoryId: "cat_lip_blush", description: "رژ لب دائم با طیف نود تا رزی", image: IMAGES.lipCover, gallery: LIP_GALLERY, durationMinutes: 120, price: 5000000, priceType: "fixed", depositEnabled: true, depositType: "percent", depositValue: 30, bookingEnabled: true, order: 18, isActive: true },
@@ -181,7 +192,7 @@ export function seedSpecialists(): Specialist[] {
   };
 
   return [
-    { id: "sp_1", name: "لیندا جعفرپناه", role: "موسس و مدیر هنری", bio: "بنیان‌گذار لیندا، متخصص پیگمنتیشن و رنگ با ۱۵ سال تجربه بین‌المللی.", image: IMAGES.brandModel, categoryIds: ["cat_brow_pigmentation", "cat_hair_color", "cat_lash_line", "cat_lip_blush"], isActive: true, workingHours: makeHours(), capacityPerSlot: 1 },
+    { id: "sp_1", name: "لیندا جعفرپناه", role: "موسس و مدیر هنری", bio: "بنیان‌گذار لیندا، متخصص پیگمنتیشن و رنگ با ۱۵ سال تجربه بین‌المللی.", image: IMAGES.brandModel, categoryIds: ["cat_brow_pigmentation", "cat_hair_color", "cat_lash_line", "cat_eyeliner", "cat_lip_blush"], isActive: true, workingHours: makeHours(), capacityPerSlot: 1 },
     { id: "sp_2", name: "سارا رحیمی", role: "آتلیه رنگ", bio: "بالیاژ و لایت تخصصی، مدرس بین‌المللی رنگ.", image: IMAGES.color, categoryIds: ["cat_hair_color", "cat_hair_styling"], isActive: true, workingHours: makeHours([0]), capacityPerSlot: 1 },
     { id: "sp_3", name: "نگار عباسی", role: "استایلیست مو", bio: "کوتاهی و شنیون عروس، برنده جشنواره استایل ۱۴۰۲.", image: IMAGES.hair, categoryIds: ["cat_hair_cut", "cat_hair_styling", "cat_braids"], isActive: true, workingHours: makeHours(), capacityPerSlot: 1 },
     { id: "sp_4", name: "آوا کریمی", role: "ناخن و مژه", bio: "ناخن‌کار حرفه‌ای و مژه‌کار والیوم.", image: IMAGES.nails, categoryIds: ["cat_nail", "cat_brow_pigmentation", "cat_lash_lift", "cat_lash_ext"], isActive: true, workingHours: makeHours(), capacityPerSlot: 2 },
@@ -246,14 +257,14 @@ export function seedLookbook(): LookbookItem[] {
     { id: "lb_lip_redresult", titleFa: "سرخ", description: "رژ لب سرخ — عکس جلسه", categoryId: "cat_lip_blush", serviceName: "شیدینگ لب", serviceId: "svc_lip_blush", mediaType: "single", image: IMAGES.lipRedResult, featured: false, isActive: true, order: 54, createdAt: new Date().toISOString() },
     { id: "lb_lip_swatch", titleFa: "سرخ با سواچ", description: "تون سرخ نهایی با نمونه رنگ", categoryId: "cat_lip_blush", serviceName: "کانتور لب", serviceId: "svc_lip_contour", mediaType: "single", image: IMAGES.lipSwatchRed, featured: false, isActive: true, order: 55, createdAt: new Date().toISOString() },
     { id: "lb_lip_before", titleFa: "قبل از جلسه", description: "لب طبیعی قبل از شروع جلسه", categoryId: "cat_lip_blush", serviceName: "شیدینگ لب", serviceId: "svc_lip_blush", mediaType: "single", image: IMAGES.lipBeforeNatural, featured: false, isActive: true, order: 56, createdAt: new Date().toISOString() },
-    { id: "lb_bon_cover", titleFa: "بن مژه و خط چشم دائم", description: "نمای سینمایی از بن مژه و خط چشم دائم", categoryId: "cat_lash_line", serviceName: "بن مژه", serviceId: "svc_ben_moje", mediaType: "single", image: IMAGES.bonCover, featured: true, isActive: true, order: 57, createdAt: new Date().toISOString() },
+    { id: "lb_bon_cover", titleFa: "بن مژه — نمای سینمایی", description: "کاور بن مژه — نمای سینمایی", categoryId: "cat_lash_line", serviceName: "بن مژه", serviceId: "svc_ben_moje", mediaType: "single", image: IMAGES.bonCover, featured: true, isActive: true, order: 57, createdAt: new Date().toISOString() },
     { id: "lb_bon_ba", titleFa: "قبل و بعد — بن مژه", description: "نتیجه قبل و بعد بن مژه", categoryId: "cat_lash_line", serviceName: "بن مژه", serviceId: "svc_ben_moje", mediaType: "single", image: IMAGES.bonBeforeAfter, featured: false, isActive: true, order: 58, createdAt: new Date().toISOString() },
-    { id: "lb_bon_cinematic", titleFa: "خط چشم سینمایی", description: "خط چشم دائم با دنباله — نمای سینمایی", categoryId: "cat_lash_line", serviceName: "خط چشم دائم", serviceId: "svc_eyeliner", mediaType: "single", image: IMAGES.bonEyelinerCinematic, featured: false, isActive: true, order: 59, createdAt: new Date().toISOString() },
+    { id: "lb_bon_cinematic", titleFa: "خط چشم سینمایی", description: "خط چشم دائم با دنباله — نمای سینمایی", categoryId: "cat_eyeliner", serviceName: "خط چشم دائم", serviceId: "svc_eyeliner", mediaType: "single", image: IMAGES.bonEyelinerCinematic, featured: false, isActive: true, order: 59, createdAt: new Date().toISOString() },
     { id: "lb_bon_natural", titleFa: "خط طبیعی مژه", description: "تقویت خط مژه با تون طبیعی", categoryId: "cat_lash_line", serviceName: "بن مژه", serviceId: "svc_ben_moje", mediaType: "single", image: IMAGES.bonEyesNatural, featured: false, isActive: true, order: 60, createdAt: new Date().toISOString() },
     { id: "lb_bon_process", titleFa: "جلسه بن مژه — ویدیو", description: "ویدیویی از لحظه‌های جلسه بن مژه", categoryId: "cat_lash_line", serviceName: "بن مژه", serviceId: "svc_ben_moje", mediaType: "video", videoUrl: MEDIA.bonProcess, featured: false, isActive: true, order: 61, createdAt: new Date().toISOString() },
     { id: "lb_bon_v1", titleFa: "نتیجه — بن مژه ۱", description: "ویدیوی نتیجه بن مژه", categoryId: "cat_lash_line", serviceName: "بن مژه", serviceId: "svc_ben_moje", mediaType: "video", videoUrl: MEDIA.bonResult1, featured: false, isActive: true, order: 62, createdAt: new Date().toISOString() },
-    { id: "lb_bon_v2", titleFa: "نتیجه — خط چشم ۲", description: "ویدیوی نتیجه خط چشم دائم", categoryId: "cat_lash_line", serviceName: "خط چشم دائم", serviceId: "svc_eyeliner", mediaType: "video", videoUrl: MEDIA.bonResult2, featured: false, isActive: true, order: 63, createdAt: new Date().toISOString() },
-    { id: "lb_bon_v3", titleFa: "نتیجه — خط چشم ۳", description: "ویدیوی نتیجه خط چشم دائم", categoryId: "cat_lash_line", serviceName: "خط چشم دائم", serviceId: "svc_eyeliner", mediaType: "video", videoUrl: MEDIA.bonResult3, featured: false, isActive: true, order: 64, createdAt: new Date().toISOString() },
+    { id: "lb_bon_v2", titleFa: "نتیجه — خط چشم ۲", description: "ویدیوی نتیجه خط چشم دائم", categoryId: "cat_eyeliner", serviceName: "خط چشم دائم", serviceId: "svc_eyeliner", mediaType: "video", videoUrl: MEDIA.bonResult2, featured: false, isActive: true, order: 63, createdAt: new Date().toISOString() },
+    { id: "lb_bon_v3", titleFa: "نتیجه — خط چشم ۳", description: "ویدیوی نتیجه خط چشم دائم", categoryId: "cat_eyeliner", serviceName: "خط چشم دائم", serviceId: "svc_eyeliner", mediaType: "video", videoUrl: MEDIA.bonResult3, featured: false, isActive: true, order: 64, createdAt: new Date().toISOString() },
     { id: "lb_bon_v4", titleFa: "نتیجه — بن مژه ۴", description: "ویدیوی نتیجه بن مژه", categoryId: "cat_lash_line", serviceName: "بن مژه", serviceId: "svc_ben_moje", mediaType: "video", videoUrl: MEDIA.bonResult4, featured: false, isActive: true, order: 65, createdAt: new Date().toISOString() },
     { id: "lb_baft_pink", titleFa: "بافت فانتزی صورتی", description: "بافت صورتی-قهوه‌ای با قلمه؛ استایل فانتزی", categoryId: "cat_braids", serviceName: "بافت باکس", serviceId: "svc_box_braids", mediaType: "single", image: IMAGES.baftFantasyPink, featured: false, isActive: true, order: 66, createdAt: new Date().toISOString() },
     { id: "lb_baft_updo", titleFa: "شانپیل بافت", description: "بافت کف سر به‌صورت گره بالای سر؛ مناسب مناسبت‌ها", categoryId: "cat_braids", serviceName: "بافت کف سر", serviceId: "svc_cornrows", mediaType: "single", image: IMAGES.baftUpdoKnot, featured: false, isActive: true, order: 67, createdAt: new Date().toISOString() },
@@ -828,7 +839,7 @@ export function migrateBonLookbook(lookbook: LookbookItem[]): LookbookItem[] {
     image?: string;
     videoUrl?: string;
   }> = [
-    { id: "lb_bon_cover", titleFa: "بن مژه و خط چشم دائم", description: "نمای سینمایی از بن مژه و خط چشم دائم", serviceName: "بن مژه", serviceId: "svc_ben_moje", mediaType: "single", image: IMAGES.bonCover },
+    { id: "lb_bon_cover", titleFa: "بن مژه — نمای سینمایی", description: "کاور بن مژه — نمای سینمایی", serviceName: "بن مژه", serviceId: "svc_ben_moje", mediaType: "single", image: IMAGES.bonCover },
     { id: "lb_bon_ba", titleFa: "قبل و بعد — بن مژه", description: "نتیجه قبل و بعد بن مژه", serviceName: "بن مژه", serviceId: "svc_ben_moje", mediaType: "single", image: IMAGES.bonBeforeAfter },
     { id: "lb_bon_cinematic", titleFa: "خط چشم سینمایی", description: "خط چشم دائم با دنباله — نمای سینمایی", serviceName: "خط چشم دائم", serviceId: "svc_eyeliner", mediaType: "single", image: IMAGES.bonEyelinerCinematic },
     { id: "lb_bon_natural", titleFa: "خط طبیعی مژه", description: "تقویت خط مژه با تون طبیعی", serviceName: "بن مژه", serviceId: "svc_ben_moje", mediaType: "single", image: IMAGES.bonEyesNatural },
@@ -847,7 +858,7 @@ export function migrateBonLookbook(lookbook: LookbookItem[]): LookbookItem[] {
           id: bi.id,
           titleFa: bi.titleFa,
           description: bi.description,
-          categoryId: "cat_lash_line",
+          categoryId: bi.serviceId === "svc_eyeliner" ? "cat_eyeliner" : "cat_lash_line",
           serviceName: bi.serviceName,
           serviceId: bi.serviceId,
           mediaType: bi.mediaType,
@@ -1094,6 +1105,7 @@ const CANONICAL_TOP_ORDER = [
   "cat_braids",
   "cat_nail",
   "cat_lash_line",
+  "cat_eyeliner",
   "cat_lip_blush",
 ];
 
@@ -1174,4 +1186,80 @@ export function migrateBrowLineSpecialists(specialists: Specialist[]): Specialis
     const withLine = kept.includes(BROW_LINE_ID) ? kept : [...kept, BROW_LINE_ID];
     return { ...sp, categoryIds: Array.from(new Set([...withLine, ...LASH_LINE_SUB_IDS])) };
   });
+}
+
+// ---- تفکیک «بن مژه» و «خط چشم دائم» به دو دسته‌ی مستقل ----
+// داده‌ی قدیمی localStorage این دو را در یک دسته («بن مژه و خط چشم دائم») داشت
+// و به دلیل مسیر اشتباه کاور، تصویر دسته هم ۴۰۴ می‌شد. این مهاجرت‌ها (idempotent):
+//   ۱) نام/توضیح/کاور «بن مژه» را اصلاح می‌کنند (کاور: bon.jpg)
+//   ۲) دسته‌ی مستقل «خط چشم دائم» را با کاور خودش (bon-eyeliner-cinematic.jpg) می‌سازند
+//   ۳) خدمات، نمونه‌کارها، رزروها و متخصصان مربوط به خط چشم را به دسته‌ی جدید منتقل می‌کنند
+//   ۴) ترتیب رسمی را به‌روز می‌کنند: ... ۷- بن مژه  ۸- خط چشم دائم  ۹- شیدینگ و رژ لب دائم
+
+export const EYELINER_CAT_ID = "cat_eyeliner";
+
+const isEyelinerRef = (serviceId?: string | null, serviceName?: string | null) =>
+  serviceId === "svc_eyeliner" || (!!serviceName && serviceName.includes("خط چشم"));
+
+export function migrateEyelinerCategories(categories: ServiceCategory[]): ServiceCategory[] {
+  const seedEyeliner = seedCategories().find((c) => c.id === EYELINER_CAT_ID)!;
+  let cats = categories.map((c) => {
+    if (c.id === "cat_lash_line") {
+      // فقط اگر هنوز نام ترکیبی قدیمی است اصلاح شود (نام سفارشی مدیر حفظ می‌شود)
+      const isOldCombined = (c.nameFa || "").includes("خط چشم");
+      return isOldCombined
+        ? { ...c, nameFa: "بن مژه", nameEn: "Lash Line", descriptionFa: "بن مژه ظریف و تقویت خط مژه با پیگمنت طبیعی و ماندگاری بالا", descriptionEn: "Lash line enhancement", image: IMAGES.bonCover }
+        : { ...c, image: IMAGES.bonCover };
+    }
+    if (c.id === EYELINER_CAT_ID) {
+      return { ...c, parentId: null, isActive: true, image: IMAGES.bonEyelinerCinematic };
+    }
+    return c;
+  });
+
+  if (!cats.some((c) => c.id === EYELINER_CAT_ID)) {
+    cats = [...cats, seedEyeliner];
+  }
+
+  // ترتیب رسمی ۹ دسته‌ی اصلی — دسته‌های تعریف‌شده توسط مدیر بعد از دسته‌های رسمی می‌مانند
+  const mains = cats.filter((c) => !c.parentId).slice().sort((a, b) => a.order - b.order);
+  const orderedMains: ServiceCategory[] = [
+    ...(CANONICAL_TOP_ORDER.map((id) => mains.find((c) => c.id === id)).filter(Boolean) as ServiceCategory[]),
+    ...mains.filter((c) => !CANONICAL_TOP_ORDER.includes(c.id)),
+  ];
+  const orderMap = new Map<string, number>();
+  orderedMains.forEach((c, i) => orderMap.set(c.id, i + 1));
+  return cats.map((c) => (orderMap.has(c.id) ? { ...c, order: orderMap.get(c.id)! } : c));
+}
+
+export function migrateEyelinerServices(services: Service[]): Service[] {
+  return services.map((s) =>
+    s.categoryId === "cat_lash_line" && isEyelinerRef(s.id, s.nameFa)
+      ? { ...s, categoryId: EYELINER_CAT_ID, subCategoryId: null }
+      : s
+  );
+}
+
+export function migrateEyelinerLookbook(lookbook: LookbookItem[]): LookbookItem[] {
+  return lookbook.map((l) =>
+    l.categoryId === "cat_lash_line" && isEyelinerRef(l.serviceId, l.serviceName)
+      ? { ...l, categoryId: EYELINER_CAT_ID, subCategoryId: null }
+      : l
+  );
+}
+
+export function migrateEyelinerSpecialists(specialists: Specialist[]): Specialist[] {
+  return specialists.map((sp) =>
+    sp.categoryIds?.includes("cat_lash_line") && !sp.categoryIds.includes(EYELINER_CAT_ID)
+      ? { ...sp, categoryIds: [...sp.categoryIds, EYELINER_CAT_ID] }
+      : sp
+  );
+}
+
+export function migrateEyelinerBookings(bookings: Booking[]): Booking[] {
+  return bookings.map((b) =>
+    b.categoryId === "cat_lash_line" && isEyelinerRef(b.serviceId)
+      ? { ...b, categoryId: EYELINER_CAT_ID, subCategoryId: null }
+      : b
+  );
 }
