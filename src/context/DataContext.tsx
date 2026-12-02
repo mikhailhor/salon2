@@ -15,7 +15,7 @@ import type {
 } from "@/types";
 import { loadFromStorage, saveToStorage, STORAGE_KEYS, uid } from "@/lib/storage";
 import { itemBelongsToCategory } from "@/lib/categories";
-import { migrateBaftCategories, migrateBaftLookbook, migrateBaftServices, migrateBonCategories, migrateBonLookbook, migrateBonServices, migrateBrowLineCategories, migrateBrowLineLookbook, migrateBrowLineServices, migrateBrowLineSpecialists, migrateEyelinerBookings, migrateEyelinerCategories, migrateEyelinerLookbook, migrateEyelinerServices, migrateEyelinerSpecialists, migrateColorCategories, migrateColorLookbook, migrateColorServices, migrateExtCategories, migrateExtLookbook, migrateExtServices, migrateHairCategories, migrateHairLookbook, migrateHairServices, migrateKutCategories, migrateKutLookbook, migrateKutServices, migrateLiftCategories, migrateLiftLookbook, migrateLiftServices, migrateLipCategories, migrateLipLookbook, migrateLipServices, migrateNailCategories, migrateNailLookbook, migrateNailServices, migratePigCategories, migratePigLookbook, migratePigServices, seedCategories, seedLookbook, seedSections, seedServices, seedSettings, seedSpecialists } from "@/lib/seed";
+import { migrateBaftCategories, migrateBaftLookbook, migrateBaftServices, migrateBonCategories, migrateBonLookbook, migrateBonServices, migrateBrowLineCategories, migrateBrowLineLookbook, migrateBrowLineServices, migrateBrowLineSpecialists, mergeEyelinerBookings, mergeEyelinerCategories, mergeEyelinerLookbook, mergeEyelinerServices, mergeEyelinerSpecialists, migrateSoloBrowSubBookings, migrateSoloBrowSubCategories, migrateSoloBrowSubLookbook, migrateSoloBrowSubServices, nonBrowSubIds, migrateColorCategories, migrateColorLookbook, migrateColorServices, migrateExtCategories, migrateExtLookbook, migrateExtServices, migrateHairCategories, migrateHairLookbook, migrateHairServices, migrateKutCategories, migrateKutLookbook, migrateKutServices, migrateLiftCategories, migrateLiftLookbook, migrateLiftServices, migrateLipCategories, migrateLipLookbook, migrateLipServices, migrateNailCategories, migrateNailLookbook, migrateNailServices, migratePigCategories, migratePigLookbook, migratePigServices, seedCategories, seedLookbook, seedSections, seedServices, seedSettings, seedSpecialists } from "@/lib/seed";
 import { TIME_SLOTS } from "@/lib/format";
 
 interface DataContextValue {
@@ -94,20 +94,24 @@ const DataContext = createContext<DataContextValue | null>(null);
 export function DataProvider({ children }: { children: React.ReactNode }) {
   const [categories, setCategories] = useState<ServiceCategory[]>(() => {
     const stored = loadFromStorage<ServiceCategory[] | null>(STORAGE_KEYS.categories, null);
-    if (stored && stored.length > 0) return migrateEyelinerCategories(migrateBrowLineCategories(migrateColorCategories(migrateKutCategories(migrateBaftCategories(migrateBonCategories(migrateLipCategories(migrateNailCategories(migratePigCategories(migrateHairCategories(migrateExtCategories(migrateLiftCategories(stored))))))))))))
+    if (stored && stored.length > 0) return migrateSoloBrowSubCategories(mergeEyelinerCategories(migrateBrowLineCategories(migrateColorCategories(migrateKutCategories(migrateBaftCategories(migrateBonCategories(migrateLipCategories(migrateNailCategories(migratePigCategories(migrateHairCategories(migrateExtCategories(migrateLiftCategories(stored)))))))))))))
     return seedCategories();
   });
   const [services, setServices] = useState<Service[]>(() => {
+    const storedCats = loadFromStorage<ServiceCategory[] | null>(STORAGE_KEYS.categories, null);
+    const promoted = storedCats && storedCats.length > 0 ? nonBrowSubIds(storedCats) : [];
     const stored = loadFromStorage<Service[] | null>(STORAGE_KEYS.services, null);
-    if (stored && stored.length > 0) return migrateEyelinerServices(migrateBrowLineServices(migrateColorServices(migrateKutServices(migrateBaftServices(migrateBonServices(migrateLipServices(migrateNailServices(migratePigServices(migrateHairServices(migrateExtServices(migrateLiftServices(stored))))))))))))
+    if (stored && stored.length > 0) return migrateSoloBrowSubServices(mergeEyelinerServices(migrateBrowLineServices(migrateColorServices(migrateKutServices(migrateBaftServices(migrateBonServices(migrateLipServices(migrateNailServices(migratePigServices(migrateHairServices(migrateExtServices(migrateLiftServices(stored)))))))))))), promoted)
     return seedServices();
   });
   const [specialists, setSpecialists] = useState<Specialist[]>(() => {
     const stored = loadFromStorage<Specialist[] | null>(STORAGE_KEYS.specialists, null);
-    if (stored && stored.length > 0) return migrateEyelinerSpecialists(migrateBrowLineSpecialists(stored));
+    if (stored && stored.length > 0) return mergeEyelinerSpecialists(migrateBrowLineSpecialists(stored));
     return seedSpecialists();
   });
   const [lookbook, setLookbook] = useState<LookbookItem[]>(() => {
+    const storedCatsForLb = loadFromStorage<ServiceCategory[] | null>(STORAGE_KEYS.categories, null);
+    const promoted = storedCatsForLb && storedCatsForLb.length > 0 ? nonBrowSubIds(storedCatsForLb) : [];
     const stored = loadFromStorage<LookbookItem[] | null>(STORAGE_KEYS.lookbook, null);
     if (stored && stored.length > 0) {
       // migration: اگر آیتم قدیمی بدون mediaType بود، به beforeAfter تبدیل شود
@@ -139,11 +143,15 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       const kuted = migrateKutLookbook(bafted);
       // migration: دارایی‌های جدید رنگ مو (کاور + گالری + نمونه‌کارها + ویدیوها)
       // migration: بازچینی ساختار دسته‌بندی‌ها (لاین مژه زیر لاین پیگمنتیشن ابرو) — آخرین مرحله
-      return migrateEyelinerLookbook(migrateBrowLineLookbook(migrateColorLookbook(kuted)));
+      return migrateSoloBrowSubLookbook(mergeEyelinerLookbook(migrateBrowLineLookbook(migrateColorLookbook(kuted))), promoted);
     }
     return seedLookbook();
   });
-  const [bookings, setBookings] = useState<Booking[]>(() => migrateEyelinerBookings(loadFromStorage(STORAGE_KEYS.bookings, [] as Booking[])));
+  const [bookings, setBookings] = useState<Booking[]>(() => {
+    const storedCats = loadFromStorage<ServiceCategory[] | null>(STORAGE_KEYS.categories, null);
+    const promoted = storedCats && storedCats.length > 0 ? nonBrowSubIds(storedCats) : [];
+    return migrateSoloBrowSubBookings(mergeEyelinerBookings(loadFromStorage(STORAGE_KEYS.bookings, [] as Booking[])), promoted);
+  });
   const [customers, setCustomers] = useState<Customer[]>(() => {
     const stored = loadFromStorage<Customer[] | null>(STORAGE_KEYS.customers, null);
     if (stored && stored.length > 0) return stored;
