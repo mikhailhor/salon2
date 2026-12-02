@@ -1229,49 +1229,167 @@ export function mergeEyelinerBookings(bookings: Booking[]): Booking[] {
   );
 }
 
-// ---- فقط «لاین تخصصی پیگمنتیشن ابرو» اجازه‌ی زیردسته دارد ----
-// اگر در داده‌ی ذخیره‌شده، زیر دسته‌های دیگری ثبت شده باشد (مثلاً در دوره‌ی تست)،
-// آن زیردسته‌ها به دسته‌ی اصلی ارتقا می‌یابند و ارجاع خدمات/نمونه‌کارها/رزروها اصلاح می‌شود.
+// ---- پاکسازی یک‌باره‌ی زیردسته‌های غیر از لاین پیگمنتیشن ابرو ----
+// در نسخه‌ی کناری فقط «لاین تخصصی پیگمنتیشن ابرو» زیردسته دارد. اگر در داده‌ی قدیمی،
+// زیردسته‌ای زیر دسته‌های دیگر (مثلاً مو یا ناخن) ثبت شده باشد، این پاکسازی یک‌بار
+// آن را برطرف می‌کند: نمونه‌کار/خدمت/رزروهای آن به دسته‌ی اصلیِ بالادست منتقل و
+// خود زیردسته حذف می‌شود. با فلگ nonBrowSubsCleanup فقط «یک‌بار» اجرا می‌شود تا
+// قابلیت آینده (زیردسته برای هر دسته از پنل مدیریت) دست‌نخورده بماند.
 
-export function nonBrowSubIds(categories: ServiceCategory[]): string[] {
-  return categories.filter((c) => c.parentId && c.parentId !== BROW_LINE_ID).map((c) => c.id);
+export function cleanupNonBrowSubCategories(
+  categories: ServiceCategory[],
+  services: Service[],
+  lookbook: LookbookItem[],
+  bookings: Booking[],
+  specialists: Specialist[],
+  cleanupDone: boolean
+): { categories: ServiceCategory[]; services: Service[]; lookbook: LookbookItem[]; bookings: Booking[]; specialists: Specialist[]; ran: boolean } {
+  if (cleanupDone || categories.length === 0) {
+    return { categories, services, lookbook, bookings, specialists, ran: false };
+  }
+  const strays = categories.filter((c) => c.parentId && c.parentId !== BROW_LINE_ID);
+  const markRan = { categories, services, lookbook, bookings, specialists, ran: true };
+  if (strays.length === 0) return markRan;
+
+  const strayIds = new Set(strays.map((c) => c.id));
+  const topAncestorOf = (id: string): string => {
+    let cur: ServiceCategory | undefined = categories.find((c) => c.id === id);
+    while (cur && cur.parentId) {
+      const parentId: string = cur.parentId;
+      cur = categories.find((c) => c.id === parentId);
+    }
+    return cur?.id || id;
+  };
+
+  const remap = <T extends { categoryId: string; subCategoryId?: string | null }>(items: T[]): T[] =>
+    items.map((it) => {
+      const subHit = it.subCategoryId && strayIds.has(it.subCategoryId);
+      const catHit = strayIds.has(it.categoryId);
+      if (!subHit && !catHit) return it;
+      const target = topAncestorOf(subHit ? (it.subCategoryId as string) : it.categoryId);
+      return { ...it, categoryId: target, subCategoryId: null };
+    });
+
+  return {
+    categories: categories.filter((c) => !strayIds.has(c.id)),
+    services: remap(services),
+    lookbook: remap(lookbook),
+    bookings: remap(bookings),
+    specialists: specialists.map((sp) => ({ ...sp, categoryIds: (sp.categoryIds || []).filter((id) => !strayIds.has(id)) })),
+    ran: true,
+  };
 }
 
-export function migrateSoloBrowSubCategories(categories: ServiceCategory[]): ServiceCategory[] {
-  const promotedIds = new Set(nonBrowSubIds(categories));
-  if (promotedIds.size === 0) return categories;
-  const cats = categories.map((c) => (promotedIds.has(c.id) ? { ...c, parentId: null } : c));
-  const mains = cats.filter((c) => !c.parentId).slice().sort((a, b) => a.order - b.order);
-  const orderedMains: ServiceCategory[] = [
-    ...(CANONICAL_TOP_ORDER.map((id) => mains.find((c) => c.id === id)).filter(Boolean) as ServiceCategory[]),
-    ...mains.filter((c) => !CANONICAL_TOP_ORDER.includes(c.id)),
-  ];
-  const pigSubs = cats.filter((c) => c.parentId === BROW_LINE_ID).slice().sort((a, b) => a.order - b.order);
-  const orderMap = new Map<string, number>();
-  orderedMains.forEach((c, i) => orderMap.set(c.id, i + 1));
-  pigSubs.forEach((c, i) => orderMap.set(c.id, orderedMains.length + i + 1));
-  return cats.map((c) => (orderMap.has(c.id) ? { ...c, order: orderMap.get(c.id)! } : c));
+// ---- آماده‌سازی اولیه‌ی کل داده‌ها در یک اجرای متمرکز ----
+// همه‌ی مهاجرت‌های ذخیره‌سازی به‌ترتیب اینجا اعمال می‌شوند تا DataContext فقط
+// یک‌بار نتیجه را بخواند (و پاکسازی یک‌باره هم دقیقاً قبل از بقیه‌ی مهاجرت‌ها باشد).
+
+export interface BootData {
+  categories: ServiceCategory[];
+  services: Service[];
+  specialists: Specialist[];
+  lookbook: LookbookItem[];
+  bookings: Booking[];
+  cleanupRan: boolean;
 }
 
-function remapPromotedSub<T extends { categoryId: string; subCategoryId?: string | null }>(
-  items: T[],
-  promotedIds: string[]
-): T[] {
-  const ids = new Set(promotedIds);
-  if (ids.size === 0) return items;
-  return items.map((it) =>
-    it.subCategoryId && ids.has(it.subCategoryId) ? { ...it, categoryId: it.subCategoryId, subCategoryId: null } : it
+export function runBootMigrations(opts: {
+  storedCats: ServiceCategory[] | null;
+  storedSvcs: Service[] | null;
+  storedSp: Specialist[] | null;
+  storedLb: LookbookItem[] | null;
+  storedBk: Booking[] | null;
+  cleanupDone: boolean;
+}): BootData {
+  const hasCats = !!opts.storedCats && opts.storedCats.length > 0;
+
+  // ۰) پاکسازی یک‌باره‌ی زیردسته‌های غیر از لاین ابرو
+  const cleaned = cleanupNonBrowSubCategories(
+    hasCats ? opts.storedCats! : [],
+    opts.storedSvcs || [],
+    opts.storedLb || [],
+    opts.storedBk || [],
+    opts.storedSp || [],
+    opts.cleanupDone
   );
-}
 
-export function migrateSoloBrowSubServices(services: Service[], promotedIds: string[]): Service[] {
-  return remapPromotedSub(services, promotedIds);
-}
+  // ۱) دسته‌بندی‌ها
+  const categories = hasCats
+    ? mergeEyelinerCategories(
+        migrateBrowLineCategories(
+          migrateColorCategories(
+            migrateKutCategories(
+              migrateBaftCategories(
+                migrateBonCategories(
+                  migrateLipCategories(
+                    migrateNailCategories(
+                      migratePigCategories(migrateHairCategories(migrateExtCategories(migrateLiftCategories(cleaned.categories))))
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    : seedCategories();
 
-export function migrateSoloBrowSubLookbook(lookbook: LookbookItem[], promotedIds: string[]): LookbookItem[] {
-  return remapPromotedSub(lookbook, promotedIds);
-}
+  // ۲) خدمات
+  const services =
+    opts.storedSvcs && opts.storedSvcs.length > 0
+      ? mergeEyelinerServices(
+          migrateBrowLineServices(
+            migrateColorServices(
+              migrateKutServices(
+                migrateBaftServices(
+                  migrateBonServices(
+                    migrateLipServices(
+                      migrateNailServices(
+                        migratePigServices(migrateHairServices(migrateExtServices(migrateLiftServices(cleaned.services))))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      : seedServices();
 
-export function migrateSoloBrowSubBookings(bookings: Booking[], promotedIds: string[]): Booking[] {
-  return remapPromotedSub(bookings, promotedIds);
+  // ۳) متخصصان
+  const specialists =
+    opts.storedSp && opts.storedSp.length > 0
+      ? mergeEyelinerSpecialists(migrateBrowLineSpecialists(cleaned.specialists))
+      : seedSpecialists();
+
+  // ۴) نمونه‌کارها (مهاجرت mediaType قدیمی + زنجیره‌ی دارایی‌ها)
+  let lookbook: LookbookItem[];
+  if (opts.storedLb && opts.storedLb.length > 0) {
+    const migratedMedia = cleaned.lookbook.map((item: any) => {
+      if (!item.mediaType) {
+        if (item.beforeImage && item.afterImage) return { ...item, mediaType: "beforeAfter" as const };
+        if (item.beforeImage || item.image) return { ...item, mediaType: "single" as const, image: item.image || item.afterImage || item.beforeImage };
+        return { ...item, mediaType: "single" as const, image: item.beforeImage || "/images/hero/hero-01.jpg" };
+      }
+      return item;
+    });
+    const lifted = migrateLiftLookbook(migratedMedia);
+    const exted = migrateExtLookbook(lifted);
+    const styled = migrateHairLookbook(exted);
+    const pigged = migratePigLookbook(styled);
+    const niled = migrateNailLookbook(pigged);
+    const lipped = migrateLipLookbook(niled);
+    const bonned = migrateBonLookbook(lipped);
+    const bafted = migrateBaftLookbook(bonned);
+    const kuted = migrateKutLookbook(bafted);
+    const colored = migrateColorLookbook(kuted);
+    lookbook = mergeEyelinerLookbook(migrateBrowLineLookbook(colored));
+  } else {
+    lookbook = seedLookbook();
+  }
+
+  // ۵) رزروها
+  const bookings = mergeEyelinerBookings(cleaned.bookings);
+
+  return { categories, services, specialists, lookbook, bookings, cleanupRan: cleaned.ran };
 }

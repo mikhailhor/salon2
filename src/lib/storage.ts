@@ -35,4 +35,5 @@ export const STORAGE_KEYS = {
   audit: "salon_audit_v2",
   auth: "salon_auth_v2",
   cmsContent: "salon_cms_v2",
+  nonBrowSubsCleanup: "salon_non_brow_subs_cleanup_v1",
 };

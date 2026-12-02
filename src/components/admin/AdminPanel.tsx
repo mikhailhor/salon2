@@ -7,7 +7,6 @@ import { isoToJalaliDisplay } from "@/lib/jalali";
 import { cn } from "@/utils/cn";
 import { uid } from "@/lib/storage";
 import { itemBelongsToCategory, subCategoriesOf, sortCategories } from "@/lib/categories";
-import { BROW_LINE_ID } from "@/lib/seed";
 
 type Tab = "dashboard" | "categories" | "services" | "lookbook" | "bookings" | "customers" | "specialists" | "media" | "cms" | "finance" | "settings" | "audit";
 
@@ -170,7 +169,7 @@ function CategoriesTab() {
         <h2 className="font-serif text-xl text-ivory">مدیریت دسته‌بندی‌ها (Centralized)</h2>
         <button onClick={() => openNewWithParent(null)} className="rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">+ دسته جدید</button>
       </div>
-      <p className="text-xs leading-relaxed text-mist">این دسته‌بندی‌ها به‌صورت یکپارچه در آتلیه خدمات، نمونه‌کارها و نوبت‌دهی استفاده می‌شوند. تنها «لاین تخصصی پیگمنتیشن ابرو» زیردسته دارد؛ سایر دسته‌ها بدون زیردسته هستند و ساختار از همین‌جا برای کل سایت اعمال می‌شود. حذف دسته دارای وابستگی با اخطار انجام می‌شود.</p>
+      <p className="text-xs leading-relaxed text-mist">این دسته‌بندی‌ها به‌صورت یکپارچه در آتلیه خدمات، نمونه‌کارها و نوبت‌دهی استفاده می‌شوند. همه‌ی دسته‌ها می‌توانند زیردسته داشته باشند (در نسخه‌ی کناری فقط «لاین تخصصی پیگمنتیشن ابرو» زیردسته دارد). برای انتقال نمونه‌کارها و خدمات موجود به زیردسته‌های تازه‌ساخته، از پنل «تخصیص» زیر همان دسته استفاده کنید. حذف دسته دارای وابستگی با اخطار انجام می‌شود.</p>
 
       {newMode && (
         <div className="rounded-xl border border-champagne/20 bg-champagne/5 p-4">
@@ -183,7 +182,12 @@ function CategoriesTab() {
             <input placeholder="توضیح فارسی" value={newForm.descriptionFa} onChange={(e) => setNewForm({ ...newForm, descriptionFa: e.target.value })} className="md:col-span-2 rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
             <select value={newForm.parentId || ""} onChange={(e) => setNewForm({ ...newForm, parentId: e.target.value || null })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory">
               <option value="">بدون والد (دسته اصلی)</option>
-              <option value={BROW_LINE_ID}>زیردسته‌ی {categories.find((c) => c.id === BROW_LINE_ID)?.nameFa || "لاین تخصصی پیگمنتیشن ابرو"}</option>
+              {mainCats.map((c) => (
+                <optgroup key={c.id} label={c.nameFa}>
+                  <option value={c.id}>{c.nameFa}</option>
+                  {subsOf(c.id).map((sc) => <option key={sc.id} value={sc.id}>↳ {sc.nameFa}</option>)}
+                </optgroup>
+              ))}
             </select>
           </div>
           <div className="mt-3 flex gap-2">
@@ -221,7 +225,7 @@ function CategoriesTab() {
                     <p className="mt-1 text-xs text-ivory-2/80">{cat.descriptionFa}</p>
                   </div>
                   <div className="flex flex-col gap-1">
-                    {cat.id === BROW_LINE_ID && <button onClick={() => openNewWithParent(cat.id)} className="rounded-full border border-champagne/30 px-3 py-1 text-xs text-champagne">+ زیردسته</button>}
+                    <button onClick={() => openNewWithParent(cat.id)} className="rounded-full border border-champagne/30 px-3 py-1 text-xs text-champagne">+ زیردسته</button>
                     <button onClick={() => { setForm(cat); setEditing(cat.id); }} className="rounded-full border border-white/10 px-3 py-1 text-xs text-ivory">ویرایش</button>
                     <button onClick={() => moveCategoryOrder(cat.id, "up")} className="rounded-full border border-white/10 px-3 py-1 text-xs text-ivory">↑</button>
                     <button onClick={() => moveCategoryOrder(cat.id, "down")} className="rounded-full border border-white/10 px-3 py-1 text-xs text-ivory">↓</button>
