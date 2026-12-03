@@ -139,13 +139,11 @@ export default function ServiceAtelier() {
                 ) : (
                   serviceGroups.map((group, gi) => (
                     <div key={group.sub?.id || `rest-${gi}`} className={cn(gi > 0 && "mt-7 sm:mt-9")}>
-                      {group.label && (
-                        <div className="mb-3 flex items-center gap-3 sm:mb-4">
-                          <span className="h-px flex-1 bg-white/10" />
-                          <span className="text-[11px] font-bold tracking-[0.14em] text-champagne sm:text-xs">{group.label}</span>
-                          <span className="h-px flex-1 bg-white/10" />
-                        </div>
-                      )}
+                      <div className="mb-3 flex items-center gap-3 sm:mb-4">
+                        <span className="h-px flex-1 bg-white/10" />
+                        <span className="text-[11px] font-bold tracking-[0.14em] text-champagne sm:text-xs">{group.label || "خدمات این دسته"}</span>
+                        <span className="h-px flex-1 bg-white/10" />
+                      </div>
                       <div className="grid gap-3 sm:gap-4 sm:grid-cols-2 lg:grid-cols-3">
                         {group.services.map((svc) => (
                           <div key={svc.id} className="group flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-ink transition-all hover:border-champagne/20 hover:bg-ink-3">
