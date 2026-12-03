@@ -1,5 +1,10 @@
 export type Currency = "TOMAN";
 
+/**
+ * دسته‌بندی — واحد اصلی سایت. هر دسته (یا زیردسته‌ی آن) خودش قابل رزرو است:
+ * «خدمت» مقوله‌ی جداگانه‌ای نیست؛ اگر دسته زیردسته داشته باشد، زیردسته‌ها
+ * قابل رزرو هستند و در غیر این صورت خود دسته.
+ */
 export interface ServiceCategory {
   id: string;
   slug: string;
@@ -14,31 +19,16 @@ export interface ServiceCategory {
   order: number;
   isActive: boolean;
   color?: string;
-}
-
-export interface Service {
-  id: string;
-  slug: string;
-  nameFa: string;
-  nameEn: string;
-  categoryId: string;
-  subCategoryId?: string | null;
-  description: string;
-  longDescription?: string;
-  image: string;
-  gallery: string[];
-  durationMinutes: number;
-  price: number; // in Toman
+  // ---- اطلاعات رزرو (روی واحدهای قابل رزرو: دسته‌ی بدون زیردسته یا زیردسته) ----
+  /** قیمت پایه به تومان */
+  price?: number;
+  /** حداکثر قیمت (بازه‌ای) */
   priceMax?: number | null;
-  priceType: "fixed" | "range" | "consultation";
-  depositEnabled: boolean;
-  depositType: "fixed" | "percent";
-  depositValue: number;
-  bookingEnabled: boolean;
-  order: number;
-  isActive: boolean;
-  featured?: boolean;
-  specialistIds?: string[];
+  /** مدت به دقیقه */
+  durationMinutes?: number;
+  depositEnabled?: boolean;
+  depositType?: "fixed" | "percent";
+  depositValue?: number;
 }
 
 export type BookingStatus =
@@ -53,7 +43,6 @@ export type BookingStatus =
 export interface Booking {
   id: string;
   customerId: string;
-  serviceId: string;
   categoryId: string;
   subCategoryId?: string | null;
   specialistId: string;
@@ -81,7 +70,6 @@ export interface Specialist {
   bio: string;
   image: string;
   categoryIds: string[];
-  serviceIds?: string[];
   phone?: string;
   isActive: boolean;
   workingHours: WorkingHour[];
@@ -116,7 +104,6 @@ export interface BeautyHistory {
   id: string;
   customerId: string;
   bookingId?: string;
-  serviceId: string;
   categoryId: string;
   date: string; // ISO
   jalaliDate: string;
@@ -139,8 +126,6 @@ export interface LookbookItem {
   description?: string;
   categoryId: string;
   subCategoryId?: string | null;
-  serviceId?: string | null;
-  serviceName?: string;
   mediaType: LookbookMediaType;
   // single
   image?: string;

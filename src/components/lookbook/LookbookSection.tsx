@@ -3,7 +3,7 @@ import { useData } from "@/context/DataContext";
 import { SectionLabel, GoldButton } from "@/components/primitives";
 import BeforeAfterSlider from "@/components/ui/BeforeAfterSlider";
 import { cn } from "@/utils/cn";
-import { mainCategories, itemBelongsToCategory } from "@/lib/categories";
+import { mainCategories, itemBelongsToCategory, bookableLabel } from "@/lib/categories";
 import { MEDIA_TYPE_LABEL } from "@/constants/lookbookFilters";
 
 interface Props {
@@ -113,9 +113,7 @@ export default function LookbookSection({ onOpenGallery }: Props) {
                 <p className="text-xs tracking-[0.14em] text-champagne">{selectedCategory?.nameFa}</p>
                 <h3 className="mt-1 font-serif text-lg font-bold text-ivory sm:text-xl">{previewItem.titleFa}</h3>
                 {previewItem.description && <p className="mt-2 line-clamp-2 text-[13px] leading-6 text-ivory-2/80">{previewItem.description}</p>}
-                {previewItem.serviceName && (
-                  <p className="mt-2 inline-flex rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-1 text-xs text-ivory-2/90">{previewItem.serviceName}</p>
-                )}
+
 
               </div>
             </div>

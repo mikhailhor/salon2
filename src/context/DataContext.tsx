@@ -7,7 +7,6 @@ import type {
   LookbookItem,
   MediaItem,
   NotificationItem,
-  Service,
   ServiceCategory,
   SiteSection,
   SiteSettings,
@@ -15,12 +14,11 @@ import type {
 } from "@/types";
 import { loadFromStorage, saveToStorage, STORAGE_KEYS, uid } from "@/lib/storage";
 import { itemBelongsToCategory } from "@/lib/categories";
-import { runBootMigrations, seedCategories, seedLookbook, seedSections, seedServices, seedSettings, seedSpecialists } from "@/lib/seed";
+import { runBootMigrations, seedCategories, seedLookbook, seedSections, seedSettings, seedSpecialists } from "@/lib/seed";
 import { TIME_SLOTS } from "@/lib/format";
 
 interface DataContextValue {
   categories: ServiceCategory[];
-  services: Service[];
   specialists: Specialist[];
   lookbook: LookbookItem[];
   bookings: Booking[];
@@ -37,12 +35,6 @@ interface DataContextValue {
   updateCategory: (id: string, patch: Partial<ServiceCategory>) => void;
   deleteCategory: (id: string) => { ok: boolean; message?: string };
   moveCategoryOrder: (id: string, direction: "up" | "down") => void;
-
-  // service ops
-  addService: (s: Partial<Service>) => void;
-  updateService: (id: string, patch: Partial<Service>) => void;
-  deleteService: (id: string) => void;
-  moveServiceOrder: (id: string, dir: "up" | "down") => void;
 
   // specialist
   addSpecialist: (s: Partial<Specialist>) => void;
@@ -82,9 +74,8 @@ interface DataContextValue {
 
   // helpers
   getCategoryTree: () => ServiceCategory[];
-  getServicesByCategory: (catId: string) => Service[];
   getCategoryById: (id: string) => ServiceCategory | undefined;
-  getServiceById: (id: string) => Service | undefined;
+  getBookableById: (id: string) => ServiceCategory | undefined;
 
   refresh: () => void;
 }
@@ -97,7 +88,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const boot = useMemo(() => {
     const result = runBootMigrations({
       storedCats: loadFromStorage<ServiceCategory[] | null>(STORAGE_KEYS.categories, null),
-      storedSvcs: loadFromStorage<Service[] | null>(STORAGE_KEYS.services, null),
       storedSp: loadFromStorage<Specialist[] | null>(STORAGE_KEYS.specialists, null),
       storedLb: loadFromStorage<LookbookItem[] | null>(STORAGE_KEYS.lookbook, null),
       storedBk: loadFromStorage<Booking[] | null>(STORAGE_KEYS.bookings, null),
@@ -107,7 +97,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     return result;
   }, []);
   const [categories, setCategories] = useState<ServiceCategory[]>(() => boot.categories);
-  const [services, setServices] = useState<Service[]>(() => boot.services);
   const [specialists, setSpecialists] = useState<Specialist[]>(() => boot.specialists);
   const [lookbook, setLookbook] = useState<LookbookItem[]>(() => boot.lookbook);
   const [bookings, setBookings] = useState<Booking[]>(() => boot.bookings);
@@ -149,7 +138,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   // persist
   useEffect(() => saveToStorage(STORAGE_KEYS.categories, categories), [categories]);
-  useEffect(() => saveToStorage(STORAGE_KEYS.services, services), [services]);
   useEffect(() => saveToStorage(STORAGE_KEYS.specialists, specialists), [specialists]);
   useEffect(() => saveToStorage(STORAGE_KEYS.lookbook, lookbook), [lookbook]);
   useEffect(() => saveToStorage(STORAGE_KEYS.bookings, bookings), [bookings]);
@@ -178,6 +166,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       parentId: c.parentId ?? null,
       order: c.order ?? categories.length + 1,
       isActive: c.isActive ?? true,
+      price: c.price ?? 0,
+      priceMax: c.priceMax ?? null,
+      durationMinutes: c.durationMinutes ?? 60,
+      depositEnabled: c.depositEnabled ?? false,
+      depositType: c.depositType ?? "percent",
+      depositValue: c.depositValue ?? 0,
     };
     setCategories((prev) => [...prev, cat]);
     logAudit("create", "category", cat.id, cat.nameFa);
@@ -189,16 +183,15 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   }, [logAudit]);
 
   const deleteCategory = useCallback((id: string) => {
-    const hasServices = services.some((s) => s.categoryId === id || s.subCategoryId === id);
     const hasChildren = categories.some((c) => c.parentId === id);
     const hasLookbook = lookbook.some((l) => l.categoryId === id || l.subCategoryId === id);
-    if (hasServices || hasChildren || hasLookbook) {
-      return { ok: false, message: "این دسته دارای خدمات، زیردسته یا نمونه‌کار وابسته است. ابتدا آنها را منتقل یا حذف کنید." };
+    if (hasChildren || hasLookbook) {
+      return { ok: false, message: "این دسته دارای زیردسته یا نمونه‌کار وابسته است. ابتدا آنها را منتقل یا حذف کنید." };
     }
     setCategories((prev) => prev.filter((c) => c.id !== id));
     logAudit("delete", "category", id);
     return { ok: true };
-  }, [services, categories, lookbook, logAudit]);
+  }, [categories, lookbook, logAudit]);
 
   const moveCategoryOrder = useCallback((id: string, direction: "up" | "down") => {
     setCategories((prev) => {
@@ -214,61 +207,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         if (c.id === a.id) return newA;
         if (c.id === b.id) return newB;
         return c;
-      });
-    });
-  }, []);
-
-  const addService = useCallback((s: Partial<Service>) => {
-    const svc: Service = {
-      id: s.id || uid("svc"),
-      slug: s.slug || `svc-${Date.now()}`,
-      nameFa: s.nameFa || "خدمت جدید",
-      nameEn: s.nameEn || "New Service",
-      categoryId: s.categoryId || categories.find((c) => !c.parentId)?.id || "cat_hair_color",
-      subCategoryId: s.subCategoryId || null,
-      description: s.description || "",
-      longDescription: s.longDescription || "",
-      image: s.image || "/images/services/color.jpg",
-      gallery: s.gallery || [],
-      durationMinutes: s.durationMinutes ?? 60,
-      price: s.price ?? 1000000,
-      priceMax: s.priceMax ?? null,
-      priceType: s.priceType || "fixed",
-      depositEnabled: s.depositEnabled ?? false,
-      depositType: s.depositType || "percent",
-      depositValue: s.depositValue ?? 20,
-      bookingEnabled: s.bookingEnabled ?? true,
-      order: s.order ?? services.length + 1,
-      isActive: s.isActive ?? true,
-      featured: s.featured ?? false,
-      specialistIds: s.specialistIds || [],
-    };
-    setServices((prev) => [...prev, svc]);
-    logAudit("create", "service", svc.id, svc.nameFa);
-  }, [categories, services.length, logAudit]);
-
-  const updateService = useCallback((id: string, patch: Partial<Service>) => {
-    setServices((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
-    logAudit("update", "service", id);
-  }, [logAudit]);
-
-  const deleteService = useCallback((id: string) => {
-    setServices((prev) => prev.filter((s) => s.id !== id));
-    logAudit("delete", "service", id);
-  }, [logAudit]);
-
-  const moveServiceOrder = useCallback((id: string, dir: "up" | "down") => {
-    setServices((prev) => {
-      const sorted = [...prev].sort((a, b) => a.order - b.order);
-      const idx = sorted.findIndex((s) => s.id === id);
-      if (idx === -1) return prev;
-      const swapIdx = dir === "up" ? idx - 1 : idx + 1;
-      if (swapIdx < 0 || swapIdx >= sorted.length) return prev;
-      const a = sorted[idx], b = sorted[swapIdx];
-      return prev.map((s) => {
-        if (s.id === a.id) return { ...s, order: b.order };
-        if (s.id === b.id) return { ...s, order: a.order };
-        return s;
       });
     });
   }, []);
@@ -315,8 +253,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       description: l.description || "",
       categoryId: l.categoryId || categories[0]?.id || "cat_hair_color",
       subCategoryId: l.subCategoryId || null,
-      serviceId: l.serviceId || null,
-      serviceName: l.serviceName || "",
       mediaType,
       image: l.image || (mediaType === "single" ? "/images/hero/hero-01.jpg" : undefined),
       beforeImage: l.beforeImage || (mediaType === "beforeAfter" ? "/images/hero/hero-01.jpg" : undefined),
@@ -494,9 +430,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const getCategoryTree = useCallback(() => categories.slice().sort((a, b) => a.order - b.order), [categories]);
-  const getServicesByCategory = useCallback((catId: string) => services.filter((s) => itemBelongsToCategory(categories, s.categoryId, s.subCategoryId, catId)).sort((a,b)=>a.order-b.order), [services, categories]);
   const getCategoryById = useCallback((id: string) => categories.find((c) => c.id === id), [categories]);
-  const getServiceById = useCallback((id: string) => services.find((s) => s.id === id), [services]);
+  const getBookableById = getCategoryById;
   const getBookingsByCustomer = useCallback((customerId: string) => bookings.filter((b) => b.customerId === customerId).sort((a,b)=> b.createdAt.localeCompare(a.createdAt)), [bookings]);
 
   const refresh = useCallback(() => {
@@ -505,28 +440,26 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const value = useMemo<DataContextValue>(() => ({
-    categories, services, specialists, lookbook, bookings, customers, history, media, sections, settings, notifications, auditLogs,
+    categories, specialists, lookbook, bookings, customers, history, media, sections, settings, notifications, auditLogs,
     addCategory, updateCategory, deleteCategory, moveCategoryOrder,
-    addService, updateService, deleteService, moveServiceOrder,
     addSpecialist, updateSpecialist, deleteSpecialist,
     addLookbook, updateLookbook, deleteLookbook,
     createBooking, updateBookingStatus, updateBooking, deleteBooking, getAvailableSlots,
     addCustomer, addCustomerNote, updateCustomer, addHistory,
     addMedia, updateMedia, deleteMedia,
     updateSection, addSection, deleteSection, updateSettings, reorderSections,
-    getCategoryTree, getServicesByCategory, getCategoryById, getServiceById, getBookingsByCustomer,
+    getCategoryTree, getCategoryById, getBookableById, getBookingsByCustomer,
     refresh,
   }), [
-    categories, services, specialists, lookbook, bookings, customers, history, media, sections, settings, notifications, auditLogs,
+    categories, specialists, lookbook, bookings, customers, history, media, sections, settings, notifications, auditLogs,
     addCategory, updateCategory, deleteCategory, moveCategoryOrder,
-    addService, updateService, deleteService, moveServiceOrder,
     addSpecialist, updateSpecialist, deleteSpecialist,
     addLookbook, updateLookbook, deleteLookbook,
     createBooking, updateBookingStatus, updateBooking, deleteBooking, getAvailableSlots,
     addCustomer, addCustomerNote, updateCustomer, addHistory,
     addMedia, updateMedia, deleteMedia,
     updateSection, addSection, deleteSection, updateSettings, reorderSections,
-    getCategoryTree, getServicesByCategory, getCategoryById, getServiceById, getBookingsByCustomer, refresh
+    getCategoryTree, getCategoryById, getBookableById, getBookingsByCustomer, refresh
   ]);
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;

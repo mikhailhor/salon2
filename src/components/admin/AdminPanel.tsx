@@ -8,13 +8,13 @@ import { cn } from "@/utils/cn";
 import { uid } from "@/lib/storage";
 import { itemBelongsToCategory, subCategoriesOf, sortCategories } from "@/lib/categories";
 
-type Tab = "dashboard" | "categories" | "services" | "lookbook" | "bookings" | "customers" | "specialists" | "media" | "cms" | "finance" | "settings" | "audit";
+type Tab = "dashboard" | "categories" | "lookbook" | "bookings" | "customers" | "specialists" | "media" | "cms" | "finance" | "settings" | "audit";
 
 export default function AdminPanel({ onClose }: { onClose?: () => void }) {
   const [tab, setTab] = useState<Tab>("dashboard");
   const { user, logout } = useAuth();
   const data = useData();
-  const { bookings, customers, services, categories, specialists, lookbook, auditLogs } = data;
+  const { bookings, customers, categories, specialists, lookbook, auditLogs } = data;
 
   const stats = useMemo(() => {
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -22,13 +22,12 @@ export default function AdminPanel({ onClose }: { onClose?: () => void }) {
     const pending = bookings.filter((b) => b.status === "pending" || b.status === "awaiting_payment").length;
     const revenue = bookings.filter((b) => b.status === "completed" || b.status === "confirmed").reduce((sum, b) => sum + b.totalPrice, 0);
     const deposits = bookings.reduce((sum, b) => sum + b.depositAmount, 0);
-    return { totalBookings: bookings.length, todayBookings, pending, revenue, deposits, customers: customers.length, services: services.length };
-  }, [bookings, customers, services]);
+    return { totalBookings: bookings.length, todayBookings, pending, revenue, deposits, customers: customers.length, categories: categories.length };
+  }, [bookings, customers, categories]);
 
   const tabs: { id: Tab; label: string }[] = [
     { id: "dashboard", label: "داشبورد" },
     { id: "categories", label: "دسته‌بندی‌ها" },
-    { id: "services", label: "خدمات" },
     { id: "lookbook", label: "لُک‌بوک" },
     { id: "bookings", label: "رزروها" },
     { id: "customers", label: "مشتریان" },
@@ -82,7 +81,6 @@ export default function AdminPanel({ onClose }: { onClose?: () => void }) {
           <div className="p-4 sm:p-6 lg:p-8">
             {tab === "dashboard" && <DashboardTab stats={stats} />}
             {tab === "categories" && <CategoriesTab />}
-            {tab === "services" && <ServicesTab />}
             {tab === "lookbook" && <LookbookTab />}
             {tab === "bookings" && <BookingsTab />}
             {tab === "customers" && <CustomersTab />}
@@ -125,7 +123,7 @@ function DashboardTab({ stats }: { stats: any }) {
           { label: "مشتریان", value: stats.customers },
           { label: "درآمد کل", value: formatToman(stats.revenue) },
           { label: "بیعانه‌ها", value: formatToman(stats.deposits) },
-          { label: "خدمات فعال", value: stats.services },
+          { label: "دسته‌ها", value: stats.categories },
         ].map((s) => (
           <div key={s.label} className="rounded-xl border border-white/10 bg-ink-2 p-4">
             <p className="text-xs text-mist">{s.label}</p>
@@ -150,16 +148,16 @@ function DashboardTab({ stats }: { stats: any }) {
 }
 
 function CategoriesTab() {
-  const { categories, addCategory, updateCategory, deleteCategory, moveCategoryOrder, services, lookbook } = useData();
+  const { categories, addCategory, updateCategory, deleteCategory, moveCategoryOrder, lookbook } = useData();
   const [editing, setEditing] = useState<string | null>(null);
   const [form, setForm] = useState<any>({});
   const [newMode, setNewMode] = useState(false);
-  const [newForm, setNewForm] = useState({ nameFa: "", nameEn: "", slug: "", descriptionFa: "", image: "", parentId: "" as string | null });
+  const [newForm, setNewForm] = useState({ nameFa: "", nameEn: "", slug: "", descriptionFa: "", image: "", price: 0, durationMinutes: 60, parentId: "" as string | null });
 
   const mainCats = sortCategories(categories.filter((c) => !c.parentId));
   const subsOf = (parentId: string) => sortCategories(categories.filter((c) => c.parentId === parentId));
   const openNewWithParent = (parentId: string | null) => {
-    setNewForm({ nameFa: "", nameEn: "", slug: "", descriptionFa: "", image: "", parentId });
+    setNewForm({ nameFa: "", nameEn: "", slug: "", descriptionFa: "", image: "", price: 0, durationMinutes: 60, parentId });
     setNewMode(true);
   };
 
@@ -181,6 +179,8 @@ function CategoriesTab() {
             {!newForm.parentId && <input placeholder="تصویر URL" value={newForm.image} onChange={(e) => setNewForm({ ...newForm, image: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />}
             {newForm.parentId && <p className="rounded-lg border border-white/5 bg-ink-3/50 p-2 text-xs text-mist">زیردسته کاور ندارد — کاور از دسته‌ی اصلی گرفته می‌شود</p>}
             <input placeholder="توضیح فارسی" value={newForm.descriptionFa} onChange={(e) => setNewForm({ ...newForm, descriptionFa: e.target.value })} className="md:col-span-2 rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
+            <input placeholder="قیمت (تومان)" value={newForm.price || ""} onChange={(e) => setNewForm({ ...newForm, price: Number(e.target.value) || 0 })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
+            <input placeholder="مدت (دقیقه)" value={newForm.durationMinutes || ""} onChange={(e) => setNewForm({ ...newForm, durationMinutes: Number(e.target.value) || 60 })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
             <select value={newForm.parentId || ""} onChange={(e) => setNewForm({ ...newForm, parentId: e.target.value || null })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory">
               <option value="">بدون والد (دسته اصلی)</option>
               {mainCats.map((c) => (
@@ -192,7 +192,7 @@ function CategoriesTab() {
             </select>
           </div>
           <div className="mt-3 flex gap-2">
-            <button onClick={() => { addCategory({ nameFa: newForm.nameFa || (newForm.parentId ? "زیردسته جدید" : "دسته جدید"), nameEn: newForm.nameEn || "New", slug: newForm.slug || `cat-${Date.now()}`, descriptionFa: newForm.descriptionFa, image: newForm.parentId ? undefined : (newForm.image || "/images/services/color.jpg"), parentId: newForm.parentId }); setNewMode(false); setNewForm({ nameFa: "", nameEn: "", slug: "", descriptionFa: "", image: "", parentId: null }); }} className="rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">ذخیره</button>
+            <button onClick={() => { addCategory({ nameFa: newForm.nameFa || (newForm.parentId ? "زیردسته جدید" : "دسته جدید"), nameEn: newForm.nameEn || "New", slug: newForm.slug || `cat-${Date.now()}`, descriptionFa: newForm.descriptionFa, image: newForm.parentId ? undefined : (newForm.image || "/images/services/color.jpg"), price: newForm.price || 0, durationMinutes: newForm.durationMinutes || 60, parentId: newForm.parentId }); setNewMode(false); setNewForm({ nameFa: "", nameEn: "", slug: "", descriptionFa: "", image: "", price: 0, durationMinutes: 60, parentId: null }); }} className="rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">ذخیره</button>
             <button onClick={() => setNewMode(false)} className="rounded-full border border-white/10 px-4 py-2 text-xs text-ivory">انصراف</button>
           </div>
         </div>
@@ -200,9 +200,9 @@ function CategoriesTab() {
 
       <div className="grid gap-3">
         {mainCats.map((cat) => {
-          const svcCount = services.filter((s) => itemBelongsToCategory(categories, s.categoryId, s.subCategoryId, cat.id)).length;
           const lbCount = lookbook.filter((l) => itemBelongsToCategory(categories, l.categoryId, l.subCategoryId, cat.id)).length;
           const subs = subsOf(cat.id);
+          const bookables = subs.length > 0 ? subs : [cat];
           const isEditing = editing === cat.id;
           return (
             <div key={cat.id} className="rounded-xl border border-white/10 bg-ink-2 p-4">
@@ -212,6 +212,16 @@ function CategoriesTab() {
                   <input value={form.nameEn} onChange={(e) => setForm({ ...form, nameEn: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="نام انگلیسی" />
                   {cat.parentId ? <p className="self-center text-xs text-mist">زیردسته کاور ندارد</p> : <input value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="تصویر" />}
                   <input value={form.descriptionFa} onChange={(e) => setForm({ ...form, descriptionFa: e.target.value })} className="md:col-span-3 rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="توضیح" />
+                  <input placeholder="قیمت (تومان)" value={form.price ?? 0} onChange={(e) => setForm({ ...form, price: Number(e.target.value) || 0 })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
+                  <input placeholder="حداکثر قیمت (اختیاری)" value={form.priceMax ?? ""} onChange={(e) => setForm({ ...form, priceMax: e.target.value ? Number(e.target.value) : null })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
+                  <input placeholder="مدت (دقیقه)" value={form.durationMinutes ?? 60} onChange={(e) => setForm({ ...form, durationMinutes: Number(e.target.value) || 60 })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
+                  <label className="flex items-center gap-1 text-xs text-mist"><input type="checkbox" checked={form.depositEnabled || false} onChange={(e) => setForm({ ...form, depositEnabled: e.target.checked })} /> بیعانه</label>
+                  {form.depositEnabled && (
+                    <>
+                      <select value={form.depositType || "percent"} onChange={(e) => setForm({ ...form, depositType: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-xs text-ivory"><option value="percent">درصد</option><option value="fixed">ثابت</option></select>
+                      <input placeholder="مقدار بیعانه" value={form.depositValue ?? 0} onChange={(e) => setForm({ ...form, depositValue: Number(e.target.value) || 0 })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
+                    </>
+                  )}
                   <div className="flex gap-2">
                     <button onClick={() => { updateCategory(cat.id, form); setEditing(null); }} className="rounded-full bg-champagne px-4 py-1 text-xs font-bold text-ink">ذخیره</button>
                     <button onClick={() => setEditing(null)} className="rounded-full border border-white/10 px-4 py-1 text-xs text-ivory">انصراف</button>
@@ -226,7 +236,12 @@ function CategoriesTab() {
                   )}
                   <div className="flex-1">
                     <p className="font-bold text-ivory">{cat.nameFa} <span className="text-xs text-mist">/ {cat.nameEn}</span></p>
-                    <p className="text-xs text-mist">{cat.slug} · {svcCount} خدمت · {lbCount} نمونه‌کار · {subs.length} زیردسته</p>
+                    <p className="text-xs text-mist">{cat.slug} · {lbCount} نمونه‌کار · {subs.length} زیردسته</p>
+                    <p className="text-xs text-champagne">
+                      {bookables.filter((b) => (b.price || 0) > 0).length === bookables.length
+                        ? bookables.map((b) => `${b.nameFa}: ${formatToman(b.price || 0)}`).join(" · ")
+                        : "برای رزرو، قیمت و مدت را در ویرایش تکمیل کنید"}
+                    </p>
                     <p className="mt-1 text-xs text-ivory-2/80">{cat.descriptionFa}</p>
                   </div>
                   <div className="flex flex-col gap-1">
@@ -280,7 +295,7 @@ function CategoriesTab() {
  * مدیر از اینجا موارد موجود را به زیردسته‌ها تخصیص می‌دهد (تکی یا گروهی).
  */
 function CategoryAllocation({ cat, subs }: { cat: ServiceCategory; subs: ServiceCategory[] }) {
-  const { categories, lookbook, services, updateLookbook, updateService } = useData();
+  const { categories, lookbook, updateLookbook } = useData();
   const [open, setOpen] = useState(false);
   const [sel, setSel] = useState<Set<string>>(() => new Set());
   const [target, setTarget] = useState("");
@@ -289,14 +304,9 @@ function CategoryAllocation({ cat, subs }: { cat: ServiceCategory; subs: Service
     () => lookbook.filter((l) => itemBelongsToCategory(categories, l.categoryId, l.subCategoryId, cat.id)).sort((a, b) => a.order - b.order),
     [lookbook, categories, cat.id]
   );
-  const svcItems = useMemo(
-    () => services.filter((sv) => itemBelongsToCategory(categories, sv.categoryId, sv.subCategoryId, cat.id)).sort((a, b) => a.order - b.order),
-    [services, categories, cat.id]
-  );
 
-  const unassignedCount = lbItems.filter((l) => !l.subCategoryId).length + svcItems.filter((sv) => !sv.subCategoryId).length;
-  const allIds = [...lbItems.map((l) => l.id), ...svcItems.map((sv) => sv.id)];
-  const allSelected = allIds.length > 0 && allIds.every((id) => sel.has(id));
+  const unassignedCount = lbItems.filter((l) => !l.subCategoryId).length;
+  const allSelected = lbItems.length > 0 && lbItems.every((l) => sel.has(l.id));
 
   const toggle = (id: string) =>
     setSel((prev) => {
@@ -306,19 +316,14 @@ function CategoryAllocation({ cat, subs }: { cat: ServiceCategory; subs: Service
       return next;
     });
 
-  const toggleAll = () => setSel(allSelected ? new Set<string>() : new Set(allIds));
+  const toggleAll = () => setSel(allSelected ? new Set<string>() : new Set(lbItems.map((l) => l.id)));
 
   const assignOne = (id: string, subId: string | null) => {
     const lb = lbItems.find((l) => l.id === id);
-    const sv = svcItems.find((x) => x.id === id);
-    if (lb) {
-      // اگر categoryId آیتم روی زیردسته بود، به دسته‌ی والد برگردانده شود
-      const fixParent = subs.some((sc) => sc.id === lb.categoryId);
-      updateLookbook(id, { subCategoryId: subId, ...(fixParent ? { categoryId: cat.id } : null) });
-    } else if (sv) {
-      const fixParent = subs.some((sc) => sc.id === sv.categoryId);
-      updateService(id, { subCategoryId: subId, ...(fixParent ? { categoryId: cat.id } : null) });
-    }
+    if (!lb) return;
+    // اگر categoryId آیتم روی زیردسته بود، به دسته‌ی والد برگردانده شود
+    const fixParent = subs.some((sc) => sc.id === lb.categoryId);
+    updateLookbook(id, { subCategoryId: subId, ...(fixParent ? { categoryId: cat.id } : null) });
   };
 
   const assignSelected = () => {
@@ -329,35 +334,22 @@ function CategoryAllocation({ cat, subs }: { cat: ServiceCategory; subs: Service
     setTarget("");
   };
 
-  const subSelect = (value: string | null | undefined, onChange: (v: string | null) => void) => (
-    <select
-      value={value || ""}
-      onChange={(e) => onChange(e.target.value || null)}
-      className="shrink-0 rounded border border-white/10 bg-ink px-2 py-1 text-[11px] text-ivory"
-      title="زیردسته این مورد"
-    >
-      <option value="">بدون زیردسته</option>
-      {subs.map((sc) => <option key={sc.id} value={sc.id}>{sc.nameFa}</option>)}
-    </select>
-  );
-
   return (
     <div className="mt-3 border-t border-white/5 pt-3">
       <button type="button" onClick={() => setOpen((v) => !v)} className="flex w-full items-center justify-between rounded-lg bg-white/5 px-3 py-2 text-xs font-bold text-ivory transition-colors hover:bg-white/10">
         <span>
-          تخصیص نمونه‌کارها و خدمات به زیردسته‌ها
+          تخصیص نمونه‌کارها به زیردسته‌ها
           {unassignedCount > 0 && <span className="text-champagne"> — {toFaDigits(unassignedCount)} مورد بدون زیردسته</span>}
         </span>
         <span className="text-mist">{open ? "▲" : "▼"}</span>
       </button>
 
       {open && (
-        <div className="mt-3 space-y-4">
+        <div className="mt-3 space-y-3">
           <p className="text-[11px] leading-5 text-mist">
-            موارد موجود این دسته را به زیردسته‌ها تخصیص دهید تا در گروه‌بندی آتلیه خدمات، نمونه‌کارها و نوبت‌دهی درست نمایش داده شوند. هر تغییر بلافاصله در سایت اعمال می‌شود.
+            نمونه‌کارهای موجود این دسته را به زیردسته‌ها تخصیص دهید تا در گروه‌بندی سایت درست نمایش داده شوند. هر تغییر بلافاصله اعمال می‌شود.
           </p>
 
-          {/* نمونه‌کارها */}
           <div>
             <div className="flex items-center justify-between">
               <p className="text-xs font-bold text-ivory">نمونه‌کارها ({toFaDigits(lbItems.length)})</p>
@@ -374,30 +366,21 @@ function CategoryAllocation({ cat, subs }: { cat: ServiceCategory; subs: Service
                     <input type="checkbox" checked={sel.has(l.id)} onChange={() => toggle(l.id)} className="shrink-0" />
                     {thumb ? <img src={thumb} alt="" className="h-8 w-8 shrink-0 rounded object-cover" /> : <span className="h-8 w-8 shrink-0 rounded bg-ink" />}
                     <span className="min-w-0 flex-1 truncate text-xs text-ivory">{l.titleFa}</span>
-                    {subSelect(l.subCategoryId, (v) => assignOne(l.id, v))}
+                    <select
+                      value={l.subCategoryId || ""}
+                      onChange={(e) => assignOne(l.id, e.target.value || null)}
+                      className="shrink-0 rounded border border-white/10 bg-ink px-2 py-1 text-[11px] text-ivory"
+                      title="زیردسته این نمونه‌کار"
+                    >
+                      <option value="">بدون زیردسته</option>
+                      {subs.map((sc) => <option key={sc.id} value={sc.id}>{sc.nameFa}</option>)}
+                    </select>
                   </div>
                 );
               })}
             </div>
           </div>
 
-          {/* خدمات */}
-          <div>
-            <p className="text-xs font-bold text-ivory">خدمات ({toFaDigits(svcItems.length)})</p>
-            <div className="mt-2 grid gap-1.5">
-              {svcItems.length === 0 && <p className="text-[11px] text-mist">خدمتی در این دسته ثبت نشده است.</p>}
-              {svcItems.map((sv) => (
-                <div key={sv.id} className="flex items-center gap-2 rounded-lg bg-ink-3 px-2 py-1.5">
-                  <input type="checkbox" checked={sel.has(sv.id)} onChange={() => toggle(sv.id)} className="shrink-0" />
-                  <img src={sv.image} alt="" className="h-8 w-8 shrink-0 rounded object-cover" />
-                  <span className="min-w-0 flex-1 truncate text-xs text-ivory">{sv.nameFa}</span>
-                  {subSelect(sv.subCategoryId, (v) => assignOne(sv.id, v))}
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* نوار تخصیص گروهی */}
           {sel.size > 0 && (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-champagne/20 bg-champagne/5 p-2.5">
               <span className="text-xs font-bold text-ivory">{toFaDigits(sel.size)} مورد انتخاب شده</span>
@@ -416,115 +399,8 @@ function CategoryAllocation({ cat, subs }: { cat: ServiceCategory; subs: Service
   );
 }
 
-function ServicesTab() {
-  const { services, categories, updateService, deleteService, addService, moveServiceOrder, specialists } = useData();
-  const [editing, setEditing] = useState<string | null>(null);
-  const [form, setForm] = useState<any>({});
-  const [showAdd, setShowAdd] = useState(false);
-  const [filterCat, setFilterCat] = useState("all");
-
-  const filtered = filterCat === "all" ? services : services.filter((s) => itemBelongsToCategory(categories, s.categoryId, s.subCategoryId, filterCat));
-
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap justify-between gap-3">
-        <h2 className="font-serif text-xl text-ivory">مدیریت خدمات</h2>
-        <button onClick={() => setShowAdd(true)} className="rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">+ خدمت جدید</button>
-      </div>
-      <div className="flex gap-2 overflow-x-auto">
-        <button onClick={() => setFilterCat("all")} className={cn("rounded-full px-3 py-1 text-xs", filterCat === "all" ? "bg-champagne text-ink" : "border border-white/10 text-ivory")}>همه</button>
-        {categories.filter((c) => !c.parentId).map((c) => (
-          <button key={c.id} onClick={() => setFilterCat(c.id)} className={cn("rounded-full px-3 py-1 text-xs", filterCat === c.id ? "bg-champagne text-ink" : "border border-white/10 text-ivory")}>{c.nameFa}</button>
-        ))}
-      </div>
-
-      {showAdd && (
-        <div className="rounded-xl border border-champagne/20 bg-champagne/5 p-4">
-          <h4 className="font-bold text-ivory">خدمت جدید</h4>
-          <div className="mt-3 grid gap-2 md:grid-cols-3">
-            <input placeholder="نام فارسی" value={form.nameFa || ""} onChange={(e) => setForm({ ...form, nameFa: e.target.value })} className="rounded border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
-            <input placeholder="نام انگلیسی" value={form.nameEn || ""} onChange={(e) => setForm({ ...form, nameEn: e.target.value })} className="rounded border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
-            <select value={form.categoryId || ""} onChange={(e) => setForm({ ...form, categoryId: e.target.value, subCategoryId: null })} className="rounded border border-white/10 bg-ink-3 p-2 text-sm text-ivory">
-              <option value="">انتخاب دسته</option>
-              {categories.filter((c) => !c.parentId).map((c) => <option key={c.id} value={c.id}>{c.nameFa}</option>)}
-            </select>
-            <select value={form.subCategoryId || ""} onChange={(e) => setForm({ ...form, subCategoryId: e.target.value || null })} className="rounded border border-white/10 bg-ink-3 p-2 text-sm text-ivory">
-              <option value="">زیردسته (اختیاری)</option>
-              {(form.categoryId ? sortCategories(categories.filter((c) => c.parentId === form.categoryId)) : []).map((c) => <option key={c.id} value={c.id}>{c.nameFa}</option>)}
-            </select>
-            <input placeholder="قیمت (تومان)" value={form.price || ""} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="rounded border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
-            <input placeholder="مدت (دقیقه)" value={form.durationMinutes || ""} onChange={(e) => setForm({ ...form, durationMinutes: Number(e.target.value) })} className="rounded border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
-            <input placeholder="تصویر URL" value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
-          </div>
-          <div className="mt-3 flex gap-2">
-            <button onClick={() => { addService(form); setShowAdd(false); setForm({}); }} className="rounded-full bg-champagne px-4 py-1 text-xs font-bold text-ink">ذخیره</button>
-            <button onClick={() => setShowAdd(false)} className="rounded-full border border-white/10 px-4 py-1 text-xs text-ivory">انصراف</button>
-          </div>
-        </div>
-      )}
-
-      <div className="grid gap-3">
-        {filtered.sort((a, b) => a.order - b.order).map((svc) => {
-          const cat = categories.find((c) => c.id === svc.categoryId);
-          const sub = categories.find((c) => c.id === svc.subCategoryId);
-          const isEditing = editing === svc.id;
-          return (
-            <div key={svc.id} className="rounded-xl border border-white/10 bg-ink-2 p-3">
-              {isEditing ? (
-                <div className="grid gap-2 md:grid-cols-3">
-                  <input value={form.nameFa} onChange={(e) => setForm({ ...form, nameFa: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
-                  <select value={form.categoryId || ""} onChange={(e) => setForm({ ...form, categoryId: e.target.value, subCategoryId: null })} className="rounded bg-ink-3 p-2 text-sm text-ivory">
-                    <option value="">دسته</option>
-                    {categories.filter((c) => !c.parentId).map((c) => <option key={c.id} value={c.id}>{c.nameFa}</option>)}
-                  </select>
-                  <select value={form.subCategoryId || ""} onChange={(e) => setForm({ ...form, subCategoryId: e.target.value || null })} className="rounded bg-ink-3 p-2 text-sm text-ivory">
-                    <option value="">زیردسته (اختیاری)</option>
-                    {(form.categoryId ? sortCategories(categories.filter((c) => c.parentId === form.categoryId)) : []).map((c) => <option key={c.id} value={c.id}>{c.nameFa}</option>)}
-                  </select>
-                  <input value={form.price} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
-                  <input value={form.durationMinutes} onChange={(e) => setForm({ ...form, durationMinutes: Number(e.target.value) })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
-                  <input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="md:col-span-3 rounded bg-ink-3 p-2 text-sm text-ivory" />
-                  <label className="flex items-center gap-1 text-xs text-mist"><input type="checkbox" checked={form.bookingEnabled} onChange={(e) => setForm({ ...form, bookingEnabled: e.target.checked })} /> رزرو فعال</label>
-                  <label className="flex items-center gap-1 text-xs text-mist"><input type="checkbox" checked={form.isActive} onChange={(e) => setForm({ ...form, isActive: e.target.checked })} /> نمایش</label>
-                  <label className="flex items-center gap-1 text-xs text-mist"><input type="checkbox" checked={form.depositEnabled} onChange={(e) => setForm({ ...form, depositEnabled: e.target.checked })} /> بیعانه</label>
-                  {form.depositEnabled && (
-                    <>
-                      <select value={form.depositType} onChange={(e) => setForm({ ...form, depositType: e.target.value })} className="rounded bg-ink-3 p-2 text-xs text-ivory"><option value="percent">درصد</option><option value="fixed">ثابت</option></select>
-                      <input value={form.depositValue} onChange={(e) => setForm({ ...form, depositValue: Number(e.target.value) })} className="rounded bg-ink-3 p-2 text-xs text-ivory" />
-                    </>
-                  )}
-                  <div className="flex gap-2 md:col-span-3">
-                    <button onClick={() => { updateService(svc.id, form); setEditing(null); }} className="rounded bg-champagne px-3 py-1 text-xs font-bold text-ink">ذخیره</button>
-                    <button onClick={() => setEditing(null)} className="rounded border border-white/10 px-3 py-1 text-xs text-ivory">انصراف</button>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex gap-3">
-                  <img src={svc.image} alt={svc.nameFa} className="h-14 w-14 rounded-lg object-cover" />
-                  <div className="flex-1">
-                    <p className="text-sm font-bold text-ivory">{svc.nameFa} <span className="text-xs text-mist">· {cat?.nameFa}{sub ? ` / ${sub.nameFa}` : ""}</span></p>
-                    <p className="text-xs text-champagne">{formatToman(svc.price)} · {formatDuration(svc.durationMinutes)} {svc.depositEnabled ? `· بیعانه ${svc.depositType === "percent" ? `${svc.depositValue}%` : formatToman(svc.depositValue)}` : ""}</p>
-                    <p className="text-xs text-ivory-2/80">{svc.description}</p>
-                    <span className={cn("mt-1 inline-block rounded-full px-2 py-0.5 text-[10px]", svc.isActive ? "bg-emerald-500/20 text-emerald-300" : "bg-white/5 text-mist")}>{svc.isActive ? "فعال" : "غیرفعال"}</span>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <button onClick={() => { setForm(svc); setEditing(svc.id); }} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">ویرایش</button>
-                    <button onClick={() => moveServiceOrder(svc.id, "up")} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">↑</button>
-                    <button onClick={() => moveServiceOrder(svc.id, "down")} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">↓</button>
-                    <button onClick={() => deleteService(svc.id)} className="rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">حذف</button>
-                  </div>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
 function LookbookTab() {
-  const { lookbook, categories, services, addLookbook, updateLookbook, deleteLookbook } = useData();
+  const { lookbook, categories, addLookbook, updateLookbook, deleteLookbook } = useData();
   const [editing, setEditing] = useState<string | null>(null);
   const [form, setForm] = useState<any>({});
   const [showAdd, setShowAdd] = useState(false);
@@ -567,10 +443,6 @@ function LookbookTab() {
             <select value={form.subCategoryId || ""} onChange={(e) => setForm({ ...form, subCategoryId: e.target.value || null })} className="rounded bg-ink-3 p-2 text-sm text-ivory">
               <option value="">زیردسته (اختیاری)</option>
               {(form.categoryId ? sortCategories(categories.filter((c) => c.parentId === form.categoryId)) : []).map((c) => <option key={c.id} value={c.id}>{c.nameFa}</option>)}
-            </select>
-            <select value={form.serviceId || ""} onChange={(e) => setForm({ ...form, serviceId: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory">
-              <option value="">خدمت مرتبط (اختیاری)</option>
-              {services.map((s) => <option key={s.id} value={s.id}>{s.nameFa}</option>)}
             </select>
             <select value={form.mediaType || "single"} onChange={(e) => setForm({ ...form, mediaType: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory">
               {mediaTypes.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
@@ -693,7 +565,7 @@ function LookbookTab() {
 }
 
 function BookingsTab() {
-  const { bookings, updateBookingStatus, updateBooking, deleteBooking, getServiceById, getCategoryById, customers, specialists, addHistory } = useData();
+  const { bookings, updateBookingStatus, updateBooking, deleteBooking, getCategoryById, customers, specialists, addHistory } = useData();
   const [filterStatus, setFilterStatus] = useState<string>("all");
   const [filterDate, setFilterDate] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
@@ -718,13 +590,13 @@ function BookingsTab() {
 
       <div className="grid gap-3">
         {filtered.map((b) => {
-          const svc = getServiceById(b.serviceId);
+          const itemName = getCategoryById(b.subCategoryId || b.categoryId)?.nameFa || getCategoryById(b.categoryId)?.nameFa || "—";
           const isSel = selected === b.id;
           return (
             <div key={b.id} className="rounded-xl border border-white/10 bg-ink-2 p-3">
               <div className="flex flex-wrap justify-between gap-2">
                 <div>
-                  <p className="text-sm font-bold text-ivory">{b.customerName} · {svc?.nameFa} <span className="text-xs text-mist">· {getCategoryById(b.categoryId)?.nameFa}</span></p>
+                  <p className="text-sm font-bold text-ivory">{b.customerName} · {itemName}</p>
                   <p className="text-xs text-ivory-2/80">{isoToJalaliDisplay(b.date)} ساعت {b.timeSlot} · متخصص: {specialists.find((s) => s.id === b.specialistId)?.name}</p>
                   <p className="text-xs text-champagne">{formatToman(b.totalPrice)} · بیعانه {formatToman(b.depositAmount)} · {b.paymentStatus}</p>
                 </div>
@@ -744,14 +616,13 @@ function BookingsTab() {
                     addHistory({
                       customerId: b.customerId,
                       bookingId: b.id,
-                      serviceId: b.serviceId,
-                      categoryId: b.categoryId,
+                      categoryId: b.subCategoryId || b.categoryId,
                       date: b.date,
                       jalaliDate: b.jalaliDate,
                       specialistId: b.specialistId,
                       specialistName: specialists.find((s) => s.id === b.specialistId)?.name || "",
-                      serviceName: svc?.nameFa || "",
-                      description: `انجام خدمت ${svc?.nameFa}`,
+                      serviceName: itemName,
+                      description: `انجام ${itemName}`,
                       pricePaid: b.totalPrice,
                       status: "completed",
                     });
@@ -1094,11 +965,12 @@ function SectionEditor({ section, media, onUpdate, onDelete }: { section: any; m
 }
 
 function FinanceTab() {
-  const { bookings, services } = useData();
+  const { bookings, categories } = useData();
   const revenueByService = useMemo(() => {
     const map: Record<string, number> = {};
     bookings.filter((b) => b.status === "completed").forEach((b) => {
-      map[b.serviceId] = (map[b.serviceId] || 0) + b.totalPrice;
+      const key = b.subCategoryId || b.categoryId;
+      map[key] = (map[key] || 0) + b.totalPrice;
     });
     return Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 5);
   }, [bookings]);
@@ -1116,12 +988,12 @@ function FinanceTab() {
         <div className="rounded-xl bg-ink-2 p-4"><p className="text-xs text-mist">رزروهای لغوشده</p><p className="mt-2 text-lg font-bold text-red-300">{cancelled}</p></div>
       </div>
       <div className="rounded-xl bg-ink-2 p-4">
-        <h4 className="font-bold text-ivory">پرفروش‌ترین خدمات</h4>
+        <h4 className="font-bold text-ivory">پرفروش‌ترین دسته‌ها</h4>
         {revenueByService.length === 0 ? <p className="mt-2 text-xs text-mist">داده‌ای موجود نیست</p> : (
           <ul className="mt-3 space-y-2">
-            {revenueByService.map(([svcId, rev]) => {
-              const svc = services.find((s) => s.id === svcId);
-              return <li key={svcId} className="flex justify-between rounded bg-ink-3 p-2 text-xs"><span className="text-ivory">{svc?.nameFa}</span><span className="text-champagne">{formatToman(rev)}</span></li>;
+            {revenueByService.map(([itemId, rev]) => {
+              const item = categories.find((c) => c.id === itemId);
+              return <li key={itemId} className="flex justify-between rounded bg-ink-3 p-2 text-xs"><span className="text-ivory">{item?.nameFa || itemId}</span><span className="text-champagne">{formatToman(rev)}</span></li>;
             })}
           </ul>
         )}
