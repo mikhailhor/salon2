@@ -102,7 +102,7 @@ function HeroVideo({ reducedMotion }: { reducedMotion: boolean }) {
 export function ServicesBlock() {
   const { openBooking } = useSalon();
   return (
-    <section id="services" className="render-defer scroll-mt-20 bg-ink-2 py-12 sm:py-20 md:py-28 lg:scroll-mt-40">
+    <section className="render-defer scroll-mt-20 bg-ink-2 py-12 sm:py-20 md:py-28 lg:scroll-mt-40">
       <div className="mx-auto max-w-[1440px] px-4 sm:px-5 md:px-8 lg:px-12">
         <div className="mb-8 flex flex-col gap-4 text-right sm:mb-16 sm:flex-row sm:items-end sm:justify-between sm:gap-6">
           <div><SectionLabel className="mb-3 text-[11px] sm:mb-5 sm:text-[13px]">آتلیه</SectionLabel><h2 className="font-serif text-[1.9rem] font-light text-ivory sm:text-4xl lg:text-6xl">خدمات</h2></div>
