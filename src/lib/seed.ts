@@ -1,4 +1,4 @@
-import type { LookbookItem, Service, ServiceCategory, Specialist, SiteSection, SiteSettings } from "@/types";
+import type { Booking, LookbookItem, Service, ServiceCategory, Specialist, SiteSection, SiteSettings } from "@/types";
 import { IMAGES, MEDIA } from "@/data/salon";
 
 export function seedCategories(): ServiceCategory[] {
@@ -76,9 +76,9 @@ export function seedCategories(): ServiceCategory[] {
       id: "cat_lash_line",
       slug: "lash-line",
       nameFa: "بن مژه و خط چشم دائم",
-      nameEn: "Lash Line",
+      nameEn: "Lash Line & Eyeliner",
       descriptionFa: "بن مژه ظریف و خط چشم دائم با ماندگاری بالا",
-      descriptionEn: "Permanent eyeliner and lash line enhancement",
+      descriptionEn: "Lash line enhancement and permanent eyeliner",
       image: IMAGES.bonCover,
       parentId: null,
       isActive: true,
@@ -98,14 +98,14 @@ export function seedCategories(): ServiceCategory[] {
 
   // زیردسته‌ها — لاین مژه (لیفت و اکستنشن) هم اکنون زیر لاین تخصصی پیگمنتیشن ابرو قرار دارد
   const subCats: Omit<ServiceCategory, "order">[] = [
-    { id: "sub_phi_brows", slug: "phibrows", nameFa: "فیبروز ابرو", nameEn: "PhiBrows", descriptionFa: "فیبروز با متد آکادمی فی", descriptionEn: "PhiBrows technique", image: IMAGES.pigHero, parentId: "cat_brow_pigmentation", isActive: true },
-    { id: "sub_microblading", slug: "microblading", nameFa: "میکروبلیدینگ", nameEn: "Microblading", descriptionFa: "میکروبلیدینگ دستی با ظرافت تار به تار", descriptionEn: "Handmade microblading", image: IMAGES.pigResultA, parentId: "cat_brow_pigmentation", isActive: true },
-    { id: "sub_machine_brows", slug: "machine-brows", nameFa: "میکرو ابرو با دستگاه", nameEn: "Machine Brows", descriptionFa: "اجرای دقیق با دستگاه دیجیتال", descriptionEn: "Digital machine brows", image: IMAGES.pigResultB, parentId: "cat_brow_pigmentation", isActive: true },
-    { id: "sub_brow_shading", slug: "brow-shading", nameFa: "شیدینگ ابرو", nameEn: "Brow Shading", descriptionFa: "سایه پودری نرم و طبیعی", descriptionEn: "Powder shading", image: IMAGES.pigBeforeAfterDetail, parentId: "cat_brow_pigmentation", isActive: true },
-    { id: "sub_nano_brows", slug: "nano-brows", nameFa: "نانو بروز", nameEn: "Nano Brows", descriptionFa: "تارهای نانویی فوق ظریف با ماندگاری بالا", descriptionEn: "Ultra-fine nano strokes", image: IMAGES.pigNaturalC, parentId: "cat_brow_pigmentation", isActive: true },
-    { id: "sub_combination", slug: "combination-brows", nameFa: "تکنیک ترکیبی ابرو", nameEn: "Combination Brows", descriptionFa: "ترکیب میکروبلیدینگ و شیدینگ", descriptionEn: "Microblading + shading combo", image: IMAGES.pigCompareFull, parentId: "cat_brow_pigmentation", isActive: true },
-    { id: "cat_lash_lift", slug: "lash-lift", nameFa: "لیفت مژه", nameEn: "Lash Lift", descriptionFa: "لیفت، لمینت و کراتینه مژه برای فر طبیعی و جذاب", descriptionEn: "Lash lift and lamination", image: IMAGES.lashLiftCover, parentId: "cat_brow_pigmentation", isActive: true },
-    { id: "cat_lash_ext", slug: "lash-extension", nameFa: "اکستنشن مژه", nameEn: "Lash Extension", descriptionFa: "اکستنشن کلاسیک، والیوم و مگاوالیوم", descriptionEn: "Classic, volume and mega volume extensions", image: IMAGES.lashExtCover, parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "sub_phi_brows", slug: "phibrows", nameFa: "فیبروز ابرو", nameEn: "PhiBrows", descriptionFa: "فیبروز با متد آکادمی فی", descriptionEn: "PhiBrows technique", parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "sub_microblading", slug: "microblading", nameFa: "میکروبلیدینگ", nameEn: "Microblading", descriptionFa: "میکروبلیدینگ دستی با ظرافت تار به تار", descriptionEn: "Handmade microblading", parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "sub_machine_brows", slug: "machine-brows", nameFa: "میکرو ابرو با دستگاه", nameEn: "Machine Brows", descriptionFa: "اجرای دقیق با دستگاه دیجیتال", descriptionEn: "Digital machine brows", parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "sub_brow_shading", slug: "brow-shading", nameFa: "شیدینگ ابرو", nameEn: "Brow Shading", descriptionFa: "سایه پودری نرم و طبیعی", descriptionEn: "Powder shading", parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "sub_nano_brows", slug: "nano-brows", nameFa: "نانو بروز", nameEn: "Nano Brows", descriptionFa: "تارهای نانویی فوق ظریف با ماندگاری بالا", descriptionEn: "Ultra-fine nano strokes", parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "sub_combination", slug: "combination-brows", nameFa: "تکنیک ترکیبی ابرو", nameEn: "Combination Brows", descriptionFa: "ترکیب میکروبلیدینگ و شیدینگ", descriptionEn: "Microblading + shading combo", parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "cat_lash_lift", slug: "lash-lift", nameFa: "لیفت مژه", nameEn: "Lash Lift", descriptionFa: "لیفت، لمینت و کراتینه مژه برای فر طبیعی و جذاب", descriptionEn: "Lash lift and lamination", parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "cat_lash_ext", slug: "lash-extension", nameFa: "اکستنشن مژه", nameEn: "Lash Extension", descriptionFa: "اکستنشن کلاسیک، والیوم و مگاوالیوم", descriptionEn: "Classic, volume and mega volume extensions", parentId: "cat_brow_pigmentation", isActive: true },
   ];
 
   const all = [...cats, ...subCats].map((c, idx) => ({ ...c, order: idx + 1 }));
@@ -555,14 +555,9 @@ export function migrateHairLookbook(lookbook: LookbookItem[]): LookbookItem[] {
 // رکوردهای ذخیره‌شده در localStorage کاور قبلی (makeup/portrait) دارند؛
 // با این توابع کاور و گالری واقعی بدون نیاز به رست دستی اعمال می‌شود (idempotent).
 
+// فقط دسته‌ی اصلی کاور دارد؛ زیردسته‌ها کاور ندارند
 const PIG_CATEGORY_IMAGES: Record<string, string> = {
   cat_brow_pigmentation: IMAGES.pigCover,
-  sub_phi_brows: IMAGES.pigHero,
-  sub_microblading: IMAGES.pigResultA,
-  sub_machine_brows: IMAGES.pigResultB,
-  sub_brow_shading: IMAGES.pigBeforeAfterDetail,
-  sub_nano_brows: IMAGES.pigNaturalC,
-  sub_combination: IMAGES.pigCompareFull,
 };
 
 export function migratePigCategories(categories: ServiceCategory[]): ServiceCategory[] {
@@ -1174,4 +1169,223 @@ export function migrateBrowLineSpecialists(specialists: Specialist[]): Specialis
     const withLine = kept.includes(BROW_LINE_ID) ? kept : [...kept, BROW_LINE_ID];
     return { ...sp, categoryIds: Array.from(new Set([...withLine, ...LASH_LINE_SUB_IDS])) };
   });
+}
+
+// ---- «بن مژه و خط چشم دائم» یک دسته‌ی واحد است ----
+// نسخه‌ی قبلی این PR این دو را تفکیک کرده بود؛ این مهاجرت‌های idempotent داده‌ی
+// تفکیک‌شده‌ی احتمالی در localStorage را دوباره به دسته‌ی واحد برمی‌گردانند
+// (کاور دسته: bon.jpg — مسیر اصلاح‌شده).
+
+export const EYELINER_CAT_ID = "cat_eyeliner";
+
+export function mergeEyelinerCategories(categories: ServiceCategory[]): ServiceCategory[] {
+  let cats = categories.filter((c) => c.id !== EYELINER_CAT_ID);
+  cats = cats.map((c) =>
+    c.id === "cat_lash_line"
+      ? { ...c, parentId: null, isActive: true, nameFa: "بن مژه و خط چشم دائم", nameEn: "Lash Line & Eyeliner", descriptionFa: "بن مژه ظریف و خط چشم دائم با ماندگاری بالا", descriptionEn: "Lash line enhancement and permanent eyeliner", image: IMAGES.bonCover }
+      : c
+  );
+  if (!cats.some((c) => c.id === "cat_lash_line")) {
+    cats = [...cats, seedCategories().find((c) => c.id === "cat_lash_line")!];
+  }
+  const mains = cats.filter((c) => !c.parentId).slice().sort((a, b) => a.order - b.order);
+  const orderedMains: ServiceCategory[] = [
+    ...(CANONICAL_TOP_ORDER.map((id) => mains.find((c) => c.id === id)).filter(Boolean) as ServiceCategory[]),
+    ...mains.filter((c) => !CANONICAL_TOP_ORDER.includes(c.id)),
+  ];
+  const orderMap = new Map<string, number>();
+  orderedMains.forEach((c, i) => orderMap.set(c.id, i + 1));
+  return cats.map((c) => (orderMap.has(c.id) ? { ...c, order: orderMap.get(c.id)! } : c));
+}
+
+export function mergeEyelinerServices(services: Service[]): Service[] {
+  return services.map((s) =>
+    s.categoryId === EYELINER_CAT_ID ? { ...s, categoryId: "cat_lash_line", subCategoryId: null } : s
+  );
+}
+
+export function mergeEyelinerLookbook(lookbook: LookbookItem[]): LookbookItem[] {
+  return lookbook.map((l) =>
+    l.categoryId === EYELINER_CAT_ID ? { ...l, categoryId: "cat_lash_line", subCategoryId: null } : l
+  );
+}
+
+export function mergeEyelinerSpecialists(specialists: Specialist[]): Specialist[] {
+  return specialists.map((sp) =>
+    sp.categoryIds?.includes(EYELINER_CAT_ID)
+      ? { ...sp, categoryIds: Array.from(new Set(sp.categoryIds.map((id) => (id === EYELINER_CAT_ID ? "cat_lash_line" : id)))) }
+      : sp
+  );
+}
+
+export function mergeEyelinerBookings(bookings: Booking[]): Booking[] {
+  return bookings.map((b) =>
+    b.categoryId === EYELINER_CAT_ID ? { ...b, categoryId: "cat_lash_line", subCategoryId: null } : b
+  );
+}
+
+// ---- پاکسازی یک‌باره‌ی زیردسته‌های غیر از لاین پیگمنتیشن ابرو ----
+// در نسخه‌ی کناری فقط «لاین تخصصی پیگمنتیشن ابرو» زیردسته دارد. اگر در داده‌ی قدیمی،
+// زیردسته‌ای زیر دسته‌های دیگر (مثلاً مو یا ناخن) ثبت شده باشد، این پاکسازی یک‌بار
+// آن را برطرف می‌کند: نمونه‌کار/خدمت/رزروهای آن به دسته‌ی اصلیِ بالادست منتقل و
+// خود زیردسته حذف می‌شود. با فلگ nonBrowSubsCleanup فقط «یک‌بار» اجرا می‌شود تا
+// قابلیت آینده (زیردسته برای هر دسته از پنل مدیریت) دست‌نخورده بماند.
+
+export function cleanupNonBrowSubCategories(
+  categories: ServiceCategory[],
+  services: Service[],
+  lookbook: LookbookItem[],
+  bookings: Booking[],
+  specialists: Specialist[],
+  cleanupDone: boolean
+): { categories: ServiceCategory[]; services: Service[]; lookbook: LookbookItem[]; bookings: Booking[]; specialists: Specialist[]; ran: boolean } {
+  if (cleanupDone || categories.length === 0) {
+    return { categories, services, lookbook, bookings, specialists, ran: false };
+  }
+  const strays = categories.filter((c) => c.parentId && c.parentId !== BROW_LINE_ID);
+  const markRan = { categories, services, lookbook, bookings, specialists, ran: true };
+  if (strays.length === 0) return markRan;
+
+  const strayIds = new Set(strays.map((c) => c.id));
+  const topAncestorOf = (id: string): string => {
+    let cur: ServiceCategory | undefined = categories.find((c) => c.id === id);
+    while (cur && cur.parentId) {
+      const parentId: string = cur.parentId;
+      cur = categories.find((c) => c.id === parentId);
+    }
+    return cur?.id || id;
+  };
+
+  const remap = <T extends { categoryId: string; subCategoryId?: string | null }>(items: T[]): T[] =>
+    items.map((it) => {
+      const subHit = it.subCategoryId && strayIds.has(it.subCategoryId);
+      const catHit = strayIds.has(it.categoryId);
+      if (!subHit && !catHit) return it;
+      const target = topAncestorOf(subHit ? (it.subCategoryId as string) : it.categoryId);
+      return { ...it, categoryId: target, subCategoryId: null };
+    });
+
+  return {
+    categories: categories.filter((c) => !strayIds.has(c.id)),
+    services: remap(services),
+    lookbook: remap(lookbook),
+    bookings: remap(bookings),
+    specialists: specialists.map((sp) => ({ ...sp, categoryIds: (sp.categoryIds || []).filter((id) => !strayIds.has(id)) })),
+    ran: true,
+  };
+}
+
+// ---- آماده‌سازی اولیه‌ی کل داده‌ها در یک اجرای متمرکز ----
+// همه‌ی مهاجرت‌های ذخیره‌سازی به‌ترتیب اینجا اعمال می‌شوند تا DataContext فقط
+// یک‌بار نتیجه را بخواند (و پاکسازی یک‌باره هم دقیقاً قبل از بقیه‌ی مهاجرت‌ها باشد).
+
+export interface BootData {
+  categories: ServiceCategory[];
+  services: Service[];
+  specialists: Specialist[];
+  lookbook: LookbookItem[];
+  bookings: Booking[];
+  cleanupRan: boolean;
+}
+
+export function runBootMigrations(opts: {
+  storedCats: ServiceCategory[] | null;
+  storedSvcs: Service[] | null;
+  storedSp: Specialist[] | null;
+  storedLb: LookbookItem[] | null;
+  storedBk: Booking[] | null;
+  cleanupDone: boolean;
+}): BootData {
+  const hasCats = !!opts.storedCats && opts.storedCats.length > 0;
+
+  // ۰) پاکسازی یک‌باره‌ی زیردسته‌های غیر از لاین ابرو
+  const cleaned = cleanupNonBrowSubCategories(
+    hasCats ? opts.storedCats! : [],
+    opts.storedSvcs || [],
+    opts.storedLb || [],
+    opts.storedBk || [],
+    opts.storedSp || [],
+    opts.cleanupDone
+  );
+
+  // ۱) دسته‌بندی‌ها — زیردسته‌ها کاور ندارند (idempotent)
+  const cleanedCats = cleaned.categories.map((c) => (c.parentId ? { ...c, image: undefined } : c));
+  const categories = hasCats
+    ? mergeEyelinerCategories(
+        migrateBrowLineCategories(
+          migrateColorCategories(
+            migrateKutCategories(
+              migrateBaftCategories(
+                migrateBonCategories(
+                  migrateLipCategories(
+                    migrateNailCategories(
+                      migratePigCategories(migrateHairCategories(migrateExtCategories(migrateLiftCategories(cleanedCats))))
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    : seedCategories();
+
+  // ۲) خدمات
+  const services =
+    opts.storedSvcs && opts.storedSvcs.length > 0
+      ? mergeEyelinerServices(
+          migrateBrowLineServices(
+            migrateColorServices(
+              migrateKutServices(
+                migrateBaftServices(
+                  migrateBonServices(
+                    migrateLipServices(
+                      migrateNailServices(
+                        migratePigServices(migrateHairServices(migrateExtServices(migrateLiftServices(cleaned.services))))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      : seedServices();
+
+  // ۳) متخصصان
+  const specialists =
+    opts.storedSp && opts.storedSp.length > 0
+      ? mergeEyelinerSpecialists(migrateBrowLineSpecialists(cleaned.specialists))
+      : seedSpecialists();
+
+  // ۴) نمونه‌کارها (مهاجرت mediaType قدیمی + زنجیره‌ی دارایی‌ها)
+  let lookbook: LookbookItem[];
+  if (opts.storedLb && opts.storedLb.length > 0) {
+    const migratedMedia = cleaned.lookbook.map((item: any) => {
+      if (!item.mediaType) {
+        if (item.beforeImage && item.afterImage) return { ...item, mediaType: "beforeAfter" as const };
+        if (item.beforeImage || item.image) return { ...item, mediaType: "single" as const, image: item.image || item.afterImage || item.beforeImage };
+        return { ...item, mediaType: "single" as const, image: item.beforeImage || "/images/hero/hero-01.jpg" };
+      }
+      return item;
+    });
+    const lifted = migrateLiftLookbook(migratedMedia);
+    const exted = migrateExtLookbook(lifted);
+    const styled = migrateHairLookbook(exted);
+    const pigged = migratePigLookbook(styled);
+    const niled = migrateNailLookbook(pigged);
+    const lipped = migrateLipLookbook(niled);
+    const bonned = migrateBonLookbook(lipped);
+    const bafted = migrateBaftLookbook(bonned);
+    const kuted = migrateKutLookbook(bafted);
+    const colored = migrateColorLookbook(kuted);
+    lookbook = mergeEyelinerLookbook(migrateBrowLineLookbook(colored));
+  } else {
+    lookbook = seedLookbook();
+  }
+
+  // ۵) رزروها
+  const bookings = mergeEyelinerBookings(cleaned.bookings);
+
+  return { categories, services, specialists, lookbook, bookings, cleanupRan: cleaned.ran };
 }

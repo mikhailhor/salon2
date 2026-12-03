@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { useData } from "@/context/DataContext";
 import { useAuth } from "@/context/AuthContext";
-import { formatToman, formatDuration, BOOKING_STATUSES } from "@/lib/format";
+import { formatToman, formatDuration, toFaDigits, BOOKING_STATUSES } from "@/lib/format";
+import type { ServiceCategory } from "@/types";
 import { isoToJalaliDisplay } from "@/lib/jalali";
 import { cn } from "@/utils/cn";
 import { uid } from "@/lib/storage";
@@ -168,7 +169,7 @@ function CategoriesTab() {
         <h2 className="font-serif text-xl text-ivory">مدیریت دسته‌بندی‌ها (Centralized)</h2>
         <button onClick={() => openNewWithParent(null)} className="rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">+ دسته جدید</button>
       </div>
-      <p className="text-xs leading-relaxed text-mist">این دسته‌بندی‌ها به‌صورت یکپارچه در آتلیه خدمات، نمونه‌کارها و نوبت‌دهی استفاده می‌شوند. هر دسته می‌تواند زیردسته داشته باشد (مثل زیردسته‌های «لاین تخصصی پیگمنتیشن ابرو») و ساختار از همین‌جا برای کل سایت اعمال می‌شود. حذف دسته دارای وابستگی با اخطار انجام می‌شود.</p>
+      <p className="text-xs leading-relaxed text-mist">این دسته‌بندی‌ها به‌صورت یکپارچه در آتلیه خدمات، نمونه‌کارها و نوبت‌دهی استفاده می‌شوند. همه‌ی دسته‌ها می‌توانند زیردسته داشته باشند (در نسخه‌ی کناری فقط «لاین تخصصی پیگمنتیشن ابرو» زیردسته دارد). برای انتقال نمونه‌کارها و خدمات موجود به زیردسته‌های تازه‌ساخته، از پنل «تخصیص» زیر همان دسته استفاده کنید. حذف دسته دارای وابستگی با اخطار انجام می‌شود.</p>
 
       {newMode && (
         <div className="rounded-xl border border-champagne/20 bg-champagne/5 p-4">
@@ -177,7 +178,8 @@ function CategoriesTab() {
             <input placeholder="نام فارسی" value={newForm.nameFa} onChange={(e) => setNewForm({ ...newForm, nameFa: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
             <input placeholder="نام انگلیسی" value={newForm.nameEn} onChange={(e) => setNewForm({ ...newForm, nameEn: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
             <input placeholder="slug (مثال: hair-color)" value={newForm.slug} onChange={(e) => setNewForm({ ...newForm, slug: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
-            <input placeholder="تصویر URL" value={newForm.image} onChange={(e) => setNewForm({ ...newForm, image: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
+            {!newForm.parentId && <input placeholder="تصویر URL" value={newForm.image} onChange={(e) => setNewForm({ ...newForm, image: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />}
+            {newForm.parentId && <p className="rounded-lg border border-white/5 bg-ink-3/50 p-2 text-xs text-mist">زیردسته کاور ندارد — کاور از دسته‌ی اصلی گرفته می‌شود</p>}
             <input placeholder="توضیح فارسی" value={newForm.descriptionFa} onChange={(e) => setNewForm({ ...newForm, descriptionFa: e.target.value })} className="md:col-span-2 rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
             <select value={newForm.parentId || ""} onChange={(e) => setNewForm({ ...newForm, parentId: e.target.value || null })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory">
               <option value="">بدون والد (دسته اصلی)</option>
@@ -190,7 +192,7 @@ function CategoriesTab() {
             </select>
           </div>
           <div className="mt-3 flex gap-2">
-            <button onClick={() => { addCategory({ nameFa: newForm.nameFa || (newForm.parentId ? "زیردسته جدید" : "دسته جدید"), nameEn: newForm.nameEn || "New", slug: newForm.slug || `cat-${Date.now()}`, descriptionFa: newForm.descriptionFa, image: newForm.image || "/images/services/color.jpg", parentId: newForm.parentId }); setNewMode(false); setNewForm({ nameFa: "", nameEn: "", slug: "", descriptionFa: "", image: "", parentId: null }); }} className="rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">ذخیره</button>
+            <button onClick={() => { addCategory({ nameFa: newForm.nameFa || (newForm.parentId ? "زیردسته جدید" : "دسته جدید"), nameEn: newForm.nameEn || "New", slug: newForm.slug || `cat-${Date.now()}`, descriptionFa: newForm.descriptionFa, image: newForm.parentId ? undefined : (newForm.image || "/images/services/color.jpg"), parentId: newForm.parentId }); setNewMode(false); setNewForm({ nameFa: "", nameEn: "", slug: "", descriptionFa: "", image: "", parentId: null }); }} className="rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">ذخیره</button>
             <button onClick={() => setNewMode(false)} className="rounded-full border border-white/10 px-4 py-2 text-xs text-ivory">انصراف</button>
           </div>
         </div>
@@ -208,7 +210,7 @@ function CategoriesTab() {
                 <div className="grid gap-2 md:grid-cols-3">
                   <input value={form.nameFa} onChange={(e) => setForm({ ...form, nameFa: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="نام فارسی" />
                   <input value={form.nameEn} onChange={(e) => setForm({ ...form, nameEn: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="نام انگلیسی" />
-                  <input value={form.image} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="تصویر" />
+                  {cat.parentId ? <p className="self-center text-xs text-mist">زیردسته کاور ندارد</p> : <input value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="تصویر" />}
                   <input value={form.descriptionFa} onChange={(e) => setForm({ ...form, descriptionFa: e.target.value })} className="md:col-span-3 rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="توضیح" />
                   <div className="flex gap-2">
                     <button onClick={() => { updateCategory(cat.id, form); setEditing(null); }} className="rounded-full bg-champagne px-4 py-1 text-xs font-bold text-ink">ذخیره</button>
@@ -217,7 +219,11 @@ function CategoriesTab() {
                 </div>
               ) : (
                 <div className="flex gap-3">
-                  <img src={cat.image} alt={cat.nameFa} className="h-16 w-16 rounded-lg object-cover" />
+                  {cat.image ? (
+                    <img src={cat.image} alt={cat.nameFa} className="h-16 w-16 rounded-lg object-cover" />
+                  ) : (
+                    <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-ink-3 text-xl text-mist">{cat.nameFa.charAt(0)}</div>
+                  )}
                   <div className="flex-1">
                     <p className="font-bold text-ivory">{cat.nameFa} <span className="text-xs text-mist">/ {cat.nameEn}</span></p>
                     <p className="text-xs text-mist">{cat.slug} · {svcCount} خدمت · {lbCount} نمونه‌کار · {subs.length} زیردسته</p>
@@ -259,10 +265,153 @@ function CategoriesTab() {
                   })}
                 </div>
               )}
+              {subs.length > 0 && !isEditing && <CategoryAllocation cat={cat} subs={subs} />}
             </div>
           );
         })}
       </div>
+    </div>
+  );
+}
+
+/**
+ * تخصیص نمونه‌کارها و خدمات موجودِ یک دسته به زیردسته‌های آن.
+ * وقتی برای دسته‌ای که قبلاً بدون زیردسته کار می‌کرد، زیردسته‌ی تازه ساخته می‌شود،
+ * مدیر از اینجا موارد موجود را به زیردسته‌ها تخصیص می‌دهد (تکی یا گروهی).
+ */
+function CategoryAllocation({ cat, subs }: { cat: ServiceCategory; subs: ServiceCategory[] }) {
+  const { categories, lookbook, services, updateLookbook, updateService } = useData();
+  const [open, setOpen] = useState(false);
+  const [sel, setSel] = useState<Set<string>>(() => new Set());
+  const [target, setTarget] = useState("");
+
+  const lbItems = useMemo(
+    () => lookbook.filter((l) => itemBelongsToCategory(categories, l.categoryId, l.subCategoryId, cat.id)).sort((a, b) => a.order - b.order),
+    [lookbook, categories, cat.id]
+  );
+  const svcItems = useMemo(
+    () => services.filter((sv) => itemBelongsToCategory(categories, sv.categoryId, sv.subCategoryId, cat.id)).sort((a, b) => a.order - b.order),
+    [services, categories, cat.id]
+  );
+
+  const unassignedCount = lbItems.filter((l) => !l.subCategoryId).length + svcItems.filter((sv) => !sv.subCategoryId).length;
+  const allIds = [...lbItems.map((l) => l.id), ...svcItems.map((sv) => sv.id)];
+  const allSelected = allIds.length > 0 && allIds.every((id) => sel.has(id));
+
+  const toggle = (id: string) =>
+    setSel((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const toggleAll = () => setSel(allSelected ? new Set<string>() : new Set(allIds));
+
+  const assignOne = (id: string, subId: string | null) => {
+    const lb = lbItems.find((l) => l.id === id);
+    const sv = svcItems.find((x) => x.id === id);
+    if (lb) {
+      // اگر categoryId آیتم روی زیردسته بود، به دسته‌ی والد برگردانده شود
+      const fixParent = subs.some((sc) => sc.id === lb.categoryId);
+      updateLookbook(id, { subCategoryId: subId, ...(fixParent ? { categoryId: cat.id } : null) });
+    } else if (sv) {
+      const fixParent = subs.some((sc) => sc.id === sv.categoryId);
+      updateService(id, { subCategoryId: subId, ...(fixParent ? { categoryId: cat.id } : null) });
+    }
+  };
+
+  const assignSelected = () => {
+    if (!target) return;
+    const subId = target === "__none" ? null : target;
+    sel.forEach((id) => assignOne(id, subId));
+    setSel(new Set());
+    setTarget("");
+  };
+
+  const subSelect = (value: string | null | undefined, onChange: (v: string | null) => void) => (
+    <select
+      value={value || ""}
+      onChange={(e) => onChange(e.target.value || null)}
+      className="shrink-0 rounded border border-white/10 bg-ink px-2 py-1 text-[11px] text-ivory"
+      title="زیردسته این مورد"
+    >
+      <option value="">بدون زیردسته</option>
+      {subs.map((sc) => <option key={sc.id} value={sc.id}>{sc.nameFa}</option>)}
+    </select>
+  );
+
+  return (
+    <div className="mt-3 border-t border-white/5 pt-3">
+      <button type="button" onClick={() => setOpen((v) => !v)} className="flex w-full items-center justify-between rounded-lg bg-white/5 px-3 py-2 text-xs font-bold text-ivory transition-colors hover:bg-white/10">
+        <span>
+          تخصیص نمونه‌کارها و خدمات به زیردسته‌ها
+          {unassignedCount > 0 && <span className="text-champagne"> — {toFaDigits(unassignedCount)} مورد بدون زیردسته</span>}
+        </span>
+        <span className="text-mist">{open ? "▲" : "▼"}</span>
+      </button>
+
+      {open && (
+        <div className="mt-3 space-y-4">
+          <p className="text-[11px] leading-5 text-mist">
+            موارد موجود این دسته را به زیردسته‌ها تخصیص دهید تا در گروه‌بندی آتلیه خدمات، نمونه‌کارها و نوبت‌دهی درست نمایش داده شوند. هر تغییر بلافاصله در سایت اعمال می‌شود.
+          </p>
+
+          {/* نمونه‌کارها */}
+          <div>
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold text-ivory">نمونه‌کارها ({toFaDigits(lbItems.length)})</p>
+              <label className="flex items-center gap-1 text-[11px] text-mist">
+                <input type="checkbox" checked={allSelected} onChange={toggleAll} /> انتخاب همه
+              </label>
+            </div>
+            <div className="mt-2 grid gap-1.5">
+              {lbItems.length === 0 && <p className="text-[11px] text-mist">نمونه‌کاری در این دسته ثبت نشده است.</p>}
+              {lbItems.map((l) => {
+                const thumb = l.mediaType === "single" ? l.image : l.mediaType === "video" ? l.videoThumbnail : l.afterImage || l.beforeImage;
+                return (
+                  <div key={l.id} className="flex items-center gap-2 rounded-lg bg-ink-3 px-2 py-1.5">
+                    <input type="checkbox" checked={sel.has(l.id)} onChange={() => toggle(l.id)} className="shrink-0" />
+                    {thumb ? <img src={thumb} alt="" className="h-8 w-8 shrink-0 rounded object-cover" /> : <span className="h-8 w-8 shrink-0 rounded bg-ink" />}
+                    <span className="min-w-0 flex-1 truncate text-xs text-ivory">{l.titleFa}</span>
+                    {subSelect(l.subCategoryId, (v) => assignOne(l.id, v))}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* خدمات */}
+          <div>
+            <p className="text-xs font-bold text-ivory">خدمات ({toFaDigits(svcItems.length)})</p>
+            <div className="mt-2 grid gap-1.5">
+              {svcItems.length === 0 && <p className="text-[11px] text-mist">خدمتی در این دسته ثبت نشده است.</p>}
+              {svcItems.map((sv) => (
+                <div key={sv.id} className="flex items-center gap-2 rounded-lg bg-ink-3 px-2 py-1.5">
+                  <input type="checkbox" checked={sel.has(sv.id)} onChange={() => toggle(sv.id)} className="shrink-0" />
+                  <img src={sv.image} alt="" className="h-8 w-8 shrink-0 rounded object-cover" />
+                  <span className="min-w-0 flex-1 truncate text-xs text-ivory">{sv.nameFa}</span>
+                  {subSelect(sv.subCategoryId, (v) => assignOne(sv.id, v))}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* نوار تخصیص گروهی */}
+          {sel.size > 0 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-champagne/20 bg-champagne/5 p-2.5">
+              <span className="text-xs font-bold text-ivory">{toFaDigits(sel.size)} مورد انتخاب شده</span>
+              <select value={target} onChange={(e) => setTarget(e.target.value)} className="rounded border border-white/10 bg-ink px-2 py-1.5 text-xs text-ivory">
+                <option value="">زیردسته مقصد…</option>
+                {subs.map((sc) => <option key={sc.id} value={sc.id}>{sc.nameFa}</option>)}
+                <option value="__none">بدون زیردسته</option>
+              </select>
+              <button type="button" onClick={assignSelected} disabled={!target} className={cn("rounded-full px-4 py-1.5 text-xs font-bold", target ? "bg-champagne text-ink" : "cursor-not-allowed bg-white/10 text-mist")}>تخصیص</button>
+              <button type="button" onClick={() => setSel(new Set())} className="rounded-full border border-white/10 px-3 py-1.5 text-xs text-ivory">لغو انتخاب</button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -472,6 +621,14 @@ function LookbookTab() {
                 <div className="grid gap-2">
                   <input value={form.titleFa || ""} onChange={(e) => setForm({ ...form, titleFa: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="عنوان" />
                   <input value={form.description || ""} onChange={(e) => setForm({ ...form, description: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="توضیح" />
+                  <select value={form.categoryId || ""} onChange={(e) => setForm({ ...form, categoryId: e.target.value, subCategoryId: null })} className="rounded bg-ink-3 p-2 text-sm text-ivory">
+                    <option value="">دسته</option>
+                    {categories.filter((c) => !c.parentId).map((c) => <option key={c.id} value={c.id}>{c.nameFa}</option>)}
+                  </select>
+                  <select value={form.subCategoryId || ""} onChange={(e) => setForm({ ...form, subCategoryId: e.target.value || null })} className="rounded bg-ink-3 p-2 text-sm text-ivory">
+                    <option value="">زیردسته (اختیاری)</option>
+                    {(form.categoryId ? sortCategories(categories.filter((c) => c.parentId === form.categoryId)) : []).map((c) => <option key={c.id} value={c.id}>{c.nameFa}</option>)}
+                  </select>
                   <select value={form.mediaType || "single"} onChange={(e) => setForm({ ...form, mediaType: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory">
                     {mediaTypes.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
                   </select>

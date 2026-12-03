@@ -7,7 +7,8 @@ export interface ServiceCategory {
   nameEn: string;
   descriptionFa: string;
   descriptionEn: string;
-  image: string;
+  /** کاور — فقط برای دسته‌های اصلی؛ زیردسته‌ها کاور ندارند */
+  image?: string;
   icon?: string;
   parentId: string | null;
   order: number;
