@@ -150,12 +150,11 @@ export function SalonProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      if (cinematic && (id === "services" || id === "ritual")) {
+      if (cinematic && id === "ritual") {
         const track = document.getElementById("cinematic-track");
         if (track) {
           const total = track.offsetHeight - window.innerHeight;
-          const p = id === "services" ? 0.26 : 0.64;
-          const top = track.offsetTop + total * p;
+          const top = track.offsetTop + total * 0.64;
           window.scrollTo({ top, behavior: reducedMotion ? "auto" : "smooth" });
           return;
         }
