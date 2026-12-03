@@ -98,14 +98,14 @@ export function seedCategories(): ServiceCategory[] {
 
   // زیردسته‌ها — لاین مژه (لیفت و اکستنشن) هم اکنون زیر لاین تخصصی پیگمنتیشن ابرو قرار دارد
   const subCats: Omit<ServiceCategory, "order">[] = [
-    { id: "sub_phi_brows", slug: "phibrows", nameFa: "فیبروز ابرو", nameEn: "PhiBrows", descriptionFa: "فیبروز با متد آکادمی فی", descriptionEn: "PhiBrows technique", image: IMAGES.pigHero, parentId: "cat_brow_pigmentation", isActive: true },
-    { id: "sub_microblading", slug: "microblading", nameFa: "میکروبلیدینگ", nameEn: "Microblading", descriptionFa: "میکروبلیدینگ دستی با ظرافت تار به تار", descriptionEn: "Handmade microblading", image: IMAGES.pigResultA, parentId: "cat_brow_pigmentation", isActive: true },
-    { id: "sub_machine_brows", slug: "machine-brows", nameFa: "میکرو ابرو با دستگاه", nameEn: "Machine Brows", descriptionFa: "اجرای دقیق با دستگاه دیجیتال", descriptionEn: "Digital machine brows", image: IMAGES.pigResultB, parentId: "cat_brow_pigmentation", isActive: true },
-    { id: "sub_brow_shading", slug: "brow-shading", nameFa: "شیدینگ ابرو", nameEn: "Brow Shading", descriptionFa: "سایه پودری نرم و طبیعی", descriptionEn: "Powder shading", image: IMAGES.pigBeforeAfterDetail, parentId: "cat_brow_pigmentation", isActive: true },
-    { id: "sub_nano_brows", slug: "nano-brows", nameFa: "نانو بروز", nameEn: "Nano Brows", descriptionFa: "تارهای نانویی فوق ظریف با ماندگاری بالا", descriptionEn: "Ultra-fine nano strokes", image: IMAGES.pigNaturalC, parentId: "cat_brow_pigmentation", isActive: true },
-    { id: "sub_combination", slug: "combination-brows", nameFa: "تکنیک ترکیبی ابرو", nameEn: "Combination Brows", descriptionFa: "ترکیب میکروبلیدینگ و شیدینگ", descriptionEn: "Microblading + shading combo", image: IMAGES.pigCompareFull, parentId: "cat_brow_pigmentation", isActive: true },
-    { id: "cat_lash_lift", slug: "lash-lift", nameFa: "لیفت مژه", nameEn: "Lash Lift", descriptionFa: "لیفت، لمینت و کراتینه مژه برای فر طبیعی و جذاب", descriptionEn: "Lash lift and lamination", image: IMAGES.lashLiftCover, parentId: "cat_brow_pigmentation", isActive: true },
-    { id: "cat_lash_ext", slug: "lash-extension", nameFa: "اکستنشن مژه", nameEn: "Lash Extension", descriptionFa: "اکستنشن کلاسیک، والیوم و مگاوالیوم", descriptionEn: "Classic, volume and mega volume extensions", image: IMAGES.lashExtCover, parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "sub_phi_brows", slug: "phibrows", nameFa: "فیبروز ابرو", nameEn: "PhiBrows", descriptionFa: "فیبروز با متد آکادمی فی", descriptionEn: "PhiBrows technique", parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "sub_microblading", slug: "microblading", nameFa: "میکروبلیدینگ", nameEn: "Microblading", descriptionFa: "میکروبلیدینگ دستی با ظرافت تار به تار", descriptionEn: "Handmade microblading", parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "sub_machine_brows", slug: "machine-brows", nameFa: "میکرو ابرو با دستگاه", nameEn: "Machine Brows", descriptionFa: "اجرای دقیق با دستگاه دیجیتال", descriptionEn: "Digital machine brows", parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "sub_brow_shading", slug: "brow-shading", nameFa: "شیدینگ ابرو", nameEn: "Brow Shading", descriptionFa: "سایه پودری نرم و طبیعی", descriptionEn: "Powder shading", parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "sub_nano_brows", slug: "nano-brows", nameFa: "نانو بروز", nameEn: "Nano Brows", descriptionFa: "تارهای نانویی فوق ظریف با ماندگاری بالا", descriptionEn: "Ultra-fine nano strokes", parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "sub_combination", slug: "combination-brows", nameFa: "تکنیک ترکیبی ابرو", nameEn: "Combination Brows", descriptionFa: "ترکیب میکروبلیدینگ و شیدینگ", descriptionEn: "Microblading + shading combo", parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "cat_lash_lift", slug: "lash-lift", nameFa: "لیفت مژه", nameEn: "Lash Lift", descriptionFa: "لیفت، لمینت و کراتینه مژه برای فر طبیعی و جذاب", descriptionEn: "Lash lift and lamination", parentId: "cat_brow_pigmentation", isActive: true },
+    { id: "cat_lash_ext", slug: "lash-extension", nameFa: "اکستنشن مژه", nameEn: "Lash Extension", descriptionFa: "اکستنشن کلاسیک، والیوم و مگاوالیوم", descriptionEn: "Classic, volume and mega volume extensions", parentId: "cat_brow_pigmentation", isActive: true },
   ];
 
   const all = [...cats, ...subCats].map((c, idx) => ({ ...c, order: idx + 1 }));
@@ -555,14 +555,9 @@ export function migrateHairLookbook(lookbook: LookbookItem[]): LookbookItem[] {
 // رکوردهای ذخیره‌شده در localStorage کاور قبلی (makeup/portrait) دارند؛
 // با این توابع کاور و گالری واقعی بدون نیاز به رست دستی اعمال می‌شود (idempotent).
 
+// فقط دسته‌ی اصلی کاور دارد؛ زیردسته‌ها کاور ندارند
 const PIG_CATEGORY_IMAGES: Record<string, string> = {
   cat_brow_pigmentation: IMAGES.pigCover,
-  sub_phi_brows: IMAGES.pigHero,
-  sub_microblading: IMAGES.pigResultA,
-  sub_machine_brows: IMAGES.pigResultB,
-  sub_brow_shading: IMAGES.pigBeforeAfterDetail,
-  sub_nano_brows: IMAGES.pigNaturalC,
-  sub_combination: IMAGES.pigCompareFull,
 };
 
 export function migratePigCategories(categories: ServiceCategory[]): ServiceCategory[] {
@@ -1313,7 +1308,8 @@ export function runBootMigrations(opts: {
     opts.cleanupDone
   );
 
-  // ۱) دسته‌بندی‌ها
+  // ۱) دسته‌بندی‌ها — زیردسته‌ها کاور ندارند (idempotent)
+  const cleanedCats = cleaned.categories.map((c) => (c.parentId ? { ...c, image: undefined } : c));
   const categories = hasCats
     ? mergeEyelinerCategories(
         migrateBrowLineCategories(
@@ -1323,7 +1319,7 @@ export function runBootMigrations(opts: {
                 migrateBonCategories(
                   migrateLipCategories(
                     migrateNailCategories(
-                      migratePigCategories(migrateHairCategories(migrateExtCategories(migrateLiftCategories(cleaned.categories))))
+                      migratePigCategories(migrateHairCategories(migrateExtCategories(migrateLiftCategories(cleanedCats))))
                     )
                   )
                 )

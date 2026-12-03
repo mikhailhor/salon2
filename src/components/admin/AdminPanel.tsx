@@ -178,7 +178,8 @@ function CategoriesTab() {
             <input placeholder="نام فارسی" value={newForm.nameFa} onChange={(e) => setNewForm({ ...newForm, nameFa: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
             <input placeholder="نام انگلیسی" value={newForm.nameEn} onChange={(e) => setNewForm({ ...newForm, nameEn: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
             <input placeholder="slug (مثال: hair-color)" value={newForm.slug} onChange={(e) => setNewForm({ ...newForm, slug: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
-            <input placeholder="تصویر URL" value={newForm.image} onChange={(e) => setNewForm({ ...newForm, image: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
+            {!newForm.parentId && <input placeholder="تصویر URL" value={newForm.image} onChange={(e) => setNewForm({ ...newForm, image: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />}
+            {newForm.parentId && <p className="rounded-lg border border-white/5 bg-ink-3/50 p-2 text-xs text-mist">زیردسته کاور ندارد — کاور از دسته‌ی اصلی گرفته می‌شود</p>}
             <input placeholder="توضیح فارسی" value={newForm.descriptionFa} onChange={(e) => setNewForm({ ...newForm, descriptionFa: e.target.value })} className="md:col-span-2 rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
             <select value={newForm.parentId || ""} onChange={(e) => setNewForm({ ...newForm, parentId: e.target.value || null })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory">
               <option value="">بدون والد (دسته اصلی)</option>
@@ -191,7 +192,7 @@ function CategoriesTab() {
             </select>
           </div>
           <div className="mt-3 flex gap-2">
-            <button onClick={() => { addCategory({ nameFa: newForm.nameFa || (newForm.parentId ? "زیردسته جدید" : "دسته جدید"), nameEn: newForm.nameEn || "New", slug: newForm.slug || `cat-${Date.now()}`, descriptionFa: newForm.descriptionFa, image: newForm.image || "/images/services/color.jpg", parentId: newForm.parentId }); setNewMode(false); setNewForm({ nameFa: "", nameEn: "", slug: "", descriptionFa: "", image: "", parentId: null }); }} className="rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">ذخیره</button>
+            <button onClick={() => { addCategory({ nameFa: newForm.nameFa || (newForm.parentId ? "زیردسته جدید" : "دسته جدید"), nameEn: newForm.nameEn || "New", slug: newForm.slug || `cat-${Date.now()}`, descriptionFa: newForm.descriptionFa, image: newForm.parentId ? undefined : (newForm.image || "/images/services/color.jpg"), parentId: newForm.parentId }); setNewMode(false); setNewForm({ nameFa: "", nameEn: "", slug: "", descriptionFa: "", image: "", parentId: null }); }} className="rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">ذخیره</button>
             <button onClick={() => setNewMode(false)} className="rounded-full border border-white/10 px-4 py-2 text-xs text-ivory">انصراف</button>
           </div>
         </div>
@@ -209,7 +210,7 @@ function CategoriesTab() {
                 <div className="grid gap-2 md:grid-cols-3">
                   <input value={form.nameFa} onChange={(e) => setForm({ ...form, nameFa: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="نام فارسی" />
                   <input value={form.nameEn} onChange={(e) => setForm({ ...form, nameEn: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="نام انگلیسی" />
-                  <input value={form.image} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="تصویر" />
+                  {cat.parentId ? <p className="self-center text-xs text-mist">زیردسته کاور ندارد</p> : <input value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="تصویر" />}
                   <input value={form.descriptionFa} onChange={(e) => setForm({ ...form, descriptionFa: e.target.value })} className="md:col-span-3 rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="توضیح" />
                   <div className="flex gap-2">
                     <button onClick={() => { updateCategory(cat.id, form); setEditing(null); }} className="rounded-full bg-champagne px-4 py-1 text-xs font-bold text-ink">ذخیره</button>
@@ -218,7 +219,11 @@ function CategoriesTab() {
                 </div>
               ) : (
                 <div className="flex gap-3">
-                  <img src={cat.image} alt={cat.nameFa} className="h-16 w-16 rounded-lg object-cover" />
+                  {cat.image ? (
+                    <img src={cat.image} alt={cat.nameFa} className="h-16 w-16 rounded-lg object-cover" />
+                  ) : (
+                    <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-ink-3 text-xl text-mist">{cat.nameFa.charAt(0)}</div>
+                  )}
                   <div className="flex-1">
                     <p className="font-bold text-ivory">{cat.nameFa} <span className="text-xs text-mist">/ {cat.nameEn}</span></p>
                     <p className="text-xs text-mist">{cat.slug} · {svcCount} خدمت · {lbCount} نمونه‌کار · {subs.length} زیردسته</p>

@@ -174,7 +174,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       nameEn: c.nameEn || "New Category",
       descriptionFa: c.descriptionFa || "",
       descriptionEn: c.descriptionEn || "",
-      image: c.image || "/images/services/color.jpg",
+      image: c.image || (c.parentId ? undefined : "/images/services/color.jpg"),
       parentId: c.parentId ?? null,
       order: c.order ?? categories.length + 1,
       isActive: c.isActive ?? true,
