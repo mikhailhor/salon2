@@ -17,7 +17,8 @@ import { useCinematicCapable, usePrefersReducedMotion } from "@/hooks/useMedia";
 export const CINEMATIC_MIN_HEIGHT = 480;
 
 export interface BookingDraft {
-  serviceId: string | null;
+  /** شناسه‌ی واحد قابل رزرو: دسته‌ی بدون زیردسته یا زیردسته */
+  itemId: string | null;
   stylistId: string | null;
   date: string | null;
   time: string | null;
@@ -29,7 +30,7 @@ export interface BookingDraft {
 }
 
 const EMPTY_BOOKING: BookingDraft = {
-  serviceId: null,
+  itemId: null,
   stylistId: null,
   date: null,
   time: null,
@@ -46,7 +47,7 @@ interface SalonContextValue {
   cinematicSupported: boolean;
   setCinematic: (value: boolean) => void;
   bookingOpen: boolean;
-  openBooking: (serviceId?: string) => void;
+  openBooking: (itemId?: string) => void;
   closeBooking: () => void;
   booking: BookingDraft;
   setBooking: (patch: Partial<BookingDraft>) => void;
@@ -116,11 +117,11 @@ export function SalonProvider({ children }: { children: ReactNode }) {
     window.scrollTo({ top: 0, behavior: "instant" });
   }, []);
 
-  const openBooking = useCallback((serviceId?: string) => {
+  const openBooking = useCallback((itemId?: string) => {
     setBookingState((prev) => ({
       ...EMPTY_BOOKING,
       ...prev,
-      serviceId: serviceId ?? prev.serviceId,
+      itemId: itemId ?? prev.itemId,
     }));
     setBookingOpen(true);
   }, []);

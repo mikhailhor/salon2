@@ -176,26 +176,6 @@ export const CINEMATIC_SERVICES: CinematicService[] = [
   { id: "occasion", index: "۱۰", name: "مناسبت ویژه", eyebrow: "بعد از تاریکی", description: "برای اتاق‌هایی که به حضور نیاز دارند؛ ادیتوریال، آرام و به‌یادماندنی.", image: IMAGES.hero, objectPosition: "center 20%", category: "Beauty" },
 ];
 
-export interface BookingService {
-  id: string;
-  name: string;
-  duration: string;
-  price: string;
-  description: string;
-  image: string;
-  specialties: string[];
-}
-
-export const BOOKING_SERVICES: BookingService[] = [
-  { id: "haircut", name: "کوتاهی مو", duration: "۷۵ دقیقه", price: "۱۸۰ یورو", description: "مشاوره، کوتاهی و فینیش ابریشمی.", image: IMAGES.hair, specialties: ["hair"] },
-  { id: "color", name: "رنگ مو", duration: "۱۵۰ دقیقه", price: "۲۴۰ یورو", description: "گلاس، تون و اصلاح رنگ.", image: IMAGES.color, specialties: ["color"] },
-  { id: "balayage", name: "بالیاژ", duration: "۲۱۰ دقیقه", price: "۳۲۰ یورو", description: "نورپردازی دست‌ساز که از روز اول طبیعی به نظر می‌رسد.", image: IMAGES.color, specialties: ["color"] },
-  { id: "makeup", name: "میکاپ", duration: "۶۰ دقیقه", price: "۱۵۰ یورو", description: "میکاپ نرم ادیتوریال یا میکاپ کامل برای مناسبت.", image: IMAGES.makeup, specialties: ["makeup"] },
-  { id: "bridal", name: "میکاپ و موی عروس", duration: "نیم‌روز", price: "۴۵۰ یورو", description: "تست جداگانه محاسبه می‌شود؛ مو، میکاپ و آرامش.", image: IMAGES.bridal, specialties: ["bridal", "makeup", "hair"] },
-  { id: "nails", name: "ناخن", duration: "۶۰ دقیقه", price: "۹۵ یورو", description: "مانیکور امضای نود و شامپاین.", image: IMAGES.nails, specialties: ["nails"] },
-  { id: "facial", name: "فیشال", duration: "۸۰ دقیقه", price: "۱۸۰ یورو", description: "آیین آرام مراقبت برای شفافیت و نور پوست.", image: IMAGES.portrait, specialties: ["skin"] },
-];
-
 export interface Stylist {
   id: string;
   name: string;

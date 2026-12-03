@@ -8,7 +8,7 @@ import { cn } from "@/utils/cn";
 
 export default function CustomerDashboard({ onClose }: { onClose?: () => void }) {
   const { user, logout } = useAuth();
-  const { bookings, history, getServiceById, getCategoryById, specialists, notifications, updateCustomer } = useData();
+  const { bookings, history, getCategoryById, specialists, notifications, updateCustomer } = useData();
   const [tab, setTab] = useState<"overview" | "bookings" | "history" | "profile" | "payments">("overview");
   const [fullName, setFullName] = useState(user?.fullName || "");
   const [phone, setPhone] = useState(user?.phone || "");
@@ -19,6 +19,8 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
   const upcoming = myBookings.filter((b) => ["pending", "awaiting_payment", "confirmed"].includes(b.status));
   const myHistory = useMemo(() => history.filter((h) => h.customerId === user?.id), [history, user]);
   const myNotifications = useMemo(() => notifications.filter((n) => n.customerId === user?.id).slice(0, 10), [notifications, user]);
+  const itemNameOf = (b: { categoryId: string; subCategoryId?: string | null }) =>
+    getCategoryById(b.subCategoryId || b.categoryId)?.nameFa || getCategoryById(b.categoryId)?.nameFa || "—";
 
   if (!user) return <div className="p-8 text-center text-ivory">لطفاً وارد شوید.</div>;
 
@@ -79,8 +81,8 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
               {upcoming.length === 0 ? <p className="mt-3 rounded-xl border border-dashed border-white/10 p-4 text-center text-xs text-mist">نوبتی ثبت نشده — از آتلیه رزرو کنید</p> : (
                 <ul className="mt-4 space-y-2">
                   {upcoming.slice(0, 3).map((b) => {
-                    const svc = getServiceById(b.serviceId);
-                    return <li key={b.id} className="rounded-xl border border-white/5 bg-ink-3 p-3"><p className="text-sm font-bold text-ivory">{svc?.nameFa} · {b.timeSlot}</p><p className="mt-1 text-xs text-mist">{isoToJalaliDisplay(b.date)}</p><span className={cn("mt-2 inline-block rounded-full border px-2.5 py-1 text-[11px] font-medium", BOOKING_STATUSES[b.status].color)}>{BOOKING_STATUSES[b.status].label}</span></li>;
+                    const svcName = itemNameOf(b);
+                    return <li key={b.id} className="rounded-xl border border-white/5 bg-ink-3 p-3"><p className="text-sm font-bold text-ivory">{svcName} · {b.timeSlot}</p><p className="mt-1 text-xs text-mist">{isoToJalaliDisplay(b.date)}</p><span className={cn("mt-2 inline-block rounded-full border px-2.5 py-1 text-[11px] font-medium", BOOKING_STATUSES[b.status].color)}>{BOOKING_STATUSES[b.status].label}</span></li>;
                   })}
                 </ul>
               )}
@@ -125,7 +127,6 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
         {tab === "bookings" && (
           <div className="mt-6 space-y-3 sm:mt-8">
             {myBookings.map((b) => {
-              const svc = getServiceById(b.serviceId);
               const cat = getCategoryById(b.subCategoryId || b.categoryId);
               const sp = specialists.find((s) => s.id === b.specialistId);
               return (
@@ -133,7 +134,7 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
                   <div className="p-4 sm:p-5">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 flex-1">
-                        <p className="font-serif text-base font-bold text-ivory sm:text-lg">{svc?.nameFa} <span className="text-xs font-normal text-mist">· {cat?.nameFa}</span></p>
+                        <p className="font-serif text-base font-bold text-ivory sm:text-lg">{cat?.nameFa}</p>
                         <p className="mt-1.5 text-xs leading-6 text-ivory-2/80">{isoToJalaliDisplay(b.date)} · ساعت {b.timeSlot} · {sp?.name}</p>
                         <p className="mt-1 text-xs text-mist">{formatToman(b.totalPrice)} · بیعانه {formatToman(b.depositAmount)}</p>
                         {b.notes && <p className="mt-2 rounded-xl bg-ink-3 p-2.5 text-xs leading-6 text-ivory-2/80">یادداشت: {b.notes}</p>}
@@ -183,7 +184,7 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
             {myBookings.map((b) => (
               <div key={b.id} className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-ink-2 p-4">
                 <div>
-                  <p className="text-sm font-bold text-ivory">{getServiceById(b.serviceId)?.nameFa}</p>
+                  <p className="text-sm font-bold text-ivory">{getCategoryById(b.subCategoryId || b.categoryId)?.nameFa || getCategoryById(b.categoryId)?.nameFa}</p>
                   <p className="mt-1 text-xs text-mist">{isoToJalaliDisplay(b.date)} · {b.timeSlot}</p>
                 </div>
                 <div className="text-right">

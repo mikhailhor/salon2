@@ -76,11 +76,11 @@ const FILM_STEPS = JOURNEY.filter((step) => step.id !== "final");
 
 export default function CinematicExperience() {
   const { reducedMotion, openBooking, navigateTo } = useSalon();
-  const { categories, services } = useData();
+  const { categories } = useData();
   const quality = useQuality();
   // Centralized category system: map categories+services to cinematic services for harmonization
   const cinematicServices = (() => {
-    if (categories && categories.length > 0 && services && services.length > 0) {
+    if (categories && categories.length > 0) {
       const mains = categories.filter((c) => !c.parentId && c.isActive).sort((a,b)=>a.order-b.order).slice(0,10);
       return mains.map((cat, idx) => ({
         id: cat.id,

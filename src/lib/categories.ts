@@ -1,12 +1,13 @@
-import type { ServiceCategory, Service } from "@/types";
+import type { ServiceCategory } from "@/types";
 
 /**
  * منطق مشترک سلسله‌مراتب دسته‌بندی‌ها
  * همه‌ی صفحات (آتلیه خدمات، نمونه‌کارها، رزرو، پنل مدیریت) از همین توابع استفاده می‌کنند
  * تا «یک دسته‌بندی، یک منطق» در کل سایت تضمین شود.
  *
- * ساختار درختی با parentId پشتیبانی می‌شود؛ عمق بیش از یک سطح هم کار می‌کند
- * (دسته‌های جدید از پنل مدیریت می‌توانند خودشان زیردسته بگیرند).
+ * مدل سایت: «خدمت» مقوله‌ی جداگانه نیست — هر دسته (یا زیردسته‌هایش) خودش قابل رزرو است.
+ *   - دسته بدون زیردسته → خودش واحد قابل رزرو است.
+ *   - دسته با زیردسته → فقط زیردسته‌ها قابل رزرو هستند.
  */
 
 /** مجموعه‌ی id یک دسته + تمام زیرشاخه‌های آن (بازگشتی) */
@@ -25,7 +26,7 @@ export function categoryFamilyIds(categories: ServiceCategory[], rootId: string)
   return ids;
 }
 
-/** آیا یک آیتم (خدمت / نمونه‌کار / رزرو) به خانواده‌ی یک دسته تعلق دارد؟ */
+/** آیا یک آیتم (نمونه‌کار / رزرو) به خانواده‌ی یک دسته تعلق دارد؟ */
 export function itemBelongsToCategory(
   categories: ServiceCategory[],
   categoryId: string | null | undefined,
@@ -51,54 +52,45 @@ export function subCategoriesOf(categories: ServiceCategory[], parentId: string)
   return sortCategories(categories.filter((c) => c.parentId === parentId && c.isActive));
 }
 
-/** خدمات متعلق به خانواده‌ی یک دسته (دسته + زیردسته‌هایش) */
-export function servicesInCategory(services: Service[], categories: ServiceCategory[], rootId: string): Service[] {
-  return services
-    .filter((s) => itemBelongsToCategory(categories, s.categoryId, s.subCategoryId, rootId))
-    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-}
-
-export interface CategoryServiceGroup {
-  /** null یعنی «بدون زیردسته / سایر خدمات» */
-  sub: ServiceCategory | null;
-  label: string | null;
-  services: Service[];
+/** دسته‌ی اصلیِ یک آیتم (دسته یا زیردسته) */
+export function mainOf(categories: ServiceCategory[], id: string | null | undefined): ServiceCategory | undefined {
+  let cur: ServiceCategory | undefined = categories.find((c) => c.id === id);
+  while (cur && cur.parentId) {
+    const parentId: string = cur.parentId;
+    cur = categories.find((c) => c.id === parentId);
+  }
+  return cur;
 }
 
 /**
- * خدمات یک دسته را بر اساس زیردسته‌هایش گروه‌بندی می‌کند.
- * برای نمایش سلسله‌مراتب در آتلیه خدمات و مرحله‌ی انتخاب خدمت در رزرو.
+ * واحدهای قابل رزرو یک دسته: اگر زیردسته دارد، زیردسته‌ها؛ وگرنه خود دسته.
  */
-export function groupServicesBySubCategory(
-  services: Service[],
-  categories: ServiceCategory[],
-  categoryId: string
-): CategoryServiceGroup[] {
+export function bookableUnitsOf(categories: ServiceCategory[], categoryId: string): ServiceCategory[] {
   const subs = subCategoriesOf(categories, categoryId);
-  if (subs.length === 0) {
-    return services.length > 0 ? [{ sub: null, label: null, services }] : [];
-  }
-  const groups: CategoryServiceGroup[] = [];
-  const used = new Set<string>();
-  for (const sub of subs) {
-    const items = services.filter((s) => s.subCategoryId === sub.id);
-    if (items.length > 0) {
-      groups.push({ sub, label: sub.nameFa, services: items });
-      items.forEach((i) => used.add(i.id));
-    }
-  }
-  const rest = services.filter((s) => !used.has(s.id));
-  if (rest.length > 0) {
-    groups.push({ sub: null, label: "سایر خدمات", services: rest });
-  }
-  return groups;
+  if (subs.length > 0) return subs;
+  const main = categories.find((c) => c.id === categoryId);
+  return main && main.isActive ? [main] : [];
 }
 
-/** برچسب کامل یک دسته: «دسته / زیردسته» */
-export function categoryLabel(categories: ServiceCategory[], categoryId?: string | null, subCategoryId?: string | null): string {
-  const cat = categories.find((c) => c.id === (subCategoryId || categoryId));
-  if (cat && subCategoryId) return cat.nameFa;
-  const main = categories.find((c) => c.id === categoryId);
-  if (cat && main && cat.id !== main.id) return `${main.nameFa} / ${cat.nameFa}`;
-  return main?.nameFa || cat?.nameFa || "—";
+/** همه‌ی واحدهای قابل رزرو سایت (زیردسته‌ها + دسته‌های بدون زیردسته) */
+export function allBookableUnits(categories: ServiceCategory[]): ServiceCategory[] {
+  const units: ServiceCategory[] = [];
+  for (const main of mainCategories(categories)) {
+    units.push(...bookableUnitsOf(categories, main.id));
+  }
+  return units;
+}
+
+/** پیدا کردن واحد قابل رزرو با id (دسته یا زیردسته) */
+export function getBookableById(categories: ServiceCategory[], id: string | null | undefined): ServiceCategory | undefined {
+  return categories.find((c) => c.id === id);
+}
+
+/** برچسب یک واحد قابل رزرو: زیردسته‌ها با پیشوند «دسته‌ی مادر /» */
+export function bookableLabel(categories: ServiceCategory[], id: string | null | undefined): string {
+  const item = categories.find((c) => c.id === id);
+  if (!item) return "—";
+  const main = mainOf(categories, item.id);
+  if (main && main.id !== item.id) return `${main.nameFa} / ${item.nameFa}`;
+  return item.nameFa;
 }

@@ -6,14 +6,15 @@ import { GoldButton, GhostButton, IconClose, SectionLabel } from "@/components/p
 import { cn } from "@/utils/cn";
 import { JalaliCalendar } from "@/components/ui/JalaliCalendar";
 import { formatToman, calcDeposit, formatDuration, TIME_SLOTS, toFaDigits } from "@/lib/format";
-import { mainCategories, subCategoriesOf, groupServicesBySubCategory } from "@/lib/categories";
+import { mainCategories, subCategoriesOf, getBookableById } from "@/lib/categories";
 import { toJalaliString } from "@/lib/jalali";
 
-const STEPS = ["دسته‌بندی", "خدمت", "متخصص", "تاریخ و ساعت", "اطلاعات", "تأیید"] as const;
+// «خدمت» مقوله‌ی جداگانه نیست: واحد قابل رزرو = زیردسته اگر دسته زیردسته داشته باشد، وگرنه خود دسته
+const STEPS = ["دسته / زیردسته", "متخصص", "تاریخ و ساعت", "اطلاعات", "تأیید"] as const;
 
 export default function NewBookingModal() {
   const { bookingOpen, closeBooking, booking, setBooking, resetBooking } = useSalon();
-  const { categories, services, specialists, settings, getAvailableSlots, createBooking } = useData();
+  const { categories, specialists, settings, getAvailableSlots, createBooking } = useData();
   const { user } = useAuth();
   const [step, setStep] = useState(0);
   const [errors, setErrors] = useState<string | null>(null);
@@ -23,11 +24,20 @@ export default function NewBookingModal() {
   const mainCats = useMemo(() => mainCategories(categories), [categories]);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
 
+  // واحد قابل رزرو انتخاب‌شده: زیردسته یا خود دسته
+  const selectedItemId = booking.itemId;
+  const selectedItem = useMemo(() => getBookableById(categories, selectedItemId), [categories, selectedItemId]);
+
+  const subsOfSelected = useMemo(
+    () => (selectedCategoryId ? subCategoriesOf(categories, selectedCategoryId) : []),
+    [categories, selectedCategoryId]
+  );
+
   useEffect(() => {
     if (bookingOpen) {
-      if (booking.serviceId) {
-        const svc = services.find((s) => s.id === booking.serviceId);
-        if (svc) setSelectedCategoryId(svc.categoryId);
+      if (booking.itemId) {
+        const item = getBookableById(categories, booking.itemId);
+        if (item) setSelectedCategoryId(item.parentId || item.id);
       }
     } else {
       const t = setTimeout(() => {
@@ -38,53 +48,39 @@ export default function NewBookingModal() {
       }, 400);
       return () => clearTimeout(t);
     }
-  }, [bookingOpen, booking.serviceId, services]);
+  }, [bookingOpen, booking.itemId, categories]);
 
-  const servicesForCategory = useMemo(() => {
-    if (!selectedCategoryId) return [];
-    const subs = new Set(categories.filter((c) => c.parentId === selectedCategoryId).map((c) => c.id));
-    return services
-      .filter((s) => (s.categoryId === selectedCategoryId || (!!s.subCategoryId && subs.has(s.subCategoryId))) && s.isActive && s.bookingEnabled)
-      .sort((a, b) => a.order - b.order);
-  }, [selectedCategoryId, services, categories]);
+  const selectMainCategory = (catId: string) => {
+    setSelectedCategoryId(catId);
+    const subs = subCategoriesOf(categories, catId);
+    // اگر زیردسته دارد، انتخاب دسته به‌تنهایی کافی نیست؛ کاربر زیردسته را انتخاب می‌کند
+    if (subs.length === 0) setBooking({ itemId: catId, stylistId: null });
+    else setBooking({ itemId: null, stylistId: null });
+  };
 
-  // گروه‌بندی خدمات مرحله‌ی انتخاب بر اساس زیردسته — سلسله‌مراتب دسته‌بندی در نوبت‌دهی
-  const groupedBookingServices = useMemo(
-    () => (selectedCategoryId ? groupServicesBySubCategory(servicesForCategory, categories, selectedCategoryId) : []),
-    [servicesForCategory, categories, selectedCategoryId]
-  );
+  const selectSub = (subId: string) => {
+    setBooking({ itemId: subId, stylistId: null });
+  };
 
-  const selectedService = useMemo(() => services.find((s) => s.id === booking.serviceId), [services, booking.serviceId]);
   const selectedSpecialist = useMemo(() => specialists.find((s) => s.id === booking.stylistId), [specialists, booking.stylistId]);
 
-  const specialistsForService = useMemo(() => {
-    if (!selectedService) return specialists.filter((s) => s.isActive);
-    const filtered = specialists.filter((s) => s.isActive && (s.categoryIds.includes(selectedService.categoryId) || s.categoryIds.includes(selectedService.subCategoryId || "")));
+  const specialistsForItem = useMemo(() => {
+    if (!selectedItem) return specialists.filter((s) => s.isActive);
+    const filtered = specialists.filter((s) => s.isActive && s.categoryIds.includes(selectedItem.id));
     // اگر هیچ متخصصی با این دسته لینک نشده، همه متخصصان فعال را نشان بده تا کاربر گیر نکند
     return filtered.length > 0 ? filtered : specialists.filter((s) => s.isActive);
-  }, [selectedService, specialists]);
+  }, [selectedItem, specialists]);
 
   const availableSlots = useMemo(() => {
     if (!booking.date || !booking.stylistId) return [];
     return getAvailableSlots(booking.date, booking.stylistId);
   }, [booking.date, booking.stylistId, getAvailableSlots]);
 
-  useEffect(() => {
-    if (bookingOpen && booking.serviceId && !selectedCategoryId) {
-      const svc = services.find((s) => s.id === booking.serviceId);
-      if (svc) {
-        setSelectedCategoryId(svc.categoryId);
-        setStep(2);
-      }
-    }
-  }, [bookingOpen, booking.serviceId, services, selectedCategoryId]);
-
   const canNext = () => {
-    if (step === 0) return !!selectedCategoryId;
-    if (step === 1) return !!booking.serviceId;
-    if (step === 2) return !!booking.stylistId;
-    if (step === 3) return !!booking.date && !!booking.time;
-    if (step === 4) return booking.name.trim().length > 1 && booking.phone.trim().length > 5;
+    if (step === 0) return !!selectedItemId && !!selectedCategoryId;
+    if (step === 1) return !!booking.stylistId;
+    if (step === 2) return !!booking.date && !!booking.time;
+    if (step === 3) return booking.name.trim().length > 1 && booking.phone.trim().length > 5;
     return true;
   };
 
@@ -94,19 +90,19 @@ export default function NewBookingModal() {
       return;
     }
     setErrors(null);
-    if (step < 5) setStep((s) => s + 1);
+    if (step < 4) setStep((s) => s + 1);
   };
 
   const handleConfirm = () => {
-    if (!selectedService || !selectedSpecialist || !booking.date || !booking.time) {
+    if (!selectedItem || !selectedSpecialist || !booking.date || !booking.time) {
       setErrors("اطلاعات رزرو ناقص است.");
       return;
     }
-    const total = selectedService.price;
+    const total = selectedItem.price || 0;
     let deposit = 0;
-    if (settings.depositGlobalEnabled || selectedService.depositEnabled) {
-      if (selectedService.depositEnabled) {
-        deposit = calcDeposit(total, selectedService.depositType, selectedService.depositValue);
+    if (settings.depositGlobalEnabled || selectedItem.depositEnabled) {
+      if (selectedItem.depositEnabled) {
+        deposit = calcDeposit(total, selectedItem.depositType || "percent", selectedItem.depositValue || 0);
       } else if (settings.depositGlobalEnabled) {
         deposit = calcDeposit(total, settings.depositGlobalType, settings.depositGlobalValue);
       }
@@ -115,9 +111,8 @@ export default function NewBookingModal() {
     const jalali = toJalaliString(new Date(`${booking.date}T12:00:00`));
     const res = createBooking({
       customerId: user?.id || `guest_${Date.now()}`,
-      serviceId: selectedService.id,
-      categoryId: selectedService.categoryId,
-      subCategoryId: selectedService.subCategoryId || null,
+      categoryId: selectedItem.parentId || selectedItem.id,
+      subCategoryId: selectedItem.parentId ? selectedItem.id : null,
       specialistId: selectedSpecialist.id,
       date: booking.date,
       jalaliDate: jalali,
@@ -145,10 +140,10 @@ export default function NewBookingModal() {
     }
   }, [user, bookingOpen]);
 
-  const totalPrice = selectedService?.price || 0;
-  const depositAmount = selectedService && (selectedService.depositEnabled || settings.depositGlobalEnabled)
-    ? selectedService.depositEnabled
-      ? calcDeposit(totalPrice, selectedService.depositType, selectedService.depositValue)
+  const totalPrice = selectedItem?.price || 0;
+  const depositAmount = selectedItem && (selectedItem.depositEnabled || settings.depositGlobalEnabled)
+    ? selectedItem.depositEnabled
+      ? calcDeposit(totalPrice, selectedItem.depositType || "percent", selectedItem.depositValue || 0)
       : calcDeposit(totalPrice, settings.depositGlobalType, settings.depositGlobalValue)
     : 0;
 
@@ -172,13 +167,13 @@ export default function NewBookingModal() {
             </button>
             <div>
               <p className="text-xs tracking-[0.15em] text-mist">رزرو آنلاین</p>
-              <p className="font-serif text-sm font-bold text-ivory sm:text-base">رزرو نوبت — مرحله {step + 1} از ۶</p>
+              <p className="font-serif text-sm font-bold text-ivory sm:text-base">رزرو نوبت — مرحله {step + 1} از ۵</p>
             </div>
           </div>
           <div className="hidden items-center gap-2 sm:flex">
             <span className="text-xs text-mist">{STEPS[step]}</span>
             <span className="h-4 w-px bg-white/10" />
-            <span className="text-xs font-bold text-champagne">{step + 1}/۶</span>
+            <span className="text-xs font-bold text-champagne">{step + 1}/۵</span>
           </div>
         </div>
 
@@ -188,7 +183,7 @@ export default function NewBookingModal() {
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-champagne text-ink">✓</div>
               <p className="mt-4 font-serif text-2xl text-ivory sm:text-3xl">رزرو شما ثبت شد!</p>
               <p className="mt-3 text-sm leading-7 text-ivory-2/90">
-                {selectedService?.nameFa} در تاریخ {booking.date ? toJalaliString(new Date(`${booking.date}T12:00:00`)) : booking.date} ساعت {toFaDigits(booking.time || "")}
+                {selectedItem?.nameFa} در تاریخ {booking.date ? toJalaliString(new Date(`${booking.date}T12:00:00`)) : booking.date} ساعت {toFaDigits(booking.time || "")}
                 {depositAmount > 0 ? ` — بیعانه ${formatToman(depositAmount)} برای تأیید نهایی` : " — همکاران ما به زودی تماس می‌گیرند."}
               </p>
               <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
@@ -227,24 +222,28 @@ export default function NewBookingModal() {
             <div className="flex flex-1 flex-col overflow-hidden lg:flex-row">
               {/* سایدبار دسکتاپ — تصویر و خلاصه */}
               <div className="relative hidden w-[340px] shrink-0 overflow-hidden border-l border-white/10 bg-ink-2 lg:block xl:w-[380px]">
-                <img src={selectedService?.image || "/images/hero/hero-01.jpg"} alt="" className="absolute inset-0 h-full w-full object-cover opacity-40" />
+                <img
+                    src={(selectedItem?.parentId ? categories.find((c) => c.id === selectedItem.parentId)?.image : selectedItem?.image) || "/images/hero/hero-01.jpg"}
+                    alt=""
+                    className="absolute inset-0 h-full w-full object-cover opacity-40"
+                  />
                 <div className="absolute inset-0 bg-gradient-to-t from-ink via-ink/60 to-ink/20" />
                 <div className="relative flex h-full flex-col p-6">
                   <SectionLabel className="text-xs">لیندا</SectionLabel>
                   <p className="mt-3 font-serif text-2xl text-ivory">رزرو حرفه‌ای</p>
                   <p className="mt-2 text-xs leading-6 text-ivory-2/80">هر سیتینگ خصوصی است؛ بیعانه به تومان، تقویم جلالی و تأیید آنی.</p>
-                  {selectedService ? (
+                  {selectedItem ? (
                     <div className="mt-6 rounded-2xl border border-white/10 bg-ink/70 p-4 backdrop-blur-sm">
-                      <p className="font-serif text-base text-ivory">{selectedService.nameFa}</p>
-                      <p className="mt-1 text-xs text-champagne">{formatDuration(selectedService.durationMinutes)} · {formatToman(selectedService.price)}</p>
-                      <p className="mt-2 line-clamp-3 text-xs leading-6 text-ivory-2/80">{selectedService.description}</p>
+                      <p className="font-serif text-base text-ivory">{selectedItem.nameFa}</p>
+                      <p className="mt-1 text-xs text-champagne">{formatDuration(selectedItem.durationMinutes || 0)} · {formatToman(selectedItem.price || 0)}</p>
+                      <p className="mt-2 line-clamp-3 text-xs leading-6 text-ivory-2/80">{selectedItem.descriptionFa}</p>
                     </div>
                   ) : (
                     <div className="mt-6 rounded-2xl border border-dashed border-white/10 p-4 text-center">
-                      <p className="text-xs text-mist">خدمتی انتخاب نشده</p>
+                      <p className="text-xs text-mist">دسته‌ای انتخاب نشده</p>
                     </div>
                   )}
-                  {selectedService && depositAmount > 0 && (
+                  {selectedItem && depositAmount > 0 && (
                     <div className="mt-4 rounded-xl bg-amber-500/10 p-3 text-xs leading-5 text-amber-200">
                       بیعانه: {formatToman(depositAmount)} · باقی‌مانده: {formatToman(totalPrice - depositAmount)}
                     </div>
@@ -257,17 +256,17 @@ export default function NewBookingModal() {
                 <div className="flex-1 p-4 sm:p-6 lg:p-8">
                   {step === 0 && (
                     <div>
-                      <h3 className="font-serif text-lg text-ivory sm:text-xl">دسته‌بندی را انتخاب کنید</h3>
-                      <p className="mt-1 text-xs text-mist sm:text-sm">{toFaDigits(mainCats.length)} آتلیه تخصصی — یکی را لمس کنید</p>
+                      <h3 className="font-serif text-lg text-ivory sm:text-xl">دسته را انتخاب کنید</h3>
+                      <p className="mt-1 text-xs text-mist sm:text-sm">{toFaDigits(mainCats.length)} آتلیه تخصصی — اگر دسته زیردسته داشته باشد، زیردسته‌هایش نمایش داده می‌شود</p>
                       <div className="mt-4 grid gap-3 sm:mt-6 sm:grid-cols-2">
                         {mainCats.map((cat) => (
                           <button
                             key={cat.id}
                             type="button"
-                            onClick={() => { setSelectedCategoryId(cat.id); setBooking({ serviceId: null }); }}
+                            onClick={() => selectMainCategory(cat.id)}
                             className={cn("flex gap-3 rounded-2xl border p-3 text-right transition-all active:scale-[0.98] sm:p-4", selectedCategoryId === cat.id ? "border-champagne bg-champagne/10 shadow-[0_4px_16px_rgba(198,165,106,0.15)]" : "border-white/10 bg-ink-2 hover:border-white/20")}
                           >
-                            <img src={cat.image} alt="" className="h-14 w-14 shrink-0 rounded-xl object-cover sm:h-16 sm:w-16" />
+                            {cat.image && <img src={cat.image} alt="" className="h-14 w-14 shrink-0 rounded-xl object-cover sm:h-16 sm:w-16" />}
                             <div className="min-w-0 flex-1">
                               <p className="font-serif text-sm font-bold text-ivory sm:text-base">{cat.nameFa}</p>
                               <p className="text-[11px] tracking-[0.12em] text-champagne">{cat.nameEn}</p>
@@ -277,53 +276,38 @@ export default function NewBookingModal() {
                           </button>
                         ))}
                       </div>
+
+                      {/* زیردسته‌های دسته‌ی انتخابی — واحد قابل رزرو همان زیردسته‌هاست */}
+                      {subsOfSelected.length > 0 && (
+                        <div className="mt-6 border-t border-white/5 pt-5">
+                          <h4 className="text-xs font-bold text-mist">زیردسته‌های «{categories.find((c) => c.id === selectedCategoryId)?.nameFa}» — یکی را انتخاب کنید</h4>
+                          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                            {subsOfSelected.map((sub) => (
+                              <button
+                                key={sub.id}
+                                type="button"
+                                onClick={() => selectSub(sub.id)}
+                                className={cn("rounded-2xl border p-4 text-right transition-all active:scale-[0.98]", booking.itemId === sub.id ? "border-champagne bg-champagne/10" : "border-white/10 bg-ink-2 hover:border-white/15")}
+                              >
+                                <p className="font-serif text-sm font-bold text-ivory sm:text-base">{sub.nameFa}</p>
+                                <p className="mt-0.5 text-[11px] tracking-[0.12em] text-mist">{sub.nameEn}</p>
+                                <p className="mt-2 text-sm font-bold text-champagne">{formatToman(sub.price || 0)}{sub.priceMax ? ` – ${formatToman(sub.priceMax)}` : ""}</p>
+                                <p className="mt-1 text-xs text-mist">{formatDuration(sub.durationMinutes || 0)}</p>
+                                <p className="mt-1 line-clamp-2 text-xs leading-5 text-ivory-2/80">{sub.descriptionFa}</p>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 
                   {step === 1 && (
                     <div>
-                      <h3 className="font-serif text-lg text-ivory sm:text-xl">خدمت را انتخاب کنید</h3>
-                      <p className="mt-1 text-xs text-mist">{toFaDigits(servicesForCategory.length)} خدمت در این دسته</p>
-                      {servicesForCategory.length === 0 ? (
-                        <p className="py-12 text-center text-sm text-mist">خدمتی یافت نشد.</p>
-                      ) : (
-                        groupedBookingServices.map((group, gi) => (
-                          <div key={group.sub?.id || `rest-${gi}`} className={cn(gi > 0 && "mt-6 border-t border-white/5 pt-5")}>
-                            {group.label && (
-                              <div className="mb-3 flex items-center gap-3">
-                                <span className="h-px flex-1 bg-white/10" />
-                                <span className="text-[11px] font-bold tracking-[0.14em] text-champagne sm:text-xs">{group.label}</span>
-                                <span className="h-px flex-1 bg-white/10" />
-                              </div>
-                            )}
-                            <div className="mt-3 grid gap-3 sm:mt-3 sm:grid-cols-2">
-                              {group.services.map((s) => (
-                                <button
-                                  key={s.id}
-                                  type="button"
-                                  onClick={() => setBooking({ serviceId: s.id, stylistId: null })}
-                                  className={cn("rounded-2xl border p-4 text-right transition-all active:scale-[0.98]", booking.serviceId === s.id ? "border-champagne bg-champagne/10" : "border-white/10 bg-ink-2 hover:border-white/15")}
-                                >
-                                  <p className="font-serif text-sm font-bold text-ivory sm:text-base">{s.nameFa}</p>
-                                  <p className="mt-1 text-xs tracking-[0.12em] text-mist">{s.nameEn} · {formatDuration(s.durationMinutes)}</p>
-                                  <p className="mt-2 text-sm font-bold text-champagne">{formatToman(s.price)}{s.priceMax ? ` – ${formatToman(s.priceMax)}` : ""}</p>
-                                  <p className="mt-2 line-clamp-2 text-xs leading-5 text-ivory-2/80">{s.description}</p>
-                                  {s.depositEnabled && <p className="mt-2 inline-flex rounded-full bg-white/5 px-2 py-1 text-[11px] text-mist">بیعانه: {s.depositType === "percent" ? `${s.depositValue}%` : formatToman(s.depositValue)}</p>}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  )}
-
-                  {step === 2 && (
-                    <div>
                       <h3 className="font-serif text-lg text-ivory sm:text-xl">متخصص را انتخاب کنید</h3>
-                      <p className="mt-1 text-xs text-mist">{specialistsForService.length} متخصص در دسترس</p>
+                      <p className="mt-1 text-xs text-mist">{toFaDigits(specialistsForItem.length)} متخصص در دسترس</p>
                       <div className="mt-4 grid gap-3 sm:mt-6 sm:grid-cols-2">
-                        {specialistsForService.map((sp) => (
+                        {specialistsForItem.map((sp) => (
                           <button
                             key={sp.id}
                             type="button"
@@ -343,7 +327,7 @@ export default function NewBookingModal() {
                     </div>
                   )}
 
-                  {step === 3 && (
+                  {step === 2 && (
                     <div>
                       <h3 className="font-serif text-lg text-ivory sm:text-xl">تاریخ و ساعت</h3>
                       <p className="mt-1 text-xs text-mist">تقویم شمسی — ساعت‌های آزاد به‌صورت زنده</p>
@@ -400,7 +384,7 @@ export default function NewBookingModal() {
                     </div>
                   )}
 
-                  {step === 4 && (
+                  {step === 3 && (
                     <div>
                       <h3 className="font-serif text-lg text-ivory sm:text-xl">اطلاعات تماس</h3>
                       <p className="mt-1 text-xs text-mist">برای تأیید نوبت با شما تماس می‌گیریم</p>
@@ -414,18 +398,18 @@ export default function NewBookingModal() {
                     </div>
                   )}
 
-                  {step === 5 && (
+                  {step === 4 && (
                     <div>
                       <h3 className="font-serif text-lg text-ivory sm:text-xl">تأیید نهایی</h3>
                       <p className="mt-1 text-xs text-mist">لطفاً جزئیات را مرور کنید</p>
                       <dl className="mt-4 divide-y divide-white/5 rounded-2xl border border-white/10 bg-ink-2 sm:mt-6">
                         {[
-                          ["دسته‌بندی", categories.find((c) => c.id === selectedService?.categoryId)?.nameFa || "—"],
-                          ["خدمت", selectedService?.nameFa || "—"],
+                          ["دسته", categories.find((c) => c.id === selectedItem?.parentId)?.nameFa || (selectedItem && !selectedItem.parentId ? selectedItem.nameFa : "—")],
+                          ["زیردسته", selectedItem?.parentId ? selectedItem.nameFa : "—"],
                           ["متخصص", selectedSpecialist?.name || "—"],
                           ["تاریخ", booking.date ? `${toJalaliString(new Date(`${booking.date}T12:00:00`))}` : "—"],
                           ["ساعت", booking.time ? toFaDigits(booking.time) : "—"],
-                          ["مدت", selectedService ? formatDuration(selectedService.durationMinutes) : "—"],
+                          ["مدت", selectedItem ? formatDuration(selectedItem.durationMinutes || 0) : "—"],
                           ["هزینه کل", formatToman(totalPrice)],
                           ["بیعانه", depositAmount > 0 ? formatToman(depositAmount) : "بدون بیعانه"],
                           ["مبلغ باقی‌مانده", formatToman(totalPrice - depositAmount)],

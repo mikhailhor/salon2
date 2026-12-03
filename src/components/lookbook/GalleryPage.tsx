@@ -5,7 +5,7 @@ import BeforeAfterSlider from "@/components/ui/BeforeAfterSlider";
 import { GoldButton, GhostButton } from "@/components/primitives";
 import { cn } from "@/utils/cn";
 import { LOOKBOOK_FILTERS, MEDIA_TYPE_LABEL } from "@/constants/lookbookFilters";
-import { mainCategories, itemBelongsToCategory } from "@/lib/categories";
+import { mainCategories, itemBelongsToCategory, bookableLabel } from "@/lib/categories";
 import type { LookbookMediaType } from "@/types";
 
 interface Props {
@@ -144,14 +144,14 @@ export default function GalleryPage({ initialCategory, initialType, onBack }: Pr
                   </button>
                   <div className="flex flex-1 flex-col p-4 text-right">
                     <h3 className="line-clamp-1 font-serif text-base font-bold text-ivory">{item.titleFa}</h3>
-                    <p className="mt-1 line-clamp-1 text-xs tracking-[0.12em] text-champagne">{cat?.nameFa} {item.serviceName ? `· ${item.serviceName}` : ""}</p>
+                    <p className="mt-1 line-clamp-1 text-xs tracking-[0.12em] text-champagne">{bookableLabel(categories, item.subCategoryId || item.categoryId)}</p>
                     {item.description && <p className="mt-2 line-clamp-2 text-xs leading-6 text-ivory-2/75">{item.description}</p>}
                     <div className="mt-3 flex gap-2">
                       <button type="button" onClick={() => setActiveId(item.id)} className="flex-1 rounded-full bg-white/5 py-2.5 text-xs font-bold text-ivory hover:bg-white/10">نمایش</button>
                       <button
                         type="button"
                         onClick={() => {
-                          if (item.serviceId) setBooking({ serviceId: item.serviceId });
+                          setBooking({ itemId: item.subCategoryId || item.categoryId });
                           openBooking();
                         }}
                         className="rounded-full border border-champagne/20 bg-champagne/10 px-4 py-2.5 text-xs font-bold text-champagne hover:bg-champagne hover:text-ink"
@@ -186,7 +186,7 @@ export default function GalleryPage({ initialCategory, initialType, onBack }: Pr
               <div className="flex items-center justify-between border-b border-white/10 px-4 py-3 sm:px-5">
                 <div className="text-right">
                   <h3 className="font-serif text-base font-bold text-ivory sm:text-lg">{active.titleFa}</h3>
-                  <p className="mt-1 text-xs tracking-[0.12em] text-champagne">{categories.find((c) => c.id === active.categoryId)?.nameFa} · {MEDIA_TYPE_LABEL[active.mediaType]} {active.serviceName ? `· ${active.serviceName}` : ""}</p>
+                  <p className="mt-1 text-xs tracking-[0.12em] text-champagne">{bookableLabel(categories, active.subCategoryId || active.categoryId)} · {MEDIA_TYPE_LABEL[active.mediaType]}</p>
                 </div>
                 <button type="button" onClick={() => setActiveId(null)} className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-ivory hover:bg-white/15">✕</button>
               </div>
@@ -217,7 +217,7 @@ export default function GalleryPage({ initialCategory, initialType, onBack }: Pr
 
               <div className="flex flex-col gap-2 border-t border-white/10 p-4 sm:flex-row sm:justify-between">
                 <div className="flex gap-2">
-                  <GoldButton type="button" onClick={() => { if (active.serviceId) setBooking({ serviceId: active.serviceId }); openBooking(); }} className="flex-1 justify-center py-3 text-xs sm:flex-none">رزرو این خدمت</GoldButton>
+                  <GoldButton type="button" onClick={() => { setBooking({ itemId: active.subCategoryId || active.categoryId }); openBooking(); }} className="flex-1 justify-center py-3 text-xs sm:flex-none">رزرو همین دسته</GoldButton>
                   <GhostButton type="button" onClick={() => setActiveId(null)} className="flex-1 justify-center rounded-full border border-white/10 py-3 text-xs sm:flex-none">بستن</GhostButton>
                 </div>
                 <button type="button" onClick={onBack} className="rounded-full bg-white/5 px-5 py-3 text-xs font-bold text-ivory hover:bg-white/10">بازگشت به نمونه‌کارها ←</button>
