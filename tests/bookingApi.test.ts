@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   BookingApiError,
+  bookingSuccessDetails,
   calculateBookingDeposit,
   createBookingSubmitter,
   eligibleSpecialistsForService,
@@ -134,6 +135,21 @@ test("category and specialist API records map to modal types", () => {
     breaks: [{ start: "12:00", end: "12:30" }],
   });
   assert.deepEqual(specialist.daysOff, ["2030-01-08"]);
+});
+
+test("success details use the server booking when the draft changes before the response", () => {
+  const currentDraft = { serviceId: "service-changed", date: "2030-02-01", timeSlot: "14:30" };
+  const services = [
+    mapApiCategory(bookableService),
+    mapApiCategory({ ...bookableService, id: currentDraft.serviceId, nameFa: "خدمت انتخاب‌شده بعدی" }),
+  ];
+
+  const details = bookingSuccessDetails(bookingResponse, services);
+
+  assert.notEqual(currentDraft.serviceId, bookingResponse.serviceId);
+  assert.notEqual(currentDraft.date, bookingResponse.date);
+  assert.notEqual(currentDraft.timeSlot, bookingResponse.timeSlot);
+  assert.deepEqual(details, { serviceName: "لیفت مژه", date: "2030-01-07", timeSlot: "09:00" });
 });
 
 test("subservice eligibility uses its root category and never falls back to all specialists", () => {

@@ -10,6 +10,7 @@ import { mainCategories, subCategoriesOf, getBookableById } from "@/lib/categori
 import { toJalaliString } from "@/lib/jalali";
 import {
   bookingErrorMessage,
+  bookingSuccessDetails,
   calculateBookingDeposit,
   createBookingSubmitter,
   eligibleSpecialistsForService,
@@ -189,6 +190,7 @@ export default function NewBookingModal() {
 
   const totalPrice = selectedItem?.price ?? 0;
   const depositAmount = calculateBookingDeposit(selectedItem, bookingSettings);
+  const createdBookingDetails = createdBooking ? bookingSuccessDetails(createdBooking, services) : null;
 
   return (
     <div
@@ -226,7 +228,7 @@ export default function NewBookingModal() {
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-champagne text-ink">✓</div>
               <p className="mt-4 font-serif text-2xl text-ivory sm:text-3xl">رزرو شما ثبت شد!</p>
               <p className="mt-3 text-sm leading-7 text-ivory-2/90">
-                {selectedItem?.nameFa} در تاریخ {booking.date ? toJalaliString(new Date(`${booking.date}T12:00:00`)) : booking.date} ساعت {toFaDigits(booking.time || "")}
+                {createdBookingDetails?.serviceName} در تاریخ {createdBookingDetails?.date ? toJalaliString(new Date(`${createdBookingDetails.date}T12:00:00`)) : ""} ساعت {toFaDigits(createdBookingDetails?.timeSlot || "")}
                 {createdBooking?.status === "awaiting_payment" && createdBooking.depositAmountToman > 0
                   ? ` — بیعانه ${formatToman(createdBooking.depositAmountToman)} برای تأیید نهایی`
                   : createdBooking?.status === "pending"

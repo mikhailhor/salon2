@@ -182,6 +182,17 @@ export function mapApiSpecialist(specialist: BookingApiSpecialist): Specialist {
   };
 }
 
+export function bookingSuccessDetails(
+  booking: Pick<BookingApiRecord, "serviceId" | "date" | "timeSlot">,
+  services: ServiceCategory[],
+): { serviceName: string; date: string; timeSlot: string } {
+  return {
+    serviceName: services.find((service) => service.id === booking.serviceId)?.nameFa ?? "",
+    date: booking.date,
+    timeSlot: booking.timeSlot,
+  };
+}
+
 export function eligibleSpecialistsForService(specialists: Specialist[], service: ServiceCategory | undefined): Specialist[] {
   if (!service) return [];
   const rootCategoryId = service.parentId || service.id;
