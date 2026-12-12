@@ -246,7 +246,7 @@ export class PrismaSalonRepository implements SalonRepository {
     return this.prisma.$transaction(async (tx) => {
       // Serialize all booking writes for this specialist/day across API instances.
       // The lock is transaction-scoped; availability is re-read after acquiring it.
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${specialistId}), hashtext(${date}))`;
+      await tx.$queryRaw`WITH lock AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtext(${specialistId}), hashtext(${date}))) SELECT 1::integer FROM lock`;
       const transaction: BookingTransaction = {
         getContext: (requestedDate, requestedSpecialistId) => loadContext(tx, requestedDate, requestedSpecialistId),
         createBooking: async (booking) => {
