@@ -30,7 +30,7 @@ function MezonFrame() {
       type="button"
       className={cn(
         "mezon-swap relative block w-full overflow-hidden rounded-2xl appearance-none",
-        "sm:aspect-[3/4] md:aspect-[4/5] md:rounded-none",
+        "aspect-[3/4] md:aspect-[4/5] md:rounded-none",
         hovered && "is-hovered",
         revealed && "is-revealed",
       )}
