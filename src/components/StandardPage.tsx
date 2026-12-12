@@ -8,6 +8,7 @@ import {
 import { useData } from "@/context/DataContext";
 import { useSalon } from "@/context/SalonContext";
 import { useNativeVideo } from "@/hooks/useCinematicVideo";
+import { useIsTouch } from "@/hooks/useMedia";
 import { GoldButton, GhostButton, SectionLabel } from "@/components/primitives";
 import { cn } from "@/utils/cn";
 
@@ -19,7 +20,10 @@ import { cn } from "@/utils/cn";
 function MezonFrame() {
   const [revealed, setRevealed] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const touch = useIsTouch();
   const pressRef = useRef<{ id: number; x: number; y: number } | null>(null);
+  const pointerToggledRef = useRef(false);
+  const suppressClickRef = useRef(false);
 
   return (
     <button
@@ -41,6 +45,8 @@ function MezonFrame() {
       onPointerDown={(event) => {
         // Mouse previews on hover; only touch and pen press/release.
         if (event.pointerType === "mouse") return;
+        pointerToggledRef.current = false;
+        suppressClickRef.current = false;
         pressRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
       }}
       onPointerUp={(event) => {
@@ -48,17 +54,34 @@ function MezonFrame() {
         if (!press || press.id !== event.pointerId) return;
         pressRef.current = null;
         // A drag is a scroll gesture, not a tap.
-        if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) return;
-        setRevealed((value) => !value);
+        if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) {
+          suppressClickRef.current = true;
+          return;
+        }
+        // On pure touch the click handler below owns the toggle; on hybrid
+        // devices (mouse + touch) the pointer release toggles it.
+        if (!touch) {
+          setRevealed((value) => !value);
+          pointerToggledRef.current = true;
+        }
       }}
       onPointerCancel={() => {
         pressRef.current = null;
       }}
       onClick={(event) => {
+        if (suppressClickRef.current) {
+          suppressClickRef.current = false;
+          return;
+        }
+        if (pointerToggledRef.current) {
+          pointerToggledRef.current = false;
+          return;
+        }
         // Mouse clicks (detail >= 1) are ignored: hover already previews the
         // second frame, and pinning it open would fight the hover state.
-        // Keyboard and assistive technology activate with detail 0.
-        if (event.detail === 0) setRevealed((value) => !value);
+        // Keyboard and assistive technology activate with detail 0; on touch
+        // devices the click is the tap itself.
+        if (event.detail === 0 || touch) setRevealed((value) => !value);
       }}
     >
       <picture className="absolute inset-0">
