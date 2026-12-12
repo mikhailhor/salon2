@@ -6,7 +6,7 @@ export const IMAGES = {
   makeup: "/images/services/makeup.jpg",
   bridal: "/images/services/bridal.jpg",
   color: "/images/services/color.jpg",
-  portrait: "/images/services/portrait.jpg",
+  portrait: "/images/services/portrait.png",
   nails: "/images/services/nails.jpg",
   chair: "/images/booking/chair.jpg",
   lashLiftCover: "/salonJafar_linda/lift/lift.jpg",

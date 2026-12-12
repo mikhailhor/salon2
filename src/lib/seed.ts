@@ -133,10 +133,9 @@ export function seedSpecialists(): Specialist[] {
   };
 
   return [
-    { id: "sp_1", name: "لیندا جعفرپناه", role: "موسس و مدیر هنری", bio: "بنیان‌گذار لیندا، متخصص پیگمنتیشن و رنگ با ۱۵ سال تجربه بین‌المللی.", image: IMAGES.brandModel, categoryIds: ["cat_brow_pigmentation", "cat_hair_color", "cat_lash_line", "cat_lip_blush"], isActive: true, workingHours: makeHours(), capacityPerSlot: 1 },
-    { id: "sp_2", name: "سارا رحیمی", role: "آتلیه رنگ", bio: "بالیاژ و لایت تخصصی، مدرس بین‌المللی رنگ.", image: IMAGES.color, categoryIds: ["cat_hair_color", "cat_hair_styling"], isActive: true, workingHours: makeHours([0]), capacityPerSlot: 1 },
-    { id: "sp_3", name: "نگار عباسی", role: "استایلیست مو", bio: "کوتاهی و شنیون عروس، برنده جشنواره استایل ۱۴۰۲.", image: IMAGES.hair, categoryIds: ["cat_hair_cut", "cat_hair_styling", "cat_braids"], isActive: true, workingHours: makeHours(), capacityPerSlot: 1 },
-    { id: "sp_4", name: "آوا کریمی", role: "ناخن و مژه", bio: "ناخن‌کار حرفه‌ای و مژه‌کار والیوم.", image: IMAGES.nails, categoryIds: ["cat_nail", "cat_brow_pigmentation", "cat_lash_lift", "cat_lash_ext"], isActive: true, workingHours: makeHours(), capacityPerSlot: 2 },
+    // فعلاً تنها هنرمند: لیندا جعفرپناه — با پرترین رسمی و پوشش همه‌ی
+    // دسته‌های اصلی تا رزروِ هر خدمتی زیر نام او ممکن باشد
+    { id: "sp_1", name: "لیندا جعفرپناه", role: "مؤسس و هنرمند", bio: "بنیان‌گذار لیندا، متخصص پیگمنتیشن و رنگ با ۱۵ سال تجربه بین‌المللی.", image: "/images/about/jafar.png", categoryIds: ["cat_brow_pigmentation", "cat_hair_color", "cat_hair_cut", "cat_hair_styling", "cat_braids", "cat_nail", "cat_lash_line", "cat_lip_blush"], isActive: true, workingHours: makeHours(), capacityPerSlot: 1 },
   ];
 }
 
@@ -867,6 +866,34 @@ export function migrateBrowLineSpecialists(specialists: Specialist[]): Specialis
   });
 }
 
+// ---- فعلاً فقط یک هنرمند داریم: لیندا جعفرپناه ----
+// هنرمندان نمایشیِ قدیمی (سارا، نگار، آوا) را از داده‌ی ذخیره‌شده در
+// localStorage حذف می‌کنیم؛ فقط لیندا با پورت‌ریت رسمی و پوشش همه‌ی دسته‌ها
+// باقی می‌ماند. این مهاجرت idempotent و بدون فلگ است: محرک آن حضور خودِ
+// رکوردهای نمایشی است، پس هر موقع داده‌ی قدیمی خوانده شود به‌طور خودکار
+// درست می‌شود (حتی اگر فلگ قبلی به‌اشتباه ذخیره شده باشد). اگر مدیر
+// بعداً از پنل مدیریت هنرمند تازه‌ای با شناسه‌ی جدید اضافه کند، این
+// مهاجرت آن را دست‌نخورده می‌گذارد (چون رکورد نمایشی در کار نیست).
+const OLD_DEMO_SPECIALIST_IDS = new Set(["sp_2", "sp_3", "sp_4"]);
+const OLD_DEMO_SPECIALIST_NAMES = new Set(["سارا رحیمی", "نگار عباسی", "آوا کریمی"]);
+
+export function soloLindaSpecialists(specialists: Specialist[]): Specialist[] {
+  const hasOldDemo = specialists.some(
+    (sp) => OLD_DEMO_SPECIALIST_IDS.has(sp.id) || OLD_DEMO_SPECIALIST_NAMES.has(sp.name)
+  );
+  if (!hasOldDemo) return specialists;
+  const base = seedSpecialists()[0]; // لیندا با مقادیر پیش‌فرض کامل
+  const stored = specialists.find((sp) => sp.id === "sp_1" || (sp.name || "").includes("لیندا"));
+  return [
+    {
+      ...base,
+      workingHours: stored && stored.workingHours && stored.workingHours.length > 0 ? stored.workingHours : base.workingHours,
+      capacityPerSlot: stored ? stored.capacityPerSlot : base.capacityPerSlot,
+      phone: stored ? stored.phone : undefined,
+    },
+  ];
+}
+
 // ---- «بن مژه و خط چشم دائم» یک دسته‌ی واحد است ----
 // نسخه‌ی قبلی این PR این دو را تفکیک کرده بود؛ این مهاجرت‌های idempotent داده‌ی
 // تفکیک‌شده‌ی احتمالی در localStorage را دوباره به دسته‌ی واحد برمی‌گردانند
@@ -1024,10 +1051,11 @@ export function runBootMigrations(opts: {
       )
     : seedCategories();
 
-  // ۲) متخصصان
+  // ۲) متخصصان — فعلاً فقط هنرمند واقع (لیندا جعفرپناه) باقی می‌ماند
+  // (مهاجرت idempotent؛ بدون فلگ تا در هر حالت ذخیره‌سازی درست شود)
   const specialists =
     opts.storedSp && opts.storedSp.length > 0
-      ? mergeEyelinerSpecialists(migrateBrowLineSpecialists(cleaned.specialists))
+      ? soloLindaSpecialists(mergeEyelinerSpecialists(migrateBrowLineSpecialists(cleaned.specialists)))
       : seedSpecialists();
 
   // ۳) نمونه‌کارها (مهاجرت mediaType قدیمی + زنجیره‌ی دارایی‌ها) — بدون فیلدهای خدمت

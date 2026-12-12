@@ -3,8 +3,9 @@ import { useEffect, type RefObject } from "react";
 /**
  * Native, muted looping playback for the decorative hero clip in the standard
  * (non-cinematic) page. There is deliberately no scrubbing here: seeking a
- * video on every scroll frame is what used to stall weak devices. The clip is
- * only mounted on the `full` tier; on `lite` a still image is used instead.
+ * video on every scroll frame is what used to stall weak devices. Playback is
+ * paused off-screen and while the tab is hidden so it costs nothing except
+ * when actually visible.
  */
 export function useNativeVideo(
   videoRef: RefObject<HTMLVideoElement | null>,

@@ -7,9 +7,7 @@ import {
 } from "@/data/salon";
 import { useData } from "@/context/DataContext";
 import { useSalon } from "@/context/SalonContext";
-import { useVideoAllowed } from "@/hooks/useMedia";
 import { useNativeVideo } from "@/hooks/useCinematicVideo";
-import { useQuality } from "@/hooks/usePerformance";
 import { GoldButton, GhostButton, SectionLabel } from "@/components/primitives";
 import { cn } from "@/utils/cn";
 
@@ -40,7 +38,16 @@ export function StorySections() {
 
       <section className="render-defer relative overflow-hidden bg-ink py-12 sm:py-20 md:py-28">
         <div className="mx-auto grid max-w-[1440px] gap-8 px-4 sm:gap-12 sm:px-5 md:grid-cols-2 md:px-8 lg:px-12">
-          <div className="relative aspect-[4/3] overflow-hidden rounded-2xl sm:aspect-[3/4] md:aspect-[4/5] md:rounded-none"><img src={IMAGES.brandModel} alt="موج‌های عسلی مو در نور آتلیه" className="h-full w-full object-cover" style={{ objectPosition: "center 12%" }} loading="lazy" /></div>
+          <div className="group relative aspect-[4/3] overflow-hidden rounded-2xl sm:aspect-[3/4] md:aspect-[4/5] md:rounded-none">
+            <picture className="absolute inset-0">
+              <source srcSet="/images/about/mezon1.webp" type="image/webp" />
+              <img src="/images/about/mezon1.png" alt="موج‌های عسلی مو در نور آتلیه" className="h-full w-full object-cover" style={{ objectPosition: "center 12%" }} loading="lazy" />
+            </picture>
+            <picture className="absolute inset-0 opacity-0 transition-opacity duration-500 ease-in-out group-hover:opacity-100">
+              <source srcSet="/images/about/mezon2.webp" type="image/webp" />
+              <img src="/images/about/mezon2.png" alt="" aria-hidden="true" className="h-full w-full object-cover" style={{ objectPosition: "center 12%" }} loading="lazy" />
+            </picture>
+          </div>
           <div className="max-w-lg text-right">
             <SectionLabel className="mb-3 text-[11px] sm:mb-6 sm:text-[13px]">مزون</SectionLabel>
             <h2 className="font-serif text-[1.7rem] leading-[1.2] font-light text-ivory sm:text-4xl lg:text-5xl">جایی که زیبایی به یک تجربه تبدیل می‌شود</h2>
@@ -61,7 +68,6 @@ export function StorySections() {
 
 function HeroVideo({ reducedMotion }: { reducedMotion: boolean }) {
   const { loaded } = useSalon();
-  const quality = useQuality();
   const ref = useRef<HTMLVideoElement | null>(null);
   const [ready, setReady] = useState(false);
   const [armed, setArmed] = useState(false);
@@ -71,7 +77,13 @@ function HeroVideo({ reducedMotion }: { reducedMotion: boolean }) {
     return () => window.clearTimeout(t);
   }, []);
 
-  const allowed = useVideoAllowed(reducedMotion, quality) && (loaded || armed);
+  /**
+   * The decorative hero clip plays on every tier: it is hardware-decoded,
+   * muted and looped, so even weak devices can keep up. The only case where a
+   * moving image would be harmful is an explicit reduced-motion preference,
+   * in which case the static hero portrait below stays visible.
+   */
+  const allowed = !reducedMotion && (loaded || armed);
 
   useNativeVideo(ref, { active: allowed, enabled: allowed });
 
@@ -139,12 +151,46 @@ export function JourneyBlock() {
             </li>
           ))}
         </ol>
-        <div className="relative mt-10 aspect-[4/3] overflow-hidden rounded-2xl sm:mt-20 sm:aspect-[16/8] sm:rounded-none">
-          <img src={IMAGES.hair} alt="پیش از سیتینگ" className="absolute inset-0 h-full w-full object-cover" style={{ objectPosition: "center 20%" }} loading="lazy" />
-          <div className="absolute inset-0 overflow-hidden" style={{ clipPath: "inset(0 42% 0 0)" }}><img src={IMAGES.hero} alt="پس از سیتینگ" className="absolute inset-0 h-full w-full object-cover" style={{ objectPosition: "center 18%" }} loading="lazy" /></div>
-          <div className="absolute top-0 bottom-0 left-[58%] w-px bg-champagne" />
-          <span className="absolute bottom-3 left-3 rounded-full bg-ink/70 px-3 py-1 text-[10px] tracking-[0.2em] text-ivory backdrop-blur-sm sm:bottom-6 sm:left-6 sm:bg-transparent sm:px-0 sm:py-0 sm:text-[13px] sm:backdrop-blur-none">پیش از سیتینگ</span>
-          <span className="absolute right-3 bottom-3 rounded-full bg-ink/70 px-3 py-1 text-[10px] tracking-[0.2em] text-ivory backdrop-blur-sm sm:right-6 sm:bottom-6 sm:bg-transparent sm:px-0 sm:py-0 sm:text-[13px] sm:backdrop-blur-none">پس از سیتینگ</span>
+        <div className="mt-10 sm:mt-20">
+          {/* پانوراما — نسبت دقیق تصویر (۲.۳:۱)، بدون هیچ برشی */}
+          <div className="group relative aspect-[23/10] overflow-hidden rounded-2xl sm:rounded-none">
+            <picture>
+              <source type="image/webp" srcSet="/images/booking/ComfyUI_00186_%20(3).webp" />
+              <img src="/images/booking/ComfyUI_00186_%20(3).png" alt="نمونه کار لیندا" loading="lazy" className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.05]" />
+            </picture>
+            <span className="pointer-events-none absolute inset-0 rounded-2xl ring-1 ring-inset ring-white/10 transition sm:rounded-none group-hover:ring-champagne/40" />
+          </div>
+          {/* چیدمان چهار تیزر ۳:۴ — بدون برش، با آفست ادمیتورال */}
+          <div className="mt-2 grid grid-cols-2 gap-2 sm:mt-3 sm:gap-3 md:grid-cols-4 lg:gap-4">
+            <figure className="group relative aspect-[3/4] overflow-hidden rounded-xl md:rounded-none">
+              <picture>
+                <source type="image/webp" srcSet="/images/booking/ComfyUI_00165_.webp" />
+                <img src="/images/booking/ComfyUI_00165_.png" alt="نمونه کار لیندا" loading="lazy" className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.04]" />
+              </picture>
+              <span className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-white/10 transition md:rounded-none group-hover:ring-champagne/40" />
+            </figure>
+            <figure className="group relative aspect-[3/4] overflow-hidden rounded-xl md:rounded-none lg:translate-y-8">
+              <picture>
+                <source type="image/webp" srcSet="/images/booking/ComfyUI_00166_.webp" />
+                <img src="/images/booking/ComfyUI_00166_.png" alt="نمونه کار لیندا" loading="lazy" className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.04]" />
+              </picture>
+              <span className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-white/10 transition md:rounded-none group-hover:ring-champagne/40" />
+            </figure>
+            <figure className="group relative aspect-[3/4] overflow-hidden rounded-xl md:rounded-none">
+              <picture>
+                <source type="image/webp" srcSet="/images/booking/ComfyUI_00167_.webp" />
+                <img src="/images/booking/ComfyUI_00167_.png" alt="نمونه کار لیندا" loading="lazy" className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.04]" />
+              </picture>
+              <span className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-white/10 transition md:rounded-none group-hover:ring-champagne/40" />
+            </figure>
+            <figure className="group relative aspect-[3/4] overflow-hidden rounded-xl md:rounded-none lg:translate-y-8">
+              <picture>
+                <source type="image/webp" srcSet="/images/booking/ComfyUI_00170_.webp" />
+                <img src="/images/booking/ComfyUI_00170_.png" alt="نمونه کار لیندا" loading="lazy" className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.04]" />
+              </picture>
+              <span className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-white/10 transition md:rounded-none group-hover:ring-champagne/40" />
+            </figure>
+          </div>
         </div>
       </div>
     </section>
@@ -156,7 +202,7 @@ export function AppointmentCta() {
   return (
     <section className="render-defer relative overflow-hidden bg-ink-2">
       <div className="mx-auto grid max-w-[1440px] items-center gap-8 px-4 py-12 sm:gap-12 sm:px-5 sm:py-20 md:grid-cols-2 md:px-8 md:py-28 lg:px-12">
-        <div className="relative mx-auto w-full max-w-md order-2 md:order-1"><div className="rounded-[1.5rem] border border-white/10 bg-ink p-2.5 shadow-[0_20px_40px_rgba(0,0,0,0.4)] sm:rounded-[2rem] sm:p-3 sm:shadow-[0_40px_80px_rgba(0,0,0,0.45)]"><div className="relative aspect-[4/3] overflow-hidden rounded-[1.2rem] sm:rounded-[1.4rem]"><img src={IMAGES.hero} alt="پرتره‌ای از لیندا" className="h-full w-full object-cover" style={{ objectPosition: "center 18%" }} loading="lazy" /><div className="absolute inset-0 bg-gradient-to-t from-ink/70 to-transparent" /><p className="absolute right-4 bottom-4 font-serif text-lg text-ivory sm:right-5 sm:bottom-5 sm:text-xl">لیندا</p></div></div></div>
+        <div className="relative mx-auto w-full max-w-md order-2 md:order-1"><div className="rounded-[1.5rem] border border-white/10 bg-ink p-2.5 shadow-[0_20px_40px_rgba(0,0,0,0.4)] sm:rounded-[2rem] sm:p-3 sm:shadow-[0_40px_80px_rgba(0,0,0,0.45)]"><div className="relative aspect-[3/4] overflow-hidden rounded-[1.2rem] sm:rounded-[1.4rem]"><picture><source type="image/webp" srcSet="/images/booking/rezerv.webp" /><img src="/images/booking/rezerv.png" alt="لیندا" className="h-full w-full object-cover" loading="lazy" /></picture><div className="absolute inset-0 bg-gradient-to-t from-ink/70 to-transparent" /><p className="absolute right-4 bottom-4 font-serif text-lg text-ivory sm:right-5 sm:bottom-5 sm:text-xl">لیندا</p></div></div></div>
         <div className="text-right order-1 md:order-2"><SectionLabel className="mb-3 text-[11px] sm:mb-5 sm:text-[13px]">رزرو</SectionLabel><h2 className="font-serif text-[1.7rem] font-light leading-[1.2] text-ivory sm:text-4xl lg:text-6xl">فقط کافی است نوبت خود را انتخاب کنید</h2><p className="mt-4 max-w-md text-[13px] leading-7 text-ivory-2/95 sm:mt-6 sm:text-sm sm:leading-relaxed">دسته، هنرمند و تاریخ را انتخاب کنید؛ باقی ماجرا پیش از رسیدن شما آماده است: نور، ابزارها و صندلی‌ای که از همین حالا نامتان را می‌داند.</p><GoldButton type="button" onClick={() => openBooking()} className="mt-6 w-full justify-center py-3.5 text-sm sm:mt-10 sm:w-auto">رزرو نوبت</GoldButton></div>
       </div>
     </section>
@@ -166,13 +212,52 @@ export function AppointmentCta() {
 export function AboutSection() {
   const { openBooking } = useSalon();
   const { specialists } = useData();
+  const artists = specialists.filter((s) => s.isActive);
+  const solo = artists.length <= 1;
   return (
     <section id="about" className="render-defer scroll-mt-20 bg-ink py-12 sm:py-20 md:py-28 lg:scroll-mt-40">
       <div className="mx-auto grid max-w-[1440px] gap-8 px-4 sm:gap-14 sm:px-5 md:grid-cols-2 md:px-8 lg:px-12">
         <div className="relative aspect-[4/5] overflow-hidden rounded-2xl md:rounded-none"><img src={IMAGES.interior} alt="فضای داخلی لیندا در شب" className="h-full w-full object-cover" loading="lazy" /></div>
         <div className="max-w-lg text-right"><SectionLabel className="mb-3 text-[11px] sm:mb-6 sm:text-[13px]">درباره ما</SectionLabel><h2 className="font-serif text-[1.7rem] font-light text-ivory sm:text-4xl lg:text-5xl">درباره لیندا</h2><p className="mt-4 text-[13px] leading-7 text-ivory-2/95 sm:mt-8 sm:text-sm sm:leading-relaxed">یک مزون، نه یک بازار شلوغ. روز را خلوت نگه می‌داریم تا کار بزرگ‌تر باشد؛ چند سیتینگ، چند هنرمند و یک آدرس در قلب صادقیه.</p><p className="mt-3 text-[13px] leading-7 text-ivory-2/90 sm:mt-5 sm:text-sm sm:leading-relaxed">مو مثل یک ترکیب‌بندی کوتاه می‌شود، رنگ مثل نور نقاشی می‌شود و میکاپ معماری چهره است. عروس، تئاتری خصوصی است؛ شما همان خودتان می‌روید، فقط شفاف‌تر.</p><GoldButton type="button" onClick={() => openBooking()} className="mt-6 w-full justify-center py-3.5 text-sm sm:mt-10 sm:w-auto">اطلاعات بیشتر</GoldButton></div>
       </div>
-      <div className="mx-auto mt-12 max-w-[1440px] px-4 sm:mt-24 sm:px-5 md:px-8 lg:px-12"><SectionLabel className="mb-4 text-[11px] sm:mb-5 sm:text-[13px]">هنرمندان</SectionLabel><h3 className="mb-6 font-serif text-2xl text-ivory sm:mb-12 sm:text-3xl lg:text-4xl">چهار دست، یک زبان.</h3><ul className="grid gap-6 sm:gap-8 grid-cols-2 lg:grid-cols-4">{specialists.filter((s)=>s.isActive).map((s) => <li key={s.id} className="text-right"><div className="aspect-[3/4] overflow-hidden rounded-xl md:rounded-none"><img src={s.image} alt={s.name} className="h-full w-full object-cover" loading="lazy" /></div><p className="mt-3 font-serif text-lg text-ivory sm:mt-4 sm:text-xl lg:text-2xl">{s.name}</p><p className="mt-1 text-xs tracking-[0.2em] text-champagne sm:text-[13px]">{s.role}</p><p className="mt-2 line-clamp-3 text-xs leading-6 text-ivory-2/90 sm:mt-3 sm:line-clamp-none sm:text-sm sm:leading-relaxed">{s.bio}</p></li>)}</ul></div>
+      <div className="mx-auto mt-12 max-w-[1440px] px-4 sm:mt-24 sm:px-5 md:px-8 lg:px-12">
+        <SectionLabel className="mb-4 text-[11px] sm:mb-5 sm:text-[13px]">مدیریت</SectionLabel>
+        <h3 className="mb-6 font-serif text-2xl text-ivory sm:mb-12 sm:text-3xl lg:text-4xl">{solo ? "چهره‌ای از لیندا." : "چهار دست، یک زبان."}</h3>
+        {solo && artists.length > 0 ? (
+          <div className="grid items-center gap-8 md:grid-cols-2 md:gap-14 lg:gap-20">
+            {/* تصویر — در سند RTL اولین ستون = سمت راست */}
+            <div className="w-full max-w-[15rem] justify-self-center sm:max-w-[19rem]">
+              <div className="aspect-[3/4] overflow-hidden rounded-xl md:rounded-none">
+                {artists[0].image === "/images/about/jafar.png" ? (
+                  <picture>
+                    <source type="image/webp" srcSet="/images/about/jafar.webp" />
+                    <img src={artists[0].image} alt={artists[0].name} className="h-full w-full object-cover" loading="lazy" />
+                  </picture>
+                ) : (
+                  <img src={artists[0].image} alt={artists[0].name} className="h-full w-full object-cover" loading="lazy" />
+                )}
+              </div>
+            </div>
+            {/* توضیحات کامل — سمت چپ */}
+            <div className="max-w-xl">
+              <p className="font-serif text-xl text-ivory sm:text-2xl lg:text-3xl">{artists[0].name}</p>
+              <p className="mt-1.5 text-xs tracking-[0.2em] text-champagne sm:text-[13px]">{artists[0].role}</p>
+              <p className="mt-4 text-[13px] leading-7 text-ivory-2/90 sm:mt-5 sm:text-sm sm:leading-relaxed">{artists[0].bio}</p>
+            </div>
+          </div>
+        ) : (
+          <ul className="grid grid-cols-2 gap-6 sm:gap-8 lg:grid-cols-4">
+            {artists.map((s) => (
+              <li key={s.id} className="text-right">
+                <div className="aspect-[3/4] overflow-hidden rounded-xl md:rounded-none"><img src={s.image} alt={s.name} className="h-full w-full object-cover" loading="lazy" /></div>
+                <p className="mt-3 font-serif text-lg text-ivory sm:mt-4 sm:text-xl lg:text-2xl">{s.name}</p>
+                <p className="mt-1 text-xs tracking-[0.2em] text-champagne sm:text-[13px]">{s.role}</p>
+                <p className="mt-2 line-clamp-3 text-xs leading-6 text-ivory-2/90 sm:mt-3 sm:line-clamp-none sm:text-sm sm:leading-relaxed">{s.bio}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </section>
   );
 }
