@@ -1,0 +1,178 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum DepositType {
+  fixed
+  percent
+}
+
+enum BookingStatus {
+  pending
+  awaiting_payment
+  confirmed
+  completed
+  cancelled
+  rejected
+  no_show
+}
+
+enum PaymentStatus {
+  unpaid
+  deposit_paid
+  paid
+  refunded
+}
+
+model ServiceCategory {
+  id               String   @id @default(cuid())
+  slug             String   @unique
+  nameFa           String
+  nameEn           String
+  descriptionFa    String   @default("")
+  descriptionEn    String   @default("")
+  image            String?
+  icon             String?
+  parentId         String?
+  sortOrder        Int      @default(0)
+  isActive         Boolean  @default(true)
+  color            String?
+  priceToman       Int?
+  priceMaxToman    Int?
+  durationMinutes  Int?
+  depositEnabled   Boolean  @default(false)
+  depositType      DepositType @default(percent)
+  depositValue     Int      @default(0)
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime @updatedAt @db.Timestamptz(3)
+
+  parent            ServiceCategory?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children          ServiceCategory[] @relation("CategoryTree")
+  specialistLinks   SpecialistCategory[]
+  mainBookings      Booking[] @relation("BookingMainCategory")
+  subBookings       Booking[] @relation("BookingSubCategory")
+  serviceBookings   Booking[] @relation("BookingService")
+
+  @@index([parentId, isActive, sortOrder])
+  @@index([isActive, sortOrder])
+}
+
+model Specialist {
+  id               String   @id @default(cuid())
+  name             String
+  nameEn           String?
+  role             String   @default("")
+  bio              String   @default("")
+  image            String   @default("")
+  phone            String?
+  isActive         Boolean  @default(true)
+  capacityPerSlot  Int      @default(1)
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime @updatedAt @db.Timestamptz(3)
+
+  categoryLinks SpecialistCategory[]
+  workingHours WorkingHour[]
+  daysOff      SpecialistDayOff[]
+  bookings     Booking[]
+}
+
+model SpecialistCategory {
+  specialistId String
+  categoryId   String
+
+  specialist Specialist     @relation(fields: [specialistId], references: [id], onDelete: Cascade)
+  category   ServiceCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([specialistId, categoryId])
+  @@index([categoryId])
+}
+
+model WorkingHour {
+  id           String  @id @default(cuid())
+  specialistId String
+  dayOfWeek    Int
+  isWorking    Boolean @default(false)
+  startMinute  Int
+  endMinute    Int
+
+  specialist Specialist     @relation(fields: [specialistId], references: [id], onDelete: Cascade)
+  breaks     WorkingBreak[]
+
+  @@unique([specialistId, dayOfWeek])
+  @@index([specialistId])
+}
+
+model WorkingBreak {
+  id             String @id @default(cuid())
+  workingHourId  String
+  startMinute    Int
+  endMinute      Int
+
+  workingHour WorkingHour @relation(fields: [workingHourId], references: [id], onDelete: Cascade)
+
+  @@index([workingHourId])
+}
+
+model SpecialistDayOff {
+  id           String   @id @default(cuid())
+  specialistId String
+  date         DateTime @db.Date
+
+  specialist Specialist @relation(fields: [specialistId], references: [id], onDelete: Cascade)
+
+  @@unique([specialistId, date])
+  @@index([date])
+}
+
+model Holiday {
+  date        DateTime @id @db.Date
+  label       String?
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+}
+
+model SalonSettings {
+  id                    String      @id @default("salon")
+  depositGlobalEnabled  Boolean     @default(false)
+  depositGlobalType     DepositType @default(percent)
+  depositGlobalValue    Int         @default(0)
+  updatedAt             DateTime    @updatedAt @db.Timestamptz(3)
+}
+
+model Booking {
+  id                 String        @id @default(cuid())
+  customerId         String?
+  categoryId         String
+  subCategoryId      String?
+  serviceId          String
+  specialistId       String
+  date               DateTime      @db.Date
+  jalaliDate         String
+  timeSlot           String
+  startMinute        Int
+  durationMinutes    Int
+  status             BookingStatus @default(pending)
+  totalPriceToman    Int
+  depositAmountToman Int           @default(0)
+  remainingToman     Int
+  paymentStatus      PaymentStatus @default(unpaid)
+  notes              String?
+  customerName       String
+  customerPhone      String
+  customerEmail      String?
+  createdAt          DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime      @updatedAt @db.Timestamptz(3)
+
+  mainCategory ServiceCategory @relation("BookingMainCategory", fields: [categoryId], references: [id], onDelete: Restrict)
+  subCategory  ServiceCategory? @relation("BookingSubCategory", fields: [subCategoryId], references: [id], onDelete: Restrict)
+  service      ServiceCategory @relation("BookingService", fields: [serviceId], references: [id], onDelete: Restrict)
+  specialist   Specialist      @relation(fields: [specialistId], references: [id], onDelete: Restrict)
+
+  @@index([specialistId, date, status])
+  @@index([serviceId, date])
+  @@index([customerId, createdAt])
+}

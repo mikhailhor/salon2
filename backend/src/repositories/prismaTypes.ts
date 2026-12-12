@@ -1,0 +1,29 @@
+// A narrow structural interface keeps domain/service compilation independent of
+// generated Prisma artifacts. `db:generate` creates the runtime client from schema.prisma.
+export interface PrismaDelegate {
+  findMany(args?: any): Promise<any[]>;
+  findUnique(args: any): Promise<any | null>;
+  findFirst(args: any): Promise<any | null>;
+  create(args: any): Promise<any>;
+  createMany(args: any): Promise<{ count: number }>;
+  deleteMany(args: any): Promise<{ count: number }>;
+  upsert(args: any): Promise<any>;
+}
+
+export interface PrismaClientLike {
+  serviceCategory: PrismaDelegate;
+  specialist: PrismaDelegate;
+  specialistCategory: PrismaDelegate;
+  workingHour: PrismaDelegate;
+  workingBreak: PrismaDelegate;
+  specialistDayOff: PrismaDelegate;
+  holiday: PrismaDelegate;
+  salonSettings: PrismaDelegate;
+  booking: PrismaDelegate;
+  $queryRaw(strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown>;
+  $transaction<T>(
+    callback: (transaction: PrismaClientLike) => Promise<T>,
+    options?: { maxWait?: number; timeout?: number; isolationLevel?: string },
+  ): Promise<T>;
+  $disconnect(): Promise<void>;
+}
