@@ -449,7 +449,7 @@ export default function NewBookingModal() {
                   >
                     {step === 0 ? "انصراف" : "بازگشت"}
                   </button>
-                  {step < 5 ? (
+                  {step < 4 ? (
                     <GoldButton type="button" onClick={next} className="min-h-[44px] flex-1 justify-center py-3 text-sm font-bold sm:flex-none sm:px-8">ادامه</GoldButton>
                   ) : (
                     <GoldButton type="button" onClick={handleConfirm} className="min-h-[44px] flex-1 justify-center py-3 text-xs font-bold leading-none sm:flex-none sm:px-6 sm:text-sm">
