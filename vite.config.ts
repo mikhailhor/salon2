@@ -32,6 +32,9 @@ export default defineConfig({
     host: true,
     // The dev server is previewed through a proxy host, not from localhost.
     allowedHosts: [".e2b.app", ".localhost"],
+    proxy: {
+      "/api": "http://127.0.0.1:4000",
+    },
   },
   preview: {
     allowedHosts: ["salon2.aipik.ir"],

@@ -5,28 +5,71 @@ import { useAuth } from "@/context/AuthContext";
 import { GoldButton, GhostButton, IconClose, SectionLabel } from "@/components/primitives";
 import { cn } from "@/utils/cn";
 import { JalaliCalendar } from "@/components/ui/JalaliCalendar";
-import { formatToman, calcDeposit, formatDuration, TIME_SLOTS, toFaDigits } from "@/lib/format";
+import { formatToman, formatDuration, TIME_SLOTS, toFaDigits } from "@/lib/format";
 import { mainCategories, subCategoriesOf, getBookableById } from "@/lib/categories";
 import { toJalaliString } from "@/lib/jalali";
+import {
+  bookingErrorMessage,
+  bookingSuccessDetails,
+  calculateBookingDeposit,
+  createBookingSubmitter,
+  eligibleSpecialistsForService,
+  fetchAvailableSlots,
+  fetchBookingCatalog,
+  type BookingApiRecord,
+  type BookingDepositSettings,
+} from "@/lib/bookingApi";
+import type { ServiceCategory, Specialist } from "@/types";
 
 // «خدمت» مقوله‌ی جداگانه نیست: واحد قابل رزرو = زیردسته اگر دسته زیردسته داشته باشد، وگرنه خود دسته
 const STEPS = ["دسته / زیردسته", "متخصص", "تاریخ و ساعت", "اطلاعات", "تأیید"] as const;
 
 export default function NewBookingModal() {
   const { bookingOpen, closeBooking, booking, setBooking, resetBooking } = useSalon();
-  const { categories, specialists, settings, getAvailableSlots, createBooking } = useData();
+  const { settings: localSettings } = useData();
   const { user } = useAuth();
   const [step, setStep] = useState(0);
   const [errors, setErrors] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const [categories, setCategories] = useState<ServiceCategory[]>([]);
+  const [services, setServices] = useState<ServiceCategory[]>([]);
+  const [specialists, setSpecialists] = useState<Specialist[]>([]);
+  const [bookingSettings, setBookingSettings] = useState<BookingDepositSettings | null>(null);
+  const [availableSlots, setAvailableSlots] = useState<string[]>([]);
+  const [createdBooking, setCreatedBooking] = useState<BookingApiRecord | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const submitBooking = useRef(createBookingSubmitter());
 
   const mainCats = useMemo(() => mainCategories(categories), [categories]);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!bookingOpen) return;
+    const controller = new AbortController();
+    setCategories([]);
+    setServices([]);
+    setSpecialists([]);
+    setBookingSettings(null);
+    setAvailableSlots([]);
+    setCreatedBooking(null);
+    setSuccess(false);
+    setErrors(null);
+    fetchBookingCatalog({ signal: controller.signal }).then((catalog) => {
+      if (controller.signal.aborted) return;
+      setCategories(catalog.categories);
+      setServices(catalog.services);
+      setSpecialists(catalog.specialists);
+      setBookingSettings(catalog.settings);
+      setErrors(null);
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setErrors(bookingErrorMessage(error));
+    });
+    return () => controller.abort();
+  }, [bookingOpen]);
+
   // واحد قابل رزرو انتخاب‌شده: زیردسته یا خود دسته
   const selectedItemId = booking.itemId;
-  const selectedItem = useMemo(() => getBookableById(categories, selectedItemId), [categories, selectedItemId]);
+  const selectedItem = useMemo(() => services.find((service) => service.id === selectedItemId), [services, selectedItemId]);
 
   const subsOfSelected = useMemo(
     () => (selectedCategoryId ? subCategoriesOf(categories, selectedCategoryId) : []),
@@ -54,27 +97,43 @@ export default function NewBookingModal() {
     setSelectedCategoryId(catId);
     const subs = subCategoriesOf(categories, catId);
     // اگر زیردسته دارد، انتخاب دسته به‌تنهایی کافی نیست؛ کاربر زیردسته را انتخاب می‌کند
-    if (subs.length === 0) setBooking({ itemId: catId, stylistId: null });
-    else setBooking({ itemId: null, stylistId: null });
+    if (subs.length === 0) setBooking({ itemId: catId, stylistId: null, time: null });
+    else setBooking({ itemId: null, stylistId: null, time: null });
   };
 
   const selectSub = (subId: string) => {
-    setBooking({ itemId: subId, stylistId: null });
+    setBooking({ itemId: subId, stylistId: null, time: null });
   };
 
   const selectedSpecialist = useMemo(() => specialists.find((s) => s.id === booking.stylistId), [specialists, booking.stylistId]);
 
-  const specialistsForItem = useMemo(() => {
-    if (!selectedItem) return specialists.filter((s) => s.isActive);
-    const filtered = specialists.filter((s) => s.isActive && s.categoryIds.includes(selectedItem.id));
-    // اگر هیچ متخصصی با این دسته لینک نشده، همه متخصصان فعال را نشان بده تا کاربر گیر نکند
-    return filtered.length > 0 ? filtered : specialists.filter((s) => s.isActive);
-  }, [selectedItem, specialists]);
+  const specialistsForItem = useMemo(
+    () => eligibleSpecialistsForService(specialists, selectedItem),
+    [selectedItem, specialists],
+  );
 
-  const availableSlots = useMemo(() => {
-    if (!booking.date || !booking.stylistId) return [];
-    return getAvailableSlots(booking.date, booking.stylistId);
-  }, [booking.date, booking.stylistId, getAvailableSlots]);
+  useEffect(() => {
+    if (!bookingOpen || !booking.date || !booking.stylistId || !selectedItem) {
+      setAvailableSlots([]);
+      return;
+    }
+    const controller = new AbortController();
+    setAvailableSlots([]);
+    setErrors(null);
+    fetchAvailableSlots({
+      date: booking.date,
+      specialistId: booking.stylistId,
+      serviceId: selectedItem.id,
+    }, { signal: controller.signal }).then((slots) => {
+      if (!controller.signal.aborted) setAvailableSlots(slots);
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) {
+        setAvailableSlots([]);
+        setErrors(bookingErrorMessage(error));
+      }
+    });
+    return () => controller.abort();
+  }, [bookingOpen, booking.date, booking.stylistId, selectedItem]);
 
   const canNext = () => {
     if (step === 0) return !!selectedItemId && !!selectedCategoryId;
@@ -93,45 +152,34 @@ export default function NewBookingModal() {
     if (step < 4) setStep((s) => s + 1);
   };
 
-  const handleConfirm = () => {
+  const handleConfirm = async () => {
     if (!selectedItem || !selectedSpecialist || !booking.date || !booking.time) {
       setErrors("اطلاعات رزرو ناقص است.");
       return;
     }
-    const total = selectedItem.price || 0;
-    let deposit = 0;
-    if (settings.depositGlobalEnabled || selectedItem.depositEnabled) {
-      if (selectedItem.depositEnabled) {
-        deposit = calcDeposit(total, selectedItem.depositType || "percent", selectedItem.depositValue || 0);
-      } else if (settings.depositGlobalEnabled) {
-        deposit = calcDeposit(total, settings.depositGlobalType, settings.depositGlobalValue);
-      }
-    }
-    const remaining = total - deposit;
-    const jalali = toJalaliString(new Date(`${booking.date}T12:00:00`));
-    const res = createBooking({
-      customerId: user?.id || `guest_${Date.now()}`,
-      categoryId: selectedItem.parentId || selectedItem.id,
-      subCategoryId: selectedItem.parentId ? selectedItem.id : null,
-      specialistId: selectedSpecialist.id,
-      date: booking.date,
-      jalaliDate: jalali,
-      timeSlot: booking.time,
-      status: deposit > 0 ? "awaiting_payment" : "pending",
-      totalPrice: total,
-      depositAmount: deposit,
-      remainingAmount: remaining,
-      paymentStatus: "unpaid",
-      notes: booking.notes,
-      customerName: booking.name || user?.fullName || "مهمان",
-      customerPhone: booking.phone || user?.phone || "",
-      customerEmail: booking.email || user?.email || "",
-    });
-    if (!res.ok) {
-      setErrors(res.message || "خطا در ثبت رزرو");
+    if (!availableSlots.includes(booking.time)) {
+      setErrors("این زمان در دسترس نیست. تاریخ یا ساعت دیگری انتخاب کنید.");
       return;
     }
-    setSuccess(true);
+    setErrors(null);
+    const email = (booking.email || user?.email || "").trim();
+    try {
+      const created = await submitBooking.current({
+        serviceId: selectedItem.id,
+        specialistId: selectedSpecialist.id,
+        date: booking.date,
+        timeSlot: booking.time,
+        customerName: booking.name.trim() || user?.fullName || "مهمان",
+        customerPhone: booking.phone.trim() || user?.phone || "",
+        customerEmail: email || undefined,
+        notes: booking.notes.trim() || undefined,
+      });
+      if (!created) return;
+      setCreatedBooking(created);
+      setSuccess(true);
+    } catch (error) {
+      setErrors(bookingErrorMessage(error));
+    }
   };
 
   useEffect(() => {
@@ -140,12 +188,9 @@ export default function NewBookingModal() {
     }
   }, [user, bookingOpen]);
 
-  const totalPrice = selectedItem?.price || 0;
-  const depositAmount = selectedItem && (selectedItem.depositEnabled || settings.depositGlobalEnabled)
-    ? selectedItem.depositEnabled
-      ? calcDeposit(totalPrice, selectedItem.depositType || "percent", selectedItem.depositValue || 0)
-      : calcDeposit(totalPrice, settings.depositGlobalType, settings.depositGlobalValue)
-    : 0;
+  const totalPrice = selectedItem?.price ?? 0;
+  const depositAmount = calculateBookingDeposit(selectedItem, bookingSettings);
+  const createdBookingDetails = createdBooking ? bookingSuccessDetails(createdBooking, services) : null;
 
   return (
     <div
@@ -183,12 +228,16 @@ export default function NewBookingModal() {
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-champagne text-ink">✓</div>
               <p className="mt-4 font-serif text-2xl text-ivory sm:text-3xl">رزرو شما ثبت شد!</p>
               <p className="mt-3 text-sm leading-7 text-ivory-2/90">
-                {selectedItem?.nameFa} در تاریخ {booking.date ? toJalaliString(new Date(`${booking.date}T12:00:00`)) : booking.date} ساعت {toFaDigits(booking.time || "")}
-                {depositAmount > 0 ? ` — بیعانه ${formatToman(depositAmount)} برای تأیید نهایی` : " — همکاران ما به زودی تماس می‌گیرند."}
+                {createdBookingDetails?.serviceName} در تاریخ {createdBookingDetails?.date ? toJalaliString(new Date(`${createdBookingDetails.date}T12:00:00`)) : ""} ساعت {toFaDigits(createdBookingDetails?.timeSlot || "")}
+                {createdBooking?.status === "awaiting_payment" && createdBooking.depositAmountToman > 0
+                  ? ` — بیعانه ${formatToman(createdBooking.depositAmountToman)} برای تأیید نهایی`
+                  : createdBooking?.status === "pending"
+                    ? " — همکاران ما به زودی تماس می‌گیرند."
+                    : ""}
               </p>
               <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
-                <GoldButton onClick={() => { setSuccess(false); resetBooking(); closeBooking(); }} className="w-full sm:w-auto">بستن</GoldButton>
-                <GhostButton onClick={() => { setSuccess(false); setStep(0); }}>رزرو دیگر</GhostButton>
+                <GoldButton onClick={() => { setSuccess(false); setCreatedBooking(null); resetBooking(); closeBooking(); }} className="w-full sm:w-auto">بستن</GoldButton>
+                <GhostButton onClick={() => { setSuccess(false); setCreatedBooking(null); setStep(0); }}>رزرو دیگر</GhostButton>
               </div>
             </div>
           </div>
@@ -311,7 +360,7 @@ export default function NewBookingModal() {
                           <button
                             key={sp.id}
                             type="button"
-                            onClick={() => setBooking({ stylistId: sp.id })}
+                            onClick={() => setBooking({ stylistId: sp.id, time: null })}
                             className={cn("flex gap-3 rounded-2xl border p-3 text-right transition-all active:scale-[0.98] sm:p-4", booking.stylistId === sp.id ? "border-champagne bg-champagne/10" : "border-white/10 bg-ink-2 hover:border-white/15")}
                           >
                             <img src={sp.image} alt={sp.name} className="h-14 w-14 shrink-0 rounded-xl object-cover sm:h-16 sm:w-16" />
@@ -335,7 +384,7 @@ export default function NewBookingModal() {
                         <JalaliCalendar
                           value={booking.date}
                           onChange={(iso) => setBooking({ date: iso, time: null })}
-                          holidays={settings.holidays ? new Set(settings.holidays) : undefined}
+                          holidays={localSettings.holidays ? new Set(localSettings.holidays) : undefined}
                         />
                         <div>
                           <p className="mb-3 text-sm font-bold text-ivory">ساعت‌های آزاد</p>

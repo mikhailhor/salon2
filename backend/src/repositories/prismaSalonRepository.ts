@@ -234,6 +234,15 @@ export class PrismaSalonRepository implements SalonRepository {
     }));
   }
 
+  async getBookingSettings(): Promise<BookingContext["settings"]> {
+    const settingsRow = await this.prisma.salonSettings.findUnique({ where: { id: "salon" } });
+    return settingsRow ? {
+      enabled: settingsRow.depositGlobalEnabled,
+      type: settingsRow.depositGlobalType,
+      value: settingsRow.depositGlobalValue,
+    } : { enabled: false, type: "percent", value: 0 };
+  }
+
   async getBookingContext(date: string, specialistId: string): Promise<BookingContext> {
     return this.prisma.$transaction((tx) => loadContext(tx, date, specialistId));
   }

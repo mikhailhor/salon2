@@ -30,6 +30,10 @@ export class SalonService {
     return this.repository.listServices();
   }
 
+  getBookingSettings() {
+    return this.repository.getBookingSettings();
+  }
+
   async listSpecialists() {
     const specialists = await this.repository.listSpecialists();
     // Phone numbers are not needed to book and should not be exposed by this public read API.

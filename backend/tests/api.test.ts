@@ -71,6 +71,7 @@ class InMemorySalonRepository implements SalonRepository {
   readonly categories = [root, service];
   readonly specialists = [{ ...specialist, categoryIds: [...specialist.categoryIds] }];
   readonly createdBookings: BookingRecord[] = [];
+  bookingSettings = { enabled: false, type: "percent" as const, value: 0 };
   ready = true;
   private lockTail: Promise<void> = Promise.resolve();
   private sequence = 0;
@@ -89,6 +90,10 @@ class InMemorySalonRepository implements SalonRepository {
 
   async listSpecialists() {
     return this.specialists.filter((item) => item.isActive);
+  }
+
+  async getBookingSettings() {
+    return this.bookingSettings;
   }
 
   async getBookingContext(date: string, specialistId: string): Promise<BookingContext> {
@@ -126,7 +131,7 @@ class InMemorySalonRepository implements SalonRepository {
       categories: this.categories,
       specialist: this.specialists.find((item) => item.id === specialistId) ?? null,
       holiday: false,
-      settings: { enabled: false, type: "percent", value: 0 },
+      settings: this.bookingSettings,
       bookings: this.createdBookings
         .filter((booking) => booking.date === date && booking.specialistId === specialistId)
         .map((booking) => ({
@@ -154,6 +159,15 @@ const bookingBody = (patch: Partial<CreateBookingCommand> = {}) => ({
   customerName: "Test customer",
   customerPhone: "5550100",
   ...patch,
+});
+
+test("booking settings endpoint returns PostgreSQL-backed global deposit settings", async (t) => {
+  const { app, repository } = setup();
+  t.after(() => app.close());
+  repository.bookingSettings = { enabled: true, type: "fixed", value: 25_000 };
+  const response = await app.inject({ method: "GET", url: "/api/booking-settings" });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.json(), { data: { enabled: true, type: "fixed", value: 25_000 } });
 });
 
 test("health, category, service, specialist, and availability endpoints respond", async (t) => {
