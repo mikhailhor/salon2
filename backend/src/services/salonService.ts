@@ -8,7 +8,7 @@ import {
   rootAndSubCategory,
 } from "../domain/bookingRules.js";
 import { ApiError } from "../domain/errors.js";
-import type { BookingRecord, CreateBookingCommand, NewBookingRecord } from "../domain/models.js";
+import type { BookingContext, BookingRecord, CategoryRecord, CreateBookingCommand, NewBookingRecord } from "../domain/models.js";
 import type { SalonRepository } from "../repositories/types.js";
 
 export class SalonService {
@@ -42,6 +42,7 @@ export class SalonService {
     if (!context.specialist) throw new ApiError(404, "SPECIALIST_NOT_FOUND", "Specialist was not found");
     const service = findBookableService(context.categories, input.serviceId);
     if (!service) throw new ApiError(404, "SERVICE_NOT_FOUND", "Bookable service was not found");
+    this.assertSpecialistEligible(context, service);
     return {
       date: input.date,
       specialistId: input.specialistId,
@@ -54,6 +55,15 @@ export class SalonService {
         now: this.clock(),
       }),
     };
+  }
+
+  private assertSpecialistEligible(context: BookingContext, service: CategoryRecord) {
+    const categoryIds = rootAndSubCategory(service, context.categories);
+    if (!categoryIds) throw new ApiError(422, "INVALID_CATEGORY_TREE", "The selected service has no valid parent category");
+    if (!context.specialist?.categoryIds.includes(categoryIds.categoryId)) {
+      throw new ApiError(422, "SPECIALIST_NOT_ELIGIBLE", "The selected specialist is not assigned to the service category");
+    }
+    return categoryIds;
   }
 
   async createBooking(command: CreateBookingCommand): Promise<BookingRecord> {
@@ -77,6 +87,7 @@ export class SalonService {
       if (!specialist?.isActive) throw new ApiError(404, "SPECIALIST_NOT_FOUND", "Active specialist was not found");
       const service = findBookableService(context.categories, command.serviceId);
       if (!service) throw new ApiError(404, "SERVICE_NOT_FOUND", "Active bookable service was not found");
+      const categoryIds = this.assertSpecialistEligible(context, service);
       if (!Number.isSafeInteger(service.priceToman) || service.priceToman === null || service.priceToman < 0) {
         throw new ApiError(422, "SERVICE_PRICE_UNAVAILABLE", "The selected service has no valid stored Toman price");
       }
@@ -95,8 +106,6 @@ export class SalonService {
         throw new ApiError(409, "SLOT_UNAVAILABLE", "This appointment time is unavailable");
       }
 
-      const categoryIds = rootAndSubCategory(service, context.categories);
-      if (!categoryIds) throw new ApiError(422, "INVALID_CATEGORY_TREE", "The selected service has no valid parent category");
       let depositAmountToman: number;
       try {
         depositAmountToman = deriveDeposit(service, context.settings, service.priceToman);

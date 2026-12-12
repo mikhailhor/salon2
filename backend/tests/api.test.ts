@@ -69,7 +69,7 @@ const specialist: SpecialistRecord = {
 
 class InMemorySalonRepository implements SalonRepository {
   readonly categories = [root, service];
-  readonly specialists = [specialist];
+  readonly specialists = [{ ...specialist, categoryIds: [...specialist.categoryIds] }];
   readonly createdBookings: BookingRecord[] = [];
   ready = true;
   private lockTail: Promise<void> = Promise.resolve();
@@ -173,6 +173,28 @@ test("health, category, service, specialist, and availability endpoints respond"
   });
   assert.equal(availability.statusCode, 200);
   assert.ok(availability.json().availableSlots.includes("09:00"));
+});
+
+test("availability rejects a specialist not assigned to the service root category", async (t) => {
+  const { app, repository } = setup();
+  t.after(() => app.close());
+  repository.specialists[0].categoryIds = [];
+  const response = await app.inject({
+    method: "GET",
+    url: `/api/availability?date=${appointmentDate}&specialistId=${specialist.id}&serviceId=${service.id}`,
+  });
+  assert.equal(response.statusCode, 422);
+  assert.equal(response.json().error.code, "SPECIALIST_NOT_ELIGIBLE");
+});
+
+test("booking creation rejects a specialist not assigned to the service root category", async (t) => {
+  const { app, repository } = setup();
+  t.after(() => app.close());
+  repository.specialists[0].categoryIds = [];
+  const response = await app.inject({ method: "POST", url: "/api/bookings", payload: bookingBody() });
+  assert.equal(response.statusCode, 422);
+  assert.equal(response.json().error.code, "SPECIALIST_NOT_ELIGIBLE");
+  assert.equal(repository.createdBookings.length, 0);
 });
 
 test("server prices bookings and keeps deposits awaiting_payment/unpaid", async (t) => {

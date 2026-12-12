@@ -22,7 +22,7 @@ npm run db:seed
 npm run dev
 ```
 
-The API listens on `http://localhost:4000`. `GET /health` checks the database connection. To stop PostgreSQL, run `docker compose down`; its named volume remains. To remove the local database volume deliberately, run `docker compose down -v` (this deletes local database data).
+The API listens on `http://127.0.0.1:4000` by default. `GET /health` checks the database connection. The server binds to loopback for local development; deployments that require access from outside the host or container must explicitly configure `HOST=0.0.0.0` in their environment. To stop PostgreSQL, run `docker compose down`; its named volume remains. To remove the local database volume deliberately, run `docker compose down -v` (this deletes local database data).
 
 `db:seed` imports only the project’s already-existing `seedCategories()`, `seedSpecialists()`, and `seedSettings()` values from `../src/lib/seed.ts`; it does not create customers or bookings and does not overwrite existing rows. No new business names, prices, staff, hours, or deposit percentages are fabricated. If there are edits in a browser’s localStorage, this backend does not import them. Keep `.env` local and replace Docker-only values before any non-local deployment.
 
