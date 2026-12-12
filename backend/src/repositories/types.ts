@@ -16,6 +16,7 @@ export interface SalonRepository {
   listCategories(): Promise<CategoryRecord[]>;
   listServices(): Promise<CategoryRecord[]>;
   listSpecialists(): Promise<SpecialistRecord[]>;
+  getBookingSettings(): Promise<BookingContext["settings"]>;
   getBookingContext(date: string, specialistId: string): Promise<BookingContext>;
   withBookingLock<T>(
     specialistId: string,

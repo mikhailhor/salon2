@@ -45,6 +45,7 @@ JSON responses use `{ "data": ... }` for collections and created records. Errors
 | `GET /api/categories` | Active categories and subcategories, sorted by their stored order. |
 | `GET /api/services` | Active bookable units. A parent with active children is not bookable; its active children are. |
 | `GET /api/specialists` | Active specialists with category links, weekly hours/breaks, and day-off dates. |
+| `GET /api/booking-settings` | Read-only global deposit settings from PostgreSQL for booking previews. |
 | `GET /api/availability?date=YYYY-MM-DD&specialistId=…&serviceId=…` | Candidate slots for the stored service duration and specialist schedule. |
 | `POST /api/bookings` | Create a guest booking. Server loads price/deposit/duration and availability from PostgreSQL; client-supplied amounts/status/payment fields are rejected. Success is HTTP 201. |
 

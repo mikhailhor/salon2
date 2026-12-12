@@ -64,6 +64,7 @@ export function buildApp(service: SalonService, options: { logger?: boolean } = 
   app.get("/api/categories", async () => ({ data: await service.listCategories() }));
   app.get("/api/services", async () => ({ data: await service.listServices() }));
   app.get("/api/specialists", async () => ({ data: await service.listSpecialists() }));
+  app.get("/api/booking-settings", async () => ({ data: await service.getBookingSettings() }));
 
   app.get<{ Querystring: { date: string; specialistId: string; serviceId: string } }>("/api/availability", {
     schema: { querystring: availabilityQuerySchema },
