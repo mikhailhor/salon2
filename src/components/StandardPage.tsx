@@ -11,6 +11,86 @@ import { useNativeVideo } from "@/hooks/useCinematicVideo";
 import { GoldButton, GhostButton, SectionLabel } from "@/components/primitives";
 import { cn } from "@/utils/cn";
 
+/**
+ * The two-frame "مزون" plate. A mouse pointer previews the second frame; a
+ * touch or pen tap toggles it. A drag is still a scroll gesture, and keyboard
+ * or assistive-tech activation arrives as a click with `detail === 0`.
+ */
+function MezonFrame() {
+  const [revealed, setRevealed] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const pressRef = useRef<{ id: number; x: number; y: number } | null>(null);
+
+  return (
+    <button
+      type="button"
+      className={cn(
+        "mezon-swap relative block w-full overflow-hidden rounded-2xl appearance-none",
+        "sm:aspect-[3/4] md:aspect-[4/5] md:rounded-none",
+        hovered && "is-hovered",
+        revealed && "is-revealed",
+      )}
+      aria-label="نمایش تصویر دوم"
+      aria-pressed={revealed}
+      onPointerEnter={(event) => {
+        if (event.pointerType === "mouse") setHovered(true);
+      }}
+      onPointerLeave={(event) => {
+        if (event.pointerType === "mouse") setHovered(false);
+      }}
+      onPointerDown={(event) => {
+        // Mouse previews on hover; only touch and pen press/release.
+        if (event.pointerType === "mouse") return;
+        pressRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      }}
+      onPointerUp={(event) => {
+        const press = pressRef.current;
+        if (!press || press.id !== event.pointerId) return;
+        pressRef.current = null;
+        // A drag is a scroll gesture, not a tap.
+        if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) return;
+        setRevealed((value) => !value);
+      }}
+      onPointerCancel={() => {
+        pressRef.current = null;
+      }}
+      onClick={(event) => {
+        // Mouse clicks (detail >= 1) are ignored: hover already previews the
+        // second frame, and pinning it open would fight the hover state.
+        // Keyboard and assistive technology activate with detail 0.
+        if (event.detail === 0) setRevealed((value) => !value);
+      }}
+    >
+      <picture className="absolute inset-0">
+        <source srcSet="/images/about/mezon1.webp" type="image/webp" />
+        <img
+          src="/images/about/mezon1.png"
+          alt="موج‌های عسلی مو در نور آتلیه"
+          className="h-full w-full object-cover"
+          style={{ objectPosition: "center 12%" }}
+          loading="lazy"
+          draggable={false}
+        />
+      </picture>
+      <picture className="mezon-swap__after absolute inset-0" aria-hidden="true">
+        <source srcSet="/images/about/mezon2.webp" type="image/webp" />
+        <img
+          src="/images/about/mezon2.png"
+          alt=""
+          className="h-full w-full object-cover"
+          style={{ objectPosition: "center 12%" }}
+          loading="lazy"
+          draggable={false}
+        />
+      </picture>
+      <span className="mezon-swap__hint" aria-hidden="true">
+        <span className="mezon-swap__hint-tap">لمس کنید</span>
+        <span className="mezon-swap__hint-back">لمس برای بازگشت</span>
+      </span>
+    </button>
+  );
+}
+
 export function StorySections() {
   const { openBooking, navigateTo, reducedMotion } = useSalon();
 
@@ -38,16 +118,7 @@ export function StorySections() {
 
       <section className="render-defer relative overflow-hidden bg-ink py-12 sm:py-20 md:py-28">
         <div className="mx-auto grid max-w-[1440px] gap-8 px-4 sm:gap-12 sm:px-5 md:grid-cols-2 md:px-8 lg:px-12">
-          <div className="group relative aspect-[4/3] overflow-hidden rounded-2xl sm:aspect-[3/4] md:aspect-[4/5] md:rounded-none">
-            <picture className="absolute inset-0">
-              <source srcSet="/images/about/mezon1.webp" type="image/webp" />
-              <img src="/images/about/mezon1.png" alt="موج‌های عسلی مو در نور آتلیه" className="h-full w-full object-cover" style={{ objectPosition: "center 12%" }} loading="lazy" />
-            </picture>
-            <picture className="absolute inset-0 opacity-0 transition-opacity duration-500 ease-in-out group-hover:opacity-100">
-              <source srcSet="/images/about/mezon2.webp" type="image/webp" />
-              <img src="/images/about/mezon2.png" alt="" aria-hidden="true" className="h-full w-full object-cover" style={{ objectPosition: "center 12%" }} loading="lazy" />
-            </picture>
-          </div>
+          <MezonFrame />
           <div className="max-w-lg text-right">
             <SectionLabel className="mb-3 text-[11px] sm:mb-6 sm:text-[13px]">مزون</SectionLabel>
             <h2 className="font-serif text-[1.7rem] leading-[1.2] font-light text-ivory sm:text-4xl lg:text-5xl">جایی که زیبایی به یک تجربه تبدیل می‌شود</h2>

@@ -144,6 +144,74 @@ html.cinematic-active body {
   }
 }
 
+/*
+ * The "مزون" frame pair. The second frame is switched by pointer events rather
+ * than `:hover`: iOS keeps a synthetic hover state after the finger lifts, so a
+ * hover-only crossfade can leave the frame stuck on screen. A mouse hover
+ * previews it, a touch or pen tap toggles it, a drag still scrolls the page,
+ * and keyboard or assistive-tech activation arrives as a detail-0 click.
+ */
+.mezon-swap {
+  -webkit-touch-callout: none;
+}
+
+.mezon-swap__after {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 500ms ease-in-out;
+}
+
+.mezon-swap.is-revealed .mezon-swap__after,
+.mezon-swap.is-hovered .mezon-swap__after {
+  opacity: 1;
+}
+
+/* Touch affordance: a quiet pill that names the gesture and flips on state. */
+.mezon-swap__hint {
+  position: absolute;
+  left: 50%;
+  bottom: 1rem;
+  z-index: 2;
+  display: none;
+  transform: translateX(-50%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(8, 8, 8, 0.55);
+  padding: 0.4rem 0.9rem;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #f4efe6;
+  white-space: nowrap;
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+@media (hover: none), (any-pointer: coarse) {
+  .mezon-swap__hint {
+    display: inline-flex;
+  }
+}
+
+.mezon-swap__hint-back {
+  display: none;
+}
+
+.mezon-swap.is-revealed .mezon-swap__hint-tap {
+  display: none;
+}
+
+.mezon-swap.is-revealed .mezon-swap__hint-back {
+  display: inline;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mezon-swap__after {
+    transition: none;
+  }
+}
+
 html.is-cursor-hidden,
 html.is-cursor-hidden * {
   cursor: none !important;
