@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AuditLog,
   BeautyHistory,
@@ -16,6 +16,7 @@ import { loadFromStorage, saveToStorage, STORAGE_KEYS, uid } from "@/lib/storage
 import { itemBelongsToCategory } from "@/lib/categories";
 import { runBootMigrations, seedCategories, seedLookbook, seedSections, seedSettings, seedSpecialists } from "@/lib/seed";
 import { TIME_SLOTS } from "@/lib/format";
+import { isBookingSlotAvailable } from "@/lib/bookingRules";
 
 interface DataContextValue {
   categories: ServiceCategory[];
@@ -100,6 +101,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [specialists, setSpecialists] = useState<Specialist[]>(() => boot.specialists);
   const [lookbook, setLookbook] = useState<LookbookItem[]>(() => boot.lookbook);
   const [bookings, setBookings] = useState<Booking[]>(() => boot.bookings);
+  // Keep a synchronous snapshot so two submit events in the same render cannot
+  // both claim a slot before React has committed the first state update.
+  const bookingsRef = useRef(bookings);
+  bookingsRef.current = bookings;
   const [customers, setCustomers] = useState<Customer[]>(() => {
     const stored = loadFromStorage<Customer[] | null>(STORAGE_KEYS.customers, null);
     if (stored && stored.length > 0) return stored;
@@ -185,13 +190,16 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const deleteCategory = useCallback((id: string) => {
     const hasChildren = categories.some((c) => c.parentId === id);
     const hasLookbook = lookbook.some((l) => l.categoryId === id || l.subCategoryId === id);
-    if (hasChildren || hasLookbook) {
-      return { ok: false, message: "این دسته دارای زیردسته یا نمونه‌کار وابسته است. ابتدا آنها را منتقل یا حذف کنید." };
+    const hasBookings = bookings.some((b) => b.categoryId === id || b.subCategoryId === id);
+    const hasHistory = history.some((item) => item.categoryId === id);
+    const assignedToSpecialist = specialists.some((specialist) => specialist.categoryIds.includes(id));
+    if (hasChildren || hasLookbook || hasBookings || hasHistory || assignedToSpecialist) {
+      return { ok: false, message: "این دسته دارای اطلاعات وابسته است. ابتدا وابستگی‌ها را منتقل یا حذف کنید." };
     }
     setCategories((prev) => prev.filter((c) => c.id !== id));
     logAudit("delete", "category", id);
     return { ok: true };
-  }, [categories, lookbook, logAudit]);
+  }, [categories, lookbook, bookings, history, specialists, logAudit]);
 
   const moveCategoryOrder = useCallback((id: string, direction: "up" | "down") => {
     setCategories((prev) => {
@@ -279,64 +287,75 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   }, [logAudit]);
 
   const getAvailableSlots = useCallback((date: string, specialistId: string) => {
-    if (!specialistId) return TIME_SLOTS;
-    const sp = specialists.find((s) => s.id === specialistId);
-    const capacity = sp?.capacityPerSlot ?? 1;
-    if (sp && date) {
-      try {
-        const d = new Date(`${date}T12:00:00`);
-        const persianIdx = (d.getDay() + 1) % 7; // Sat=0
-        const wh = sp.workingHours?.find((w) => w.dayOfWeek === persianIdx);
-        if (wh && !wh.isWorking) return [];
-      } catch { /* ignore */ }
-    }
-    if (date && settings.holidays?.includes(date)) return [];
-
-    const counts: Record<string, number> = {};
-    bookings
-      .filter((b) => b.date === date && b.specialistId === specialistId && !["cancelled", "rejected"].includes(b.status))
-      .forEach((b) => {
-        counts[b.timeSlot] = (counts[b.timeSlot] || 0) + 1;
-      });
-    const available = TIME_SLOTS.filter((slot) => (counts[slot] || 0) < capacity);
-    if (available.length === 0 && Object.keys(counts).length === 0) return TIME_SLOTS;
-    return available;
-  }, [bookings, specialists, settings.holidays]);
+    if (!specialistId) return [];
+    const specialist = specialists.find((item) => item.id === specialistId);
+    return TIME_SLOTS.filter((timeSlot) => isBookingSlotAvailable({
+      date,
+      timeSlot,
+      specialist,
+      holidays: settings.holidays || [],
+      bookings,
+      categories,
+      timeSlots: TIME_SLOTS,
+    }));
+  }, [bookings, specialists, settings.holidays, categories]);
 
   const createBooking = useCallback((b: Omit<Booking, "id" | "createdAt" | "updatedAt">) => {
-    // atomic capacity check
-    const counts: Record<string, number> = {};
-    bookings
-      .filter((x) => x.date === b.date && x.specialistId === b.specialistId && !["cancelled", "rejected"].includes(x.status))
-      .forEach((x) => {
-        counts[x.timeSlot] = (counts[x.timeSlot] || 0) + 1;
-      });
-    const sp = specialists.find((s) => s.id === b.specialistId);
-    const cap = sp?.capacityPerSlot ?? 1;
-    if ((counts[b.timeSlot] || 0) >= cap) {
-      return { ok: false, message: "این بازه زمانی توسط متخصص رزرو شده است. لطفاً ساعت دیگری انتخاب کنید." };
+    const currentBookings = bookingsRef.current;
+    const specialist = specialists.find((item) => item.id === b.specialistId);
+    const bookableCategoryId = b.subCategoryId || b.categoryId;
+    const category = categories.find((item) => item.id === bookableCategoryId);
+    if (!category?.isActive || !specialist?.isActive) {
+      return { ok: false, message: "دسته یا متخصص انتخاب‌شده در دسترس نیست." };
     }
+    if (!b.customerId || !b.customerName.trim() || !b.customerPhone.trim()) {
+      return { ok: false, message: "اطلاعات تماس مشتری ناقص است." };
+    }
+    if (
+      !Number.isFinite(b.totalPrice) || b.totalPrice < 0 ||
+      !Number.isFinite(b.depositAmount) || b.depositAmount < 0 || b.depositAmount > b.totalPrice ||
+      !Number.isFinite(b.remainingAmount) || b.remainingAmount < 0 ||
+      b.remainingAmount !== b.totalPrice - b.depositAmount
+    ) {
+      return { ok: false, message: "مبالغ رزرو معتبر نیستند." };
+    }
+    if (!isBookingSlotAvailable({
+      date: b.date,
+      timeSlot: b.timeSlot,
+      specialist,
+      holidays: settings.holidays || [],
+      bookings: currentBookings,
+      categories,
+      timeSlots: TIME_SLOTS,
+      categoryId: bookableCategoryId,
+    })) {
+      return { ok: false, message: "این زمان در دسترس نیست. تاریخ یا ساعت دیگری انتخاب کنید." };
+    }
+    const createdAt = new Date().toISOString();
     const booking: Booking = {
       ...b,
       id: uid("bk"),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt,
+      updatedAt: createdAt,
     };
-    setBookings((prev) => [booking, ...prev]);
-    // notification for customer
+    const nextBookings = [booking, ...currentBookings];
+    // Reserve synchronously before scheduling React's state update. This closes
+    // the double-click race in one browser tab, but is not a cross-device lock.
+    bookingsRef.current = nextBookings;
+    setBookings(nextBookings);
     const notif: NotificationItem = {
       id: uid("notif"),
       customerId: b.customerId,
       title: "رزرو ثبت شد",
       message: `رزرو شما برای ${b.jalaliDate} ساعت ${b.timeSlot} ثبت شد و در انتظار تأیید است.`,
       read: false,
-      createdAt: new Date().toISOString(),
+      createdAt,
       type: "booking",
     };
     setNotifications((prev) => [notif, ...prev]);
     logAudit("create", "booking", booking.id);
     return { ok: true, booking };
-  }, [bookings, specialists, logAudit]);
+  }, [categories, specialists, settings.holidays, logAudit]);
 
   const updateBookingStatus = useCallback((id: string, status: Booking["status"]) => {
     setBookings((prev) => prev.map((b) => (b.id === id ? { ...b, status, updatedAt: new Date().toISOString() } : b)));
