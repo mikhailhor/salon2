@@ -121,8 +121,10 @@ test("booking detail uses the booking's exact service ID and separately labels r
   assert.match(admin, /وضعیت رزرو:/);
 });
 
-test("footer attribution uses the exact destination and safe new-tab link", () => {
+test("footer ending contains only the exact attribution sentence and its safe aipik link", () => {
   const footer = read("src/components/Footer.tsx");
-  assert.match(footer, /طراحی، توسعه و پیاده‌سازی توسط تیم <a href="https:\/\/aipik\.ir" target="_blank" rel="noopener noreferrer">aipik\.ir<\/a>/);
-  assert.doesNotMatch(footer, /تمامی حقوق محفوظ است/);
+  const footerEnding = footer.slice(footer.indexOf('<div className="border-t border-white/8">'));
+  assert.match(footerEnding, /<p>طراحی، توسعه و پیاده‌سازی توسط تیم <a href="https:\/\/aipik\.ir" target="_blank" rel="noopener noreferrer">aipik\.ir<\/a><\/p>/);
+  assert.equal((footerEnding.match(/<p(?:\s|>)/g) || []).length, 1, "the bottom footer should render a single paragraph");
+  assert.doesNotMatch(footerEnding, /©|20\d{2}|getFullYear|لیندا|settings\.brandShort|settings\.city|فقط با تعیین وقت/);
 });
