@@ -11,7 +11,7 @@ export interface AdminBookingRepository {
   findBooking(id: string): Promise<AdminBooking | null>;
   updateStatus(id: string, from: BookingStatus, status: BookingStatus): Promise<AdminBooking | null>;
 }
-const transitions: Record<BookingStatus, readonly BookingStatus[]> = {
+export const ADMIN_BOOKING_STATUS_TRANSITIONS: Readonly<Record<BookingStatus, readonly BookingStatus[]>> = {
   pending: ["awaiting_payment", "confirmed", "cancelled", "rejected"],
   awaiting_payment: ["pending", "confirmed", "cancelled", "rejected"],
   confirmed: ["completed", "cancelled", "no_show"],
@@ -45,8 +45,8 @@ export class AdminBookingService {
     const current = await this.repository.findBooking(id);
     if (!current) throw new ApiError(404, "BOOKING_NOT_FOUND", "Booking was not found");
     const next = obj.status as BookingStatus;
-    if (typeof next !== "string" || !Object.hasOwn(transitions, next)) throw new ApiError(400, "INVALID_BOOKING_STATUS", "status is invalid");
-    if (!transitions[current.status].includes(next)) throw new ApiError(409, "INVALID_STATUS_TRANSITION", `Cannot move booking from ${current.status} to ${next}`);
+    if (typeof next !== "string" || !Object.hasOwn(ADMIN_BOOKING_STATUS_TRANSITIONS, next)) throw new ApiError(400, "INVALID_BOOKING_STATUS", "status is invalid");
+    if (!ADMIN_BOOKING_STATUS_TRANSITIONS[current.status].includes(next)) throw new ApiError(409, "INVALID_STATUS_TRANSITION", `Cannot move booking from ${current.status} to ${next}`);
     const updated = await this.repository.updateStatus(id, current.status, next);
     if (!updated) throw new ApiError(409, "BOOKING_STATUS_CHANGED", "Booking status changed concurrently; reload and retry");
     return updated;

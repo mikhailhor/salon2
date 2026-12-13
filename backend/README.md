@@ -109,6 +109,16 @@ npm test
 
 The local implementation environment has no configured disposable PostgreSQL URL, so PostgreSQL integration tests are skipped locally; the pull-request workflow runs them against its isolated service.
 
+## Admin management API (Phase B)
+
+Phase B management routes use the existing AdminAuthService session guard. Reads require an authenticated administrator; writes require the exact configured Origin and the session CSRF token. Admin responses are `Cache-Control: no-store`. No Prisma migration is needed for B.2–B.4: the checked-in schema already contains `Specialist`, `SpecialistCategory`, `WorkingHour`, `WorkingBreak`, `SpecialistDayOff`, `Holiday`, `SalonSettings`, and the booking fields used by these APIs.
+
+- `GET/POST /api/admin/specialists`, `PATCH /api/admin/specialists/:id`, `PUT /api/admin/specialists/:id/working-hours`, and day-off `POST/DELETE` manage the persisted specialist records. Weekly schedule writes require one entry for each weekday (0=Saturday through 6=Friday); times are integer minutes after midnight. New specialists have no working-hour rows and are unavailable to public booking until a manager saves a schedule. Profile/category/schedule changes use a database transaction. Specialist deactivation is `isActive=false`, never a hard delete.
+- `GET/PUT /api/admin/booking-settings` reads/writes the global deposit configuration. `GET/POST/PATCH/DELETE /api/admin/holidays` lists and manages global salon holidays. The existing per-category deposit settings remain authoritative when configured; global changes do not rewrite category rows.
+- `GET /api/admin/bookings` is paginated (default 25, max 100) and can filter by date, status, and specialist; `GET /api/admin/bookings/:id` gives authorized detail. `PATCH /api/admin/bookings/:id/status` accepts only status. Allowed transitions: `pending → awaiting_payment | confirmed | cancelled | rejected`; `awaiting_payment → pending | confirmed | cancelled | rejected`; `confirmed → completed | cancelled | no_show`. `completed`, `cancelled`, `rejected`, and `no_show` are terminal. Status writes use a conditional database update to reject stale concurrent transitions. No admin API changes payment status or booking amounts, and no booking delete route exists.
+
+The management UI requests these records from the backend and updates its in-memory view only after successful responses. The legacy localStorage-backed CMS, lookbook, media library, customers, and customer history remain outside this migration; no background transfer or seed is run. The explicit existing action for recording completed appointments in customer history remains a separate local action after the backend status update succeeds.
+
 ## Phase A scope / deployment cautions
 
 - Frontend admin sign-in now checks this server session; localStorage roles do not grant admin access. Customer account data and the public guest booking flow remain local/public as before.

@@ -64,7 +64,7 @@ export function validateWeek(raw: unknown): WorkingHourRecord[] {
     const validMinute = (n: unknown) => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= 1440;
     if (!validMinute(day.startMinute) || !validMinute(day.endMinute)) throw new ApiError(400, "INVALID_WORKING_TIME", "Start and end must be valid minutes in a day");
     const startMinute = day.startMinute as number, endMinute = day.endMinute as number;
-    if (day.isWorking && endMinute <= startMinute) throw new ApiError(400, "INVALID_WORKING_RANGE", "Working end must be after start");
+    if (endMinute <= startMinute) throw new ApiError(400, "INVALID_WORKING_RANGE", "End must be after start");
     if (!Array.isArray(day.breaks)) throw new ApiError(400, "INVALID_WORKING_BREAKS", "breaks must be an array");
     const breaks = day.breaks.map((entry) => {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new ApiError(400, "INVALID_WORKING_BREAK", "Each break must be an object");

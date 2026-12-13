@@ -5,6 +5,9 @@ import { SalonService } from "./services/salonService.js";
 import { AdminAuthService, normalizeAllowedOrigins, parseCookie } from "./services/adminAuthService.js";
 import { ADMIN_SESSION_COOKIE, createAdminGuard } from "./services/adminAuthGuard.js";
 import { AdminCategoryService, type AdminCategoryCreateInput, type AdminCategoryUpdateInput } from "./services/adminCategoryService.js";
+import { AdminSpecialistService, type SpecialistProfileInput } from "./services/adminSpecialistService.js";
+import { AdminSettingsService } from "./services/adminSettingsService.js";
+import { AdminBookingService } from "./services/adminBookingService.js";
 
 const availabilityQuerySchema = {
   type: "object",
@@ -75,6 +78,26 @@ const adminCategoryParamsSchema = {
   properties: { id: { type: "string", minLength: 1, maxLength: 100 } },
 } as const;
 
+const idParamsSchema = { type: "object", additionalProperties: false, required: ["id"], properties: { id: { type: "string", minLength: 1, maxLength: 100 } } } as const;
+const specialistProperties = {
+  name: { type: "string", minLength: 1, maxLength: 120 }, nameEn: { type: ["string", "null"], maxLength: 120 },
+  role: { type: "string", maxLength: 160 }, bio: { type: "string", maxLength: 4000 }, image: { type: "string", maxLength: 2048 },
+  phone: { type: ["string", "null"], maxLength: 40 }, isActive: { type: "boolean" }, capacityPerSlot: { type: "integer", minimum: 1, maximum: 50 },
+  categoryIds: { type: "array", maxItems: 200, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 100 } },
+  workingHours: { type: "array", minItems: 7, maxItems: 7, items: { type: "object", additionalProperties: false, required: ["dayOfWeek", "isWorking", "startMinute", "endMinute", "breaks"], properties: { dayOfWeek: { type: "integer", minimum: 0, maximum: 6 }, isWorking: { type: "boolean" }, startMinute: { type: "integer", minimum: 0, maximum: 1440 }, endMinute: { type: "integer", minimum: 0, maximum: 1440 }, breaks: { type: "array", items: { type: "object", additionalProperties: false, required: ["startMinute", "endMinute"], properties: { startMinute: { type: "integer", minimum: 0, maximum: 1440 }, endMinute: { type: "integer", minimum: 0, maximum: 1440 } } } } } } },
+} as const;
+const specialistCreateSchema = { type: "object", additionalProperties: false, required: ["name"], properties: specialistProperties } as const;
+const specialistUpdateSchema = { type: "object", additionalProperties: false, minProperties: 1, properties: specialistProperties } as const;
+const workingHoursSchema = { type: "object", additionalProperties: false, required: ["workingHours"], properties: { workingHours: specialistProperties.workingHours } } as const;
+const dateParamsSchema = { type: "object", additionalProperties: false, required: ["id", "date"], properties: { id: { type: "string", minLength: 1, maxLength: 100 }, date: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" } } } as const;
+const holidayDateParamsSchema = { type: "object", additionalProperties: false, required: ["date"], properties: { date: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" } } } as const;
+const dayOffBodySchema = { type: "object", additionalProperties: false, required: ["date"], properties: { date: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" } } } as const;
+const settingsSchema = { type: "object", additionalProperties: false, required: ["enabled", "type", "value"], properties: { enabled: { type: "boolean" }, type: { type: "string", enum: ["fixed", "percent"] }, value: { type: "integer", minimum: 0, maximum: 1000000000 } } } as const;
+const holidayBodySchema = { type: "object", additionalProperties: false, required: ["date"], properties: { date: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" }, label: { type: ["string", "null"], maxLength: 200 } } } as const;
+const holidayUpdateSchema = { type: "object", additionalProperties: false, minProperties: 1, properties: { label: { type: ["string", "null"], maxLength: 200 } } } as const;
+const bookingListSchema = { type: "object", additionalProperties: false, properties: { page: { type: "integer", minimum: 1, maximum: 1000000 }, pageSize: { type: "integer", minimum: 1, maximum: 100 }, date: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" }, status: { type: "string", enum: ["pending", "awaiting_payment", "confirmed", "completed", "cancelled", "rejected", "no_show"] }, specialistId: { type: "string", minLength: 1, maxLength: 100 } } } as const;
+const bookingStatusSchema = { type: "object", additionalProperties: false, required: ["status"], properties: { status: { type: "string", enum: ["pending", "awaiting_payment", "confirmed", "completed", "cancelled", "rejected", "no_show"] } } } as const;
+
 const adminLoginSchema = {
   type: "object",
   additionalProperties: false,
@@ -89,6 +112,9 @@ export function buildApp(service: SalonService, options: {
   logger?: boolean | (FastifyLoggerOptions & { redact?: string[] });
   adminAuth?: AdminAuthService;
   adminCategories?: AdminCategoryService;
+  adminSpecialists?: AdminSpecialistService;
+  adminSettings?: AdminSettingsService;
+  adminBookings?: AdminBookingService;
   allowedAdminOrigins?: string[];
   production?: boolean;
 } = {}): FastifyInstance {
@@ -98,6 +124,9 @@ export function buildApp(service: SalonService, options: {
     ajv: { customOptions: { removeAdditional: false } },
   });
   app.decorateRequest("admin", null);
+  app.addHook("onRequest", async (request, reply) => {
+    if (request.url.startsWith("/api/admin/")) reply.header("Cache-Control", "no-store");
+  });
 
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof ApiError) {
@@ -159,6 +188,35 @@ export function buildApp(service: SalonService, options: {
         reply.header("Cache-Control", "no-store");
         return { data: category };
       });
+    }
+
+    if (options.adminSpecialists) {
+      app.get("/api/admin/specialists", { preHandler: requireAdmin }, async (_request, reply) => { reply.header("Cache-Control", "no-store"); return { data: await options.adminSpecialists!.listAll() }; });
+      app.post<{ Body: SpecialistProfileInput }>("/api/admin/specialists", { schema: { body: specialistCreateSchema }, preHandler: requireCsrf }, async (request, reply) => { const row = await options.adminSpecialists!.create(request.body); reply.header("Cache-Control", "no-store"); return reply.status(201).send({ data: row }); });
+      app.patch<{ Params: { id: string }; Body: SpecialistProfileInput }>("/api/admin/specialists/:id", { schema: { params: idParamsSchema, body: specialistUpdateSchema }, preHandler: requireCsrf }, async (request, reply) => { const row = await options.adminSpecialists!.update(request.params.id, request.body); reply.header("Cache-Control", "no-store"); return { data: row }; });
+      app.put<{ Params: { id: string }; Body: { workingHours: SpecialistProfileInput["workingHours"] } }>("/api/admin/specialists/:id/working-hours", { schema: { params: idParamsSchema, body: workingHoursSchema }, preHandler: requireCsrf }, async (request, reply) => { const row = await options.adminSpecialists!.setHours(request.params.id, request.body.workingHours); reply.header("Cache-Control", "no-store"); return { data: row }; });
+      app.post<{ Params: { id: string }; Body: { date: string } }>("/api/admin/specialists/:id/days-off", { schema: { params: idParamsSchema, body: dayOffBodySchema }, preHandler: requireCsrf }, async (request, reply) => { const data = await options.adminSpecialists!.addDayOff(request.params.id, request.body.date); reply.header("Cache-Control", "no-store"); return { data }; });
+      app.delete<{ Params: { id: string; date: string } }>("/api/admin/specialists/:id/days-off/:date", { schema: { params: dateParamsSchema }, preHandler: requireCsrf }, async (request, reply) => { const data = await options.adminSpecialists!.removeDayOff(request.params.id, request.params.date); reply.header("Cache-Control", "no-store"); return { data }; });
+    }
+    if (options.adminSettings) {
+      app.get("/api/admin/booking-settings", { preHandler: requireAdmin }, async (_request, reply) => { reply.header("Cache-Control", "no-store"); return { data: await options.adminSettings!.getSettings() }; });
+      app.put("/api/admin/booking-settings", { schema: { body: settingsSchema }, preHandler: requireCsrf }, async (request, reply) => { const data = await options.adminSettings!.saveSettings(request.body); reply.header("Cache-Control", "no-store"); return { data }; });
+      app.get("/api/admin/holidays", { preHandler: requireAdmin }, async (_request, reply) => { reply.header("Cache-Control", "no-store"); return { data: await options.adminSettings!.listHolidays() }; });
+      app.post("/api/admin/holidays", { schema: { body: holidayBodySchema }, preHandler: requireCsrf }, async (request, reply) => { const data = await options.adminSettings!.addHoliday(request.body); reply.header("Cache-Control", "no-store"); return reply.status(201).send({ data }); });
+      app.delete<{ Params: { date: string } }>("/api/admin/holidays/:date", {
+        schema: { params: holidayDateParamsSchema },
+        preHandler: requireCsrf,
+      }, async (request, reply) => {
+        const data = await options.adminSettings!.removeHoliday(request.params.date);
+        reply.header("Cache-Control", "no-store");
+        return { data };
+      });
+      app.patch<{ Params: { date: string } }>("/api/admin/holidays/:date", { schema: { params: holidayDateParamsSchema, body: holidayUpdateSchema }, preHandler: requireCsrf }, async (request, reply) => { const data = await options.adminSettings!.updateHoliday(request.params.date, request.body); reply.header("Cache-Control", "no-store"); return { data }; });
+    }
+    if (options.adminBookings) {
+      app.get("/api/admin/bookings", { schema: { querystring: bookingListSchema }, preHandler: requireAdmin }, async (request, reply) => { reply.header("Cache-Control", "no-store"); return { data: await options.adminBookings!.list(request.query as Record<string, unknown>) }; });
+      app.get<{ Params: { id: string } }>("/api/admin/bookings/:id", { schema: { params: idParamsSchema }, preHandler: requireAdmin }, async (request, reply) => { reply.header("Cache-Control", "no-store"); return { data: await options.adminBookings!.get(request.params.id) }; });
+      app.patch<{ Params: { id: string } }>("/api/admin/bookings/:id/status", { schema: { params: idParamsSchema, body: bookingStatusSchema }, preHandler: requireCsrf }, async (request, reply) => { const data = await options.adminBookings!.changeStatus(request.params.id, request.body); reply.header("Cache-Control", "no-store"); return { data }; });
     }
 
     app.post<{ Body: { username: string; password: string } }>("/api/admin/auth/login", {

@@ -3,8 +3,14 @@ import { createPrismaClient } from "./db.js";
 import { PrismaSalonRepository } from "./repositories/prismaSalonRepository.js";
 import { PrismaAdminAuthRepository } from "./repositories/prismaAdminAuthRepository.js";
 import { PrismaAdminCategoryRepository } from "./repositories/prismaAdminCategoryRepository.js";
+import { PrismaAdminSpecialistRepository } from "./repositories/prismaAdminSpecialistRepository.js";
+import { PrismaAdminSettingsRepository } from "./repositories/prismaAdminSettingsRepository.js";
+import { PrismaAdminBookingRepository } from "./repositories/prismaAdminBookingRepository.js";
 import { AdminAuthService } from "./services/adminAuthService.js";
 import { AdminCategoryService } from "./services/adminCategoryService.js";
+import { AdminSpecialistService } from "./services/adminSpecialistService.js";
+import { AdminSettingsService } from "./services/adminSettingsService.js";
+import { AdminBookingService } from "./services/adminBookingService.js";
 import { SalonService } from "./services/salonService.js";
 
 const port = Number(process.env.PORT ?? 4000);
@@ -16,6 +22,9 @@ const repository = new PrismaSalonRepository(prisma);
 const salonService = new SalonService(repository);
 const adminAuth = new AdminAuthService(new PrismaAdminAuthRepository(prisma));
 const adminCategories = new AdminCategoryService(new PrismaAdminCategoryRepository(prisma));
+const adminSpecialists = new AdminSpecialistService(new PrismaAdminSpecialistRepository(prisma));
+const adminSettings = new AdminSettingsService(new PrismaAdminSettingsRepository(prisma));
+const adminBookings = new AdminBookingService(new PrismaAdminBookingRepository(prisma));
 let bootstrapUsername = process.env.ADMIN_BOOTSTRAP_USERNAME;
 let bootstrapPassword = process.env.ADMIN_BOOTSTRAP_PASSWORD;
 if (Boolean(bootstrapUsername) !== Boolean(bootstrapPassword)) {
@@ -36,6 +45,9 @@ const app = buildApp(salonService, {
   logger: { redact: ["req.headers.cookie", "req.headers.authorization", "req.headers.x-csrf-token", "req.body.password", "req.body", "res.headers.set-cookie"] },
   adminAuth,
   adminCategories,
+  adminSpecialists,
+  adminSettings,
+  adminBookings,
   allowedAdminOrigins,
 });
 

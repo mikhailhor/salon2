@@ -6,8 +6,10 @@ export interface PrismaDelegate {
   findFirst(args: any): Promise<any | null>;
   create(args: any): Promise<any>;
   update(args: any): Promise<any>;
+  updateMany(args: any): Promise<{ count: number }>;
   createMany(args: any): Promise<{ count: number }>;
   deleteMany(args: any): Promise<{ count: number }>;
+  count(args?: any): Promise<number>;
   upsert(args: any): Promise<any>;
 }
 

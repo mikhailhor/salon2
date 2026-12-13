@@ -28,7 +28,7 @@ export class PrismaAdminSpecialistRepository implements AdminSpecialistRepositor
   async specialistExists(id: string) { return Boolean(await this.prisma.specialist.findUnique({ where: { id }, select: { id: true } })); }
   async validateCategoryIds(ids: string[]) {
     if (!ids.length) return true;
-    const rows = await this.prisma.serviceCategory.findMany({ where: { id: { in: ids }, isActive: true, parentId: null }, select: { id: true } });
+    const rows = await this.prisma.serviceCategory.findMany({ where: { id: { in: ids } }, select: { id: true } });
     return rows.length === ids.length;
   }
   async createSpecialist(input: SpecialistProfileInput) {
