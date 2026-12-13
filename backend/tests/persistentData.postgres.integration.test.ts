@@ -8,7 +8,7 @@ import { buildApp } from "../src/app.js";
 import { createPrismaClient } from "../src/db.js";
 import type { PrismaClientLike } from "../src/repositories/prismaTypes.js";
 import { PrismaAdminAuthRepository } from "../src/repositories/prismaAdminAuthRepository.js";
-import { AdminAuthService, hashSecret } from "../src/services/adminAuthService.js";
+import { AdminAuthService } from "../src/services/adminAuthService.js";
 import { CustomerAuthService } from "../src/services/customerAuthService.js";
 import { LocalMediaStorageService } from "../src/services/mediaStorageService.js";
 import { PersistentDataService } from "../src/services/persistentDataService.js";
@@ -57,8 +57,9 @@ test("PostgreSQL customer accounts, history privacy, CMS/Lookbook media dependen
   const data = new PersistentDataService(prisma, storage);
   const adminAuth = new AdminAuthService(new PrismaAdminAuthRepository(prisma));
   const customerAuth = new CustomerAuthService(prisma);
-  const adminAccount = await prisma.adminAccount.create({ data: { username: adminUsername, passwordHash: await hashSecret(password) }, select: { id: true } });
-  adminId = adminAccount.id;
+  assert.equal(await adminAuth.bootstrap(adminUsername, password), true);
+  adminId = (await prisma.adminAccount.findUnique({ where: { username: adminUsername }, select: { id: true } }))?.id;
+  assert.ok(adminId);
   app = buildApp(new SalonService({} as never), {
     adminAuth, customerAuth, persistentData: data,
     allowedAdminOrigins: [origin], allowedCustomerOrigins: [origin], production: true,
