@@ -10,6 +10,8 @@ export interface PrismaDelegate {
   createMany(args: any): Promise<{ count: number }>;
   deleteMany(args: any): Promise<{ count: number }>;
   count(args?: any): Promise<number>;
+  aggregate(args: any): Promise<any>;
+  groupBy(args: any): Promise<any[]>;
   upsert(args: any): Promise<any>;
 }
 

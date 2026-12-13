@@ -11,8 +11,9 @@ const origin = "http://127.0.0.1:5173", token = "b".repeat(32);
 const week = (): WorkingHourRecord[] => Array.from({ length: 7 }, (_, dayOfWeek) => ({ dayOfWeek, isWorking: dayOfWeek === 1, startMinute: 540, endMinute: 1020, breaks: dayOfWeek === 1 ? [{ startMinute: 720, endMinute: 750 }] : [] }));
 class Specialists implements AdminSpecialistRepository {
   rows = new Map<string, SpecialistRecord>();
+  categories = new Map([["root-cat", true], ["active-sub", true], ["inactive-cat", false]]);
   async listAllSpecialists() { return [...this.rows.values()]; }
-  async validateCategoryIds(ids: string[]) { return ids.every((id) => id === "root-cat"); }
+  async validateCategoryIds(ids: string[]) { return ids.every((id) => this.categories.get(id) === true); }
   async specialistExists(id: string) { return this.rows.has(id); }
   async createSpecialist(input: any) { const row: SpecialistRecord = { id: "sp-1", name: input.name, nameEn: input.nameEn ?? null, role: input.role ?? "", bio: input.bio ?? "", image: input.image ?? "", phone: input.phone ?? null, isActive: input.isActive ?? true, capacityPerSlot: input.capacityPerSlot ?? 1, categoryIds: input.categoryIds ?? [], workingHours: input.workingHours ?? [], daysOff: [] }; this.rows.set(row.id, row); return row; }
   async updateSpecialist(id: string, patch: any) { const row = { ...this.rows.get(id)!, ...patch }; this.rows.set(id, row); return row; }
@@ -64,8 +65,14 @@ test("specialist API creates unavailable-by-default profile, preserves omitted f
   const updated = await app.inject({ method: "PATCH", url: "/api/admin/specialists/sp-1", headers, payload: { role: "Stylist" } });
   assert.equal(updated.statusCode, 200); assert.equal(updated.json().data.name, "Test specialist");
   assert.equal(updated.json().data.role, "Stylist");
-  const badCategory = await app.inject({ method: "PATCH", url: "/api/admin/specialists/sp-1", headers, payload: { categoryIds: ["missing"] } });
-  assert.equal(badCategory.statusCode, 422);
+  const missingCategory = await app.inject({ method: "PATCH", url: "/api/admin/specialists/sp-1", headers, payload: { categoryIds: ["missing"] } });
+  assert.equal(missingCategory.statusCode, 422);
+  assert.match(missingCategory.json().error.message, /missing or inactive/);
+  const inactiveCategory = await app.inject({ method: "PATCH", url: "/api/admin/specialists/sp-1", headers, payload: { categoryIds: ["inactive-cat"] } });
+  assert.equal(inactiveCategory.statusCode, 422);
+  const activeSubcategory = await app.inject({ method: "PATCH", url: "/api/admin/specialists/sp-1", headers, payload: { categoryIds: ["active-sub"] } });
+  assert.equal(activeSubcategory.statusCode, 200);
+  assert.deepEqual(activeSubcategory.json().data.categoryIds, ["active-sub"]);
   const badCapacity = await app.inject({ method: "PATCH", url: "/api/admin/specialists/sp-1", headers, payload: { capacityPerSlot: 0 } });
   assert.equal(badCapacity.statusCode, 400);
   assert.equal((await specialists.listAllSpecialists()).length, 1);

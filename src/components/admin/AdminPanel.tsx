@@ -16,16 +16,7 @@ export default function AdminPanel({ onClose }: { onClose?: () => void }) {
   const [tab, setTab] = useState<Tab>("dashboard");
   const { user, isAdmin, logout } = useAuth();
   const data = useData();
-  const { bookings, customers, categories, specialists, lookbook, auditLogs } = data;
-
-  const stats = useMemo(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const todayBookings = bookings.filter((b) => b.date === todayStr).length;
-    const pending = bookings.filter((b) => b.status === "pending" || b.status === "awaiting_payment").length;
-    const revenue = bookings.filter((b) => b.status === "completed" || b.status === "confirmed").reduce((sum, b) => sum + b.totalPrice, 0);
-    const deposits = bookings.reduce((sum, b) => sum + b.depositAmount, 0);
-    return { totalBookings: bookings.length, todayBookings, pending, revenue, deposits, customers: customers.length, categories: categories.length };
-  }, [bookings, customers, categories]);
+  const { categories, specialists, lookbook, auditLogs } = data;
 
   const tabs: { id: Tab; label: string }[] = [
     { id: "dashboard", label: "داشبورد" },
@@ -81,7 +72,7 @@ export default function AdminPanel({ onClose }: { onClose?: () => void }) {
           </div>
 
           <div className="p-4 sm:p-6 lg:p-8">
-            {tab === "dashboard" && <DashboardTab stats={stats} />}
+            {tab === "dashboard" && <DashboardTab />}
             {tab === "categories" && <CategoriesTab />}
             {tab === "lookbook" && <LookbookTab />}
             {tab === "bookings" && <BookingsTab />}
@@ -111,21 +102,23 @@ export default function AdminPanel({ onClose }: { onClose?: () => void }) {
   );
 }
 
-function DashboardTab({ stats }: { stats: any }) {
-  const { bookings } = useData();
-  const recent = bookings.slice(0, 5);
+function DashboardTab() {
+  const [report, setReport] = useState<{ totalBookings: number; todayBookings: number; pendingBookings: number; revenueToman: number; depositsToman: number; categories: number; customers: number; recentBookings: { id: string; customerName: string; timeSlot: string; status: keyof typeof BOOKING_STATUSES }[] } | null>(null);
+  useEffect(() => { let active = true; void adminAuthRequest<typeof report>("/api/admin/dashboard").then((data) => { if (active) setReport(data); }).catch((error) => alert(error instanceof Error ? error.message : "درخواست انجام نشد.")); return () => { active = false; }; }, []);
+  const stats = report ? { totalBookings: report.totalBookings, todayBookings: report.todayBookings, pending: report.pendingBookings, revenue: report.revenueToman, deposits: report.depositsToman, customers: report.customers, categories: report.categories } : null;
+  const recent = report?.recentBookings || [];
   return (
     <div className="space-y-6">
       <h2 className="font-serif text-2xl text-ivory">داشبورد مدیریتی</h2>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {[
-          { label: "کل رزروها", value: stats.totalBookings },
-          { label: "رزروهای امروز", value: stats.todayBookings },
-          { label: "در انتظار تأیید", value: stats.pending },
-          { label: "مشتریان", value: stats.customers },
-          { label: "درآمد کل", value: formatToman(stats.revenue) },
-          { label: "بیعانه‌ها", value: formatToman(stats.deposits) },
-          { label: "دسته‌ها", value: stats.categories },
+          { label: "کل رزروها", value: stats?.totalBookings ?? 0 },
+          { label: "رزروهای امروز", value: stats?.todayBookings ?? 0 },
+          { label: "در انتظار تأیید", value: stats?.pending ?? 0 },
+          { label: "مشتریان", value: stats?.customers ?? 0 },
+          { label: "درآمد کل", value: formatToman(stats?.revenue ?? 0) },
+          { label: "بیعانه‌ها", value: formatToman(stats?.deposits ?? 0) },
+          { label: "دسته‌ها", value: stats?.categories ?? 0 },
         ].map((s) => (
           <div key={s.label} className="rounded-xl border border-white/10 bg-ink-2 p-4">
             <p className="text-xs text-mist">{s.label}</p>
@@ -142,7 +135,7 @@ function DashboardTab({ stats }: { stats: any }) {
               <span className={cn("rounded-full border px-2 py-0.5 text-[10px]", BOOKING_STATUSES[b.status].color)}>{BOOKING_STATUSES[b.status].label}</span>
             </div>
           ))}
-          {recent.length === 0 && <p className="text-xs text-mist">رزروی وجود ندارد</p>}
+          {report && recent.length === 0 && <p className="text-xs text-mist">رزروی وجود ندارد</p>}
         </div>
       </div>
     </div>
@@ -690,7 +683,7 @@ function SpecialistsTab() {
   const [schedules, setSchedules] = useState<Record<string, WorkingHour[]>>({});
   const [dayOffDraft, setDayOffDraft] = useState<Record<string, string>>({});
   useEffect(() => { let active = true; void Promise.all([listAdminSpecialists(), listAdminCategories()]).then(([rows, cats]) => { if (active) { setSpecialists(rows); setCategories(cats); } }).catch((error) => alert(error.message)); return () => { active = false; }; }, []);
-  const allowedCategories = sortCategories(categories);
+  const allowedCategories = sortCategories(categories.filter((category) => category.isActive));
   const request = async (path: string, method: string, body?: unknown) => adminAuthRequest<any>(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const saveNew = async () => {
     try {
@@ -744,8 +737,8 @@ function SpecialistsTab() {
           <input value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="تصویر URL" />
           <input value={form.phone || ""} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="تلفن" />
           <input value={form.capacityPerSlot ?? 1} onChange={(e) => setForm({ ...form, capacityPerSlot: Number(e.target.value) })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="ظرفیت" type="number" min={1} max={50} />
-          <div className="flex flex-wrap gap-1">{allowedCategories.map((category) => <label key={category.id} className="flex items-center gap-1 rounded bg-ink-3 px-2 py-1 text-xs text-ivory"><input type="checkbox" checked={(form.categoryIds || []).includes(category.id)} onChange={(e) => { const ids = form.categoryIds || []; setForm({ ...form, categoryIds: e.target.checked ? [...ids, category.id] : ids.filter((id: string) => id !== category.id) }); }} />{category.parentId ? `↳ ${category.nameFa}` : category.nameFa}</label>)}</div>
-          <div className="flex gap-2"><button onClick={async () => { if (await saveProfile(sp.id, { name: form.name, nameEn: form.nameEn || null, role: form.role, bio: form.bio, image: form.image, phone: form.phone || null, capacityPerSlot: Number(form.capacityPerSlot), categoryIds: form.categoryIds || [] })) setEditing(null); }} className="rounded bg-champagne px-3 py-1 text-xs font-bold text-ink">ذخیره</button><button onClick={() => setEditing(null)} className="rounded border border-white/10 px-3 py-1 text-xs text-ivory">انصراف</button></div>
+          <div className="flex flex-wrap gap-1">{allowedCategories.map((category) => <label key={category.id} className="flex items-center gap-1 rounded bg-ink-3 px-2 py-1 text-xs text-ivory"><input type="checkbox" checked={(form.categoryIds || []).includes(category.id)} onChange={(e) => { const activeIds = new Set(allowedCategories.map((item) => item.id)); const ids = (form.categoryIds || []).filter((id: string) => activeIds.has(id)); setForm({ ...form, categoryIds: e.target.checked ? [...ids, category.id] : ids.filter((id: string) => id !== category.id) }); }} />{category.parentId ? `↳ ${category.nameFa}` : category.nameFa}</label>)}</div>
+          <div className="flex gap-2"><button onClick={async () => { const patch: Record<string, unknown> = { name: form.name, nameEn: form.nameEn || null, role: form.role, bio: form.bio, image: form.image, phone: form.phone || null, capacityPerSlot: Number(form.capacityPerSlot) }; if (JSON.stringify(form.categoryIds || []) !== JSON.stringify(sp.categoryIds || [])) patch.categoryIds = (form.categoryIds || []).filter((id: string) => allowedCategories.some((category) => category.id === id)); if (await saveProfile(sp.id, patch)) setEditing(null); }} className="rounded bg-champagne px-3 py-1 text-xs font-bold text-ink">ذخیره</button><button onClick={() => setEditing(null)} className="rounded border border-white/10 px-3 py-1 text-xs text-ivory">انصراف</button></div>
         </div> : <><div className="flex gap-3"><img src={sp.image} alt={sp.name} className="h-14 w-14 rounded-lg object-cover" /><div className="flex-1"><p className="font-bold text-ivory">{sp.name}</p><p className="text-xs text-champagne">{sp.role}</p><p className="text-xs text-ivory-2/80">{sp.bio}</p><p className="text-xs text-mist">ظرفیت: {sp.capacityPerSlot} · {sp.isActive ? "فعال" : "غیرفعال"}</p></div></div>
           <div className="mt-2 flex gap-1"><button onClick={() => { setForm({ ...sp, categoryIds: [...sp.categoryIds] }); setEditing(sp.id); }} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">ویرایش</button><button onClick={() => { if (confirm("آیا متخصص غیرفعال شود؟")) void saveProfile(sp.id, { isActive: false }); }} className="rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">حذف</button><button onClick={() => void saveProfile(sp.id, { isActive: !sp.isActive })} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">{sp.isActive ? "غیرفعال" : "فعال"}</button><button onClick={() => showScheduleEditor(sp)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">ساعات کاری</button></div>
           {scheduleFor === sp.id && <div className="mt-3 grid gap-2 border-t border-white/5 pt-3">{(schedules[sp.id] || defaultWeek()).map((day, index) => <div key={day.dayOfWeek} className="grid grid-cols-2 gap-2 rounded bg-ink-3 p-2 text-xs md:grid-cols-4"><label className="flex items-center gap-1 text-ivory"><input type="checkbox" checked={day.isWorking} onChange={(e) => setSchedules((prev) => ({ ...prev, [sp.id]: (prev[sp.id] || defaultWeek()).map((item, i) => i === index ? { ...item, isWorking: e.target.checked } : item) }))} />{day.dayOfWeek}</label><input type="time" value={day.start} onChange={(e) => setSchedules((prev) => ({ ...prev, [sp.id]: (prev[sp.id] || defaultWeek()).map((item, i) => i === index ? { ...item, start: e.target.value } : item) }))} className="rounded bg-ink p-1 text-ivory"/><input type="time" value={day.end} onChange={(e) => setSchedules((prev) => ({ ...prev, [sp.id]: (prev[sp.id] || defaultWeek()).map((item, i) => i === index ? { ...item, end: e.target.value } : item) }))} className="rounded bg-ink p-1 text-ivory"/><input placeholder="استراحت: 12:00-12:30, ..." value={(day.breaks || []).map((item) => `${item.start}-${item.end}`).join(", ")} onChange={(e) => { const breaks = e.target.value.split(",").map((value) => value.trim()).filter(Boolean).map((value) => { const [start, end] = value.split("-"); return { start, end }; }); setSchedules((prev) => ({ ...prev, [sp.id]: (prev[sp.id] || defaultWeek()).map((item, i) => i === index ? { ...item, breaks } : item) })); }} className="rounded bg-ink p-1 text-ivory"/></div>)}<button onClick={() => void saveSchedule(sp)} className="rounded bg-champagne px-3 py-1 text-xs font-bold text-ink">ذخیره</button></div>}
@@ -950,19 +943,12 @@ function SectionEditor({ section, media, onUpdate, onDelete }: { section: any; m
 }
 
 function FinanceTab() {
-  const { bookings, categories } = useData();
-  const revenueByService = useMemo(() => {
-    const map: Record<string, number> = {};
-    bookings.filter((b) => b.status === "completed").forEach((b) => {
-      const key = b.subCategoryId || b.categoryId;
-      map[key] = (map[key] || 0) + b.totalPrice;
-    });
-    return Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 5);
-  }, [bookings]);
-
-  const totalRevenue = bookings.filter((b) => ["completed", "confirmed"].includes(b.status)).reduce((s, b) => s + b.totalPrice, 0);
-  const totalDeposits = bookings.reduce((s, b) => s + b.depositAmount, 0);
-  const cancelled = bookings.filter((b) => b.status === "cancelled").length;
+  const [report, setReport] = useState<{ revenueToman: number; depositsToman: number; cancelledBookings: number; revenueByService: { categoryId: string; name: string; revenueToman: number }[]; recentPayments: { id: string; customerName: string; date: string; totalPriceToman: number; paymentStatus: string }[] } | null>(null);
+  useEffect(() => { let active = true; void adminAuthRequest<typeof report>("/api/admin/finance").then((data) => { if (active) setReport(data); }).catch((error) => alert(error instanceof Error ? error.message : "درخواست انجام نشد.")); return () => { active = false; }; }, []);
+  const revenueByService = report?.revenueByService || [];
+  const totalRevenue = report?.revenueToman ?? 0;
+  const totalDeposits = report?.depositsToman ?? 0;
+  const cancelled = report?.cancelledBookings ?? 0;
 
   return (
     <div className="space-y-6">
@@ -974,22 +960,19 @@ function FinanceTab() {
       </div>
       <div className="rounded-xl bg-ink-2 p-4">
         <h4 className="font-bold text-ivory">پرفروش‌ترین دسته‌ها</h4>
-        {revenueByService.length === 0 ? <p className="mt-2 text-xs text-mist">داده‌ای موجود نیست</p> : (
+        {report && revenueByService.length === 0 ? <p className="mt-2 text-xs text-mist">داده‌ای موجود نیست</p> : (
           <ul className="mt-3 space-y-2">
-            {revenueByService.map(([itemId, rev]) => {
-              const item = categories.find((c) => c.id === itemId);
-              return <li key={itemId} className="flex justify-between rounded bg-ink-3 p-2 text-xs"><span className="text-ivory">{item?.nameFa || itemId}</span><span className="text-champagne">{formatToman(rev)}</span></li>;
-            })}
+            {revenueByService.map((item) => <li key={item.categoryId} className="flex justify-between rounded bg-ink-3 p-2 text-xs"><span className="text-ivory">{item.name}</span><span className="text-champagne">{formatToman(item.revenueToman)}</span></li>)}
           </ul>
         )}
       </div>
       <div className="rounded-xl bg-ink-2 p-4">
         <h4 className="font-bold text-ivory">سوابق پرداخت</h4>
         <div className="mt-3 max-h-64 overflow-y-auto">
-          {bookings.slice(0, 20).map((b) => (
-            <div key={b.id} className="flex justify-between border-b border-white/5 py-2 text-xs">
-              <span className="text-ivory">{b.customerName} · {b.date}</span>
-              <span className="text-champagne">{formatToman(b.totalPrice)} ({b.paymentStatus})</span>
+          {(report?.recentPayments || []).map((payment) => (
+            <div key={payment.id} className="flex justify-between border-b border-white/5 py-2 text-xs">
+              <span className="text-ivory">{payment.customerName} · {payment.date}</span>
+              <span className="text-champagne">{formatToman(payment.totalPriceToman)} ({payment.paymentStatus})</span>
             </div>
           ))}
         </div>

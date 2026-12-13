@@ -6,11 +6,13 @@ import { PrismaAdminCategoryRepository } from "./repositories/prismaAdminCategor
 import { PrismaAdminSpecialistRepository } from "./repositories/prismaAdminSpecialistRepository.js";
 import { PrismaAdminSettingsRepository } from "./repositories/prismaAdminSettingsRepository.js";
 import { PrismaAdminBookingRepository } from "./repositories/prismaAdminBookingRepository.js";
+import { PrismaAdminReportRepository } from "./repositories/prismaAdminReportRepository.js";
 import { AdminAuthService } from "./services/adminAuthService.js";
 import { AdminCategoryService } from "./services/adminCategoryService.js";
 import { AdminSpecialistService } from "./services/adminSpecialistService.js";
 import { AdminSettingsService } from "./services/adminSettingsService.js";
 import { AdminBookingService } from "./services/adminBookingService.js";
+import { AdminReportService } from "./services/adminReportService.js";
 import { SalonService } from "./services/salonService.js";
 
 const port = Number(process.env.PORT ?? 4000);
@@ -25,6 +27,7 @@ const adminCategories = new AdminCategoryService(new PrismaAdminCategoryReposito
 const adminSpecialists = new AdminSpecialistService(new PrismaAdminSpecialistRepository(prisma));
 const adminSettings = new AdminSettingsService(new PrismaAdminSettingsRepository(prisma));
 const adminBookings = new AdminBookingService(new PrismaAdminBookingRepository(prisma));
+const adminReports = new AdminReportService(new PrismaAdminReportRepository(prisma));
 let bootstrapUsername = process.env.ADMIN_BOOTSTRAP_USERNAME;
 let bootstrapPassword = process.env.ADMIN_BOOTSTRAP_PASSWORD;
 if (Boolean(bootstrapUsername) !== Boolean(bootstrapPassword)) {
@@ -48,6 +51,7 @@ const app = buildApp(salonService, {
   adminSpecialists,
   adminSettings,
   adminBookings,
+  adminReports,
   allowedAdminOrigins,
 });
 

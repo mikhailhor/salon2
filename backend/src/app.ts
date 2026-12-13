@@ -8,6 +8,7 @@ import { AdminCategoryService, type AdminCategoryCreateInput, type AdminCategory
 import { AdminSpecialistService, type SpecialistProfileInput } from "./services/adminSpecialistService.js";
 import { AdminSettingsService } from "./services/adminSettingsService.js";
 import { AdminBookingService } from "./services/adminBookingService.js";
+import { AdminReportService } from "./services/adminReportService.js";
 
 const availabilityQuerySchema = {
   type: "object",
@@ -115,6 +116,7 @@ export function buildApp(service: SalonService, options: {
   adminSpecialists?: AdminSpecialistService;
   adminSettings?: AdminSettingsService;
   adminBookings?: AdminBookingService;
+  adminReports?: AdminReportService;
   allowedAdminOrigins?: string[];
   production?: boolean;
 } = {}): FastifyInstance {
@@ -212,6 +214,16 @@ export function buildApp(service: SalonService, options: {
         return { data };
       });
       app.patch<{ Params: { date: string } }>("/api/admin/holidays/:date", { schema: { params: holidayDateParamsSchema, body: holidayUpdateSchema }, preHandler: requireCsrf }, async (request, reply) => { const data = await options.adminSettings!.updateHoliday(request.params.date, request.body); reply.header("Cache-Control", "no-store"); return { data }; });
+    }
+    if (options.adminReports) {
+      app.get("/api/admin/dashboard", { preHandler: requireAdmin }, async (_request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        return { data: await options.adminReports!.getDashboard() };
+      });
+      app.get("/api/admin/finance", { preHandler: requireAdmin }, async (_request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        return { data: await options.adminReports!.getFinance() };
+      });
     }
     if (options.adminBookings) {
       app.get("/api/admin/bookings", { schema: { querystring: bookingListSchema }, preHandler: requireAdmin }, async (request, reply) => { reply.header("Cache-Control", "no-store"); return { data: await options.adminBookings!.list(request.query as Record<string, unknown>) }; });

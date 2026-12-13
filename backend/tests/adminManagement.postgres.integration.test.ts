@@ -24,11 +24,12 @@ test("PostgreSQL admin management persists specialists, schedules, holidays, set
     holidayDate = new Date(Date.parse(`${holidayDate}T00:00:00.000Z`) + 86_400_000).toISOString().slice(0, 10);
   }
   if (await prisma.holiday.findUnique({ where: { date: new Date(`${holidayDate}T00:00:00.000Z`) } })) throw new Error("Unable to find a unique disposable holiday date");
-  let categoryId: string | undefined, serviceId: string | undefined, specialistId: string | undefined;
+  let categoryId: string | undefined, serviceId: string | undefined, inactiveCategoryId: string | undefined, specialistId: string | undefined;
   t.after(async () => {
     await prisma.booking.deleteMany({ where: { id: bookingId } });
     if (specialistId) await prisma.specialist.deleteMany({ where: { id: specialistId } });
     if (serviceId) await prisma.serviceCategory.deleteMany({ where: { id: serviceId } });
+    if (inactiveCategoryId) await prisma.serviceCategory.deleteMany({ where: { id: inactiveCategoryId } });
     if (categoryId) await prisma.serviceCategory.deleteMany({ where: { id: categoryId } });
     await prisma.holiday.deleteMany({ where: { date: new Date(`${holidayDate}T00:00:00.000Z`) } });
     await prisma.$disconnect();
@@ -36,13 +37,18 @@ test("PostgreSQL admin management persists specialists, schedules, holidays, set
 
   const root = await prisma.serviceCategory.create({ data: { slug: `${slug}-root`, nameFa: "CI Specialist Root", nameEn: "CI Specialist Root" } }); categoryId = root.id;
   const service = await prisma.serviceCategory.create({ data: { slug: `${slug}-service`, nameFa: "CI Service", nameEn: "CI Service", parentId: root.id } }); serviceId = service.id;
+  const inactiveCategory = await prisma.serviceCategory.create({ data: { slug: `${slug}-inactive`, nameFa: "CI Inactive", nameEn: "CI Inactive", isActive: false } }); inactiveCategoryId = inactiveCategory.id;
   const specialist = await specialists.create({ name: `CI Specialist ${suffix}`, categoryIds: [root.id] }); specialistId = specialist.id;
   assert.equal(specialist.workingHours.length, 0, "new specialists must not become schedulable by default");
   const working = await specialists.setHours(specialist.id, week());
   assert.equal(working.workingHours.length, 7);
   const changed = await specialists.update(specialist.id, { role: "CI role" });
   assert.equal(changed.name, specialist.name); assert.equal(changed.role, "CI role"); assert.equal(changed.categoryIds[0], root.id);
+  const linkedSubcategory = await specialists.update(specialist.id, { categoryIds: [service.id] });
+  assert.deepEqual(linkedSubcategory.categoryIds, [service.id], "active subcategories may be assigned");
+  await assert.rejects(() => specialists.update(specialist.id, { categoryIds: [inactiveCategory.id] }));
   await assert.rejects(() => specialists.update(specialist.id, { categoryIds: [`missing-${suffix}`] }));
+  assert.deepEqual((await specialists.listAll()).find((item) => item.id === specialist.id)?.categoryIds, [service.id], "invalid assignment attempts preserve the existing link");
   assert.deepEqual(await specialists.addDayOff(specialist.id, "2098-11-16"), ["2098-11-16"]);
   assert.deepEqual(await specialists.removeDayOff(specialist.id, "2098-11-16"), []);
   assert.equal((await specialists.listAll()).some((item) => item.id === specialist.id), true);

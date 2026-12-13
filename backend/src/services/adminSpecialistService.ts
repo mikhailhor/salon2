@@ -88,14 +88,14 @@ export class AdminSpecialistService {
   listAll() { return this.repository.listAllSpecialists(); }
   async create(input: SpecialistProfileInput) {
     const clean = validateProfile(input, true);
-    if (clean.categoryIds && !await this.repository.validateCategoryIds(clean.categoryIds)) throw new ApiError(422, "INVALID_SPECIALIST_CATEGORIES", "One or more categories are missing, inactive, or not top-level");
+    if (clean.categoryIds && !await this.repository.validateCategoryIds(clean.categoryIds)) throw new ApiError(422, "INVALID_SPECIALIST_CATEGORIES", "One or more categories are missing or inactive");
     return this.repository.createSpecialist(clean);
   }
   async update(id: string, input: SpecialistProfileInput) {
     if (!id || id.length > 100) throw new ApiError(400, "INVALID_SPECIALIST_ID", "Specialist id is invalid");
     const clean = validateProfile(input, false);
     if (!await this.repository.specialistExists(id)) throw new ApiError(404, "SPECIALIST_NOT_FOUND", "Specialist was not found");
-    if (clean.categoryIds && !await this.repository.validateCategoryIds(clean.categoryIds)) throw new ApiError(422, "INVALID_SPECIALIST_CATEGORIES", "One or more categories are missing, inactive, or not top-level");
+    if (clean.categoryIds && !await this.repository.validateCategoryIds(clean.categoryIds)) throw new ApiError(422, "INVALID_SPECIALIST_CATEGORIES", "One or more categories are missing or inactive");
     return this.repository.updateSpecialist(id, clean);
   }
   async setHours(id: string, hours: unknown) {
