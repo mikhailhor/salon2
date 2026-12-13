@@ -1,6 +1,6 @@
 # Salon2 backend (Phase 1)
 
-Separate Node.js/TypeScript API: Fastify 5, Prisma 7, PostgreSQL 16. The existing frontend is deliberately not modified or connected. No authentication or payment integration is included.
+Separate Node.js/TypeScript API: Fastify 5, Prisma 7, PostgreSQL 16. The existing booking flow remains public and guest-compatible. The admin sign-in now uses server-backed authentication; catalog/settings management endpoints are intentionally deferred to Phase B. No payment integration is included.
 
 ## Requirements
 
@@ -22,9 +22,19 @@ npm run db:seed
 npm run dev
 ```
 
-The API listens on `http://127.0.0.1:4000` by default. `GET /health` checks the database connection. The server binds to loopback for local development; deployments that require access from outside the host or container must explicitly configure `HOST=0.0.0.0` in their environment. To stop PostgreSQL, run `docker compose down`; its named volume remains. To remove the local database volume deliberately, run `docker compose down -v` (this deletes local database data).
+The API listens on port `4000`; the checked-in local example binds to `127.0.0.1`. `GET /health` checks the database connection. To stop PostgreSQL, run `docker compose down`; its named volume remains. To remove the local database volume deliberately, run `docker compose down -v` (this deletes local database data). Do not apply migrations to a database until its identity and disposable/production role are confirmed.
+
+Admin sign-in requires runtime-only `ADMIN_BOOTSTRAP_USERNAME`, `ADMIN_BOOTSTRAP_PASSWORD`, and `ADMIN_ALLOWED_ORIGINS` configuration. The bootstrap username must be 3–64 lowercase letters/digits/dot/underscore/hyphen after normalization; the password must be at least 16 characters with at least 8 distinct characters. Set `ADMIN_ALLOWED_ORIGINS` to a comma-separated list of exact origins (scheme + host + optional port; no paths or wildcards), e.g. the exact local frontend origin used by your browser. Never commit these values or put a bootstrap password in source control. On startup, the backend creates the initial account only if none exists; the password is hashed with Node scrypt before storage. The bootstrap variables are removed from the running process environment after the attempt. Remove them from the deployment environment after initial provisioning; subsequent starts do not change an existing account. A missing origin allowlist fails closed for login and admin mutations.
 
 `db:seed` imports only the project’s already-existing `seedCategories()`, `seedSpecialists()`, and `seedSettings()` values from `../src/lib/seed.ts`; it does not create customers or bookings and does not overwrite existing rows. No new business names, prices, staff, hours, or deposit percentages are fabricated. If there are edits in a browser’s localStorage, this backend does not import them. Keep `.env` local and replace Docker-only values before any non-local deployment.
+
+The checked-in `20261213000000_admin_auth` migration is additive: it creates only administrator and session tables and does not seed, reset, or rewrite business records. Prisma Client generation is required after schema changes. Before applying it, verify `DATABASE_URL` points to the intended database; never use a development/production URL as an integration-test target.
+
+### Admin authentication
+
+Administrator passwords are hashed with Node’s memory-hard `scrypt` (N=32768, r=8, p=1, random per-password salt); no password or client-side role grants administrator access. Session credentials are 32-byte cryptographically random tokens delivered only in an HttpOnly cookie. PostgreSQL stores only SHA-256 hashes of session and CSRF tokens; sessions expire after eight hours, are rotated at login, and are revoked at logout. State-changing admin routes can use the reusable `createAdminGuard` with exact-Origin and CSRF checks. Login permits eight failed attempts per remote address per 15-minute window in this single process; use a shared limiter/store before multi-instance deployment. No CORS wildcard is enabled.
+
+Customer registration/login remains a separate local browser flow and is not an administrator identity system. Existing localStorage data is not migrated or deleted. The demo admin credential was removed from the interface and new in-memory seed; pre-existing browser storage may still contain old records, but those cannot establish an admin session.
 
 For a production build after configuring `DATABASE_URL` and generating the client:
 
@@ -42,6 +52,9 @@ JSON responses use `{ "data": ... }` for collections and created records. Errors
 | Method and path | Purpose |
 |---|---|
 | `GET /health` | API and PostgreSQL readiness; returns 503 when PostgreSQL is unavailable. |
+| `POST /api/admin/auth/login` | Exact-Origin-checked administrator login; rotates any presented session and sets an HttpOnly, SameSite=Strict cookie (Secure in production). |
+| `GET /api/admin/auth/session` | Validates the server-side session and returns the admin identity plus a rotated CSRF token; response is not cacheable. |
+| `POST /api/admin/auth/logout` | Requires the allowlisted Origin and matching CSRF header, revokes the hashed session token, and clears the cookie. |
 | `GET /api/categories` | Active categories and subcategories, sorted by their stored order. |
 | `GET /api/services` | Active bookable units. A parent with active children is not bookable; its active children are. |
 | `GET /api/specialists` | Active specialists with category links, weekly hours/breaks, and day-off dates. |
@@ -92,8 +105,11 @@ npm test
 
 No PostgreSQL server or Docker executable was available in the implementation environment, so the real-PostgreSQL integration test was skipped here.
 
-## Phase 1 scope / deployment cautions
+## Phase A scope / deployment cautions
 
-- No frontend requests were changed; the frontend continues to use its current localStorage data until a later integration phase.
-- No API authentication/authorization, payment, customer account endpoint, CORS allowlist, or rate limiting is included. The booking endpoint is unauthenticated by design for this phase; protect it before public deployment.
-- The repository has no database management endpoints for editing categories, services, specialists, hours, holidays, or settings. The included seed imports the current source data once; subsequent management is via controlled database operations until a later admin API phase.
+- Frontend admin sign-in now checks this server session; localStorage roles do not grant admin access. Customer account data and the public guest booking flow remain local/public as before.
+- This phase implements authentication only. The existing management UI still uses its current local data until the dependent Phase B API is implemented; do not treat this frontend gate as authorization for any future endpoint. Every new management route must use the reusable server guard and CSRF policy.
+- The unauthenticated guest booking endpoint remains public by design and still has no distributed abuse limiter. Add shared rate limiting before public, high-volume deployment.
+- Do not mark a booking paid or integrate a payment callback without a separately verified payment-provider design. No payment endpoint or gateway is included.
+- The PostgreSQL integration test was not run because no disposable `TEST_DATABASE_URL` was configured. Migration SQL/schema compatibility therefore still needs validation on a confirmed disposable PostgreSQL database before integration.
+- The backend production build depends on Prisma engine download. In this environment that download failed with a TLS connection error; TypeScript checks and backend API tests ran successfully, but a complete Prisma generation/build was not verified.

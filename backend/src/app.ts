@@ -1,7 +1,9 @@
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyLoggerOptions } from "fastify";
 import { ApiError } from "./domain/errors.js";
 import type { CreateBookingCommand } from "./domain/models.js";
 import { SalonService } from "./services/salonService.js";
+import { AdminAuthService, normalizeAllowedOrigins, parseCookie } from "./services/adminAuthService.js";
+import { ADMIN_SESSION_COOKIE, createAdminGuard } from "./services/adminAuthGuard.js";
 
 const availabilityQuerySchema = {
   type: "object",
@@ -31,12 +33,28 @@ const bookingBodySchema = {
   },
 } as const;
 
-export function buildApp(service: SalonService, options: { logger?: boolean } = {}): FastifyInstance {
+const adminLoginSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["username", "password"],
+  properties: {
+    username: { type: "string", minLength: 3, maxLength: 64 },
+    password: { type: "string", minLength: 1, maxLength: 1024 },
+  },
+} as const;
+
+export function buildApp(service: SalonService, options: {
+  logger?: boolean | (FastifyLoggerOptions & { redact?: string[] });
+  adminAuth?: AdminAuthService;
+  allowedAdminOrigins?: string[];
+  production?: boolean;
+} = {}): FastifyInstance {
   const app = Fastify({
     logger: options.logger ?? false,
     bodyLimit: 64 * 1024,
     ajv: { customOptions: { removeAdditional: false } },
   });
+  app.decorateRequest("admin", null);
 
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof ApiError) {
@@ -60,6 +78,55 @@ export function buildApp(service: SalonService, options: { logger?: boolean } = 
       return reply.status(503).send({ status: "error", database: "unavailable" });
     }
   });
+
+  if (options.adminAuth) {
+    const allowedOrigins = normalizeAllowedOrigins(options.allowedAdminOrigins ?? []);
+    const cookieSecure = options.production ?? process.env.NODE_ENV === "production";
+    const cookieValue = (token: string) => `${ADMIN_SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800${cookieSecure ? "; Secure" : ""}`;
+    const clearCookie = `${ADMIN_SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${cookieSecure ? "; Secure" : ""}`;
+    const requireOrigin = async (request: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) => {
+      const origin = request.headers.origin;
+      if (!origin || !allowedOrigins.has(origin)) {
+        return reply.status(403).send({ error: { code: "ORIGIN_FORBIDDEN", message: "Request origin is not allowed" } });
+      }
+    };
+    const requireCsrf = createAdminGuard(options.adminAuth, allowedOrigins, { requireCsrf: true });
+
+    app.post<{ Body: { username: string; password: string } }>("/api/admin/auth/login", {
+      schema: { body: adminLoginSchema },
+      preHandler: requireOrigin,
+    }, async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const previousToken = parseCookie(request.headers.cookie, ADMIN_SESSION_COOKIE);
+      try {
+        const result = await options.adminAuth!.login(request.body.username, request.body.password, request.ip, previousToken);
+        if (!result) return reply.status(401).send({ error: { code: "AUTH_FAILED", message: "نام کاربری یا رمز عبور نادرست است." } });
+        reply.header("Set-Cookie", cookieValue(result.rawToken));
+        return { data: result.auth };
+      } catch (error) {
+        if (error instanceof Error && error.message === "RATE_LIMITED") {
+          return reply.status(429).send({ error: { code: "LOGIN_RATE_LIMITED", message: "ورود موقتاً امکان‌پذیر نیست." } });
+        }
+        throw error;
+      }
+    });
+
+    app.get("/api/admin/auth/session", async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const token = parseCookie(request.headers.cookie, ADMIN_SESSION_COOKIE);
+      const session = await options.adminAuth!.current(token);
+      if (!session) return reply.status(401).send({ error: { code: "AUTH_REQUIRED", message: "نشست مدیر معتبر نیست." } });
+      return { data: session };
+    });
+
+    app.post("/api/admin/auth/logout", { preHandler: requireCsrf }, async (request, reply) => {
+      const token = parseCookie(request.headers.cookie, ADMIN_SESSION_COOKIE);
+      await options.adminAuth!.logout(token);
+      reply.header("Set-Cookie", clearCookie);
+      reply.header("Cache-Control", "no-store");
+      return { data: { ok: true } };
+    });
+  }
 
   app.get("/api/categories", async () => ({ data: await service.listCategories() }));
   app.get("/api/services", async () => ({ data: await service.listServices() }));

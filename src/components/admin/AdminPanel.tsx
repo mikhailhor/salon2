@@ -12,7 +12,7 @@ type Tab = "dashboard" | "categories" | "lookbook" | "bookings" | "customers" | 
 
 export default function AdminPanel({ onClose }: { onClose?: () => void }) {
   const [tab, setTab] = useState<Tab>("dashboard");
-  const { user, logout } = useAuth();
+  const { user, isAdmin, logout } = useAuth();
   const data = useData();
   const { bookings, customers, categories, specialists, lookbook, auditLogs } = data;
 
@@ -39,8 +39,8 @@ export default function AdminPanel({ onClose }: { onClose?: () => void }) {
     { id: "audit", label: "گزارش‌ها" },
   ];
 
-  if (user?.role !== "admin") {
-    return <div className="p-12 text-center text-ivory">دسترسی محدود به مدیران است. لطفاً با حساب ادمین وارد شوید (09120000000 / admin123).</div>;
+  if (!isAdmin || !user) {
+    return <div className="p-12 text-center text-ivory">دسترسی محدود به مدیران است. لطفاً وارد حساب مدیر شوید.</div>;
   }
 
   return (

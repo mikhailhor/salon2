@@ -108,9 +108,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [customers, setCustomers] = useState<Customer[]>(() => {
     const stored = loadFromStorage<Customer[] | null>(STORAGE_KEYS.customers, null);
     if (stored && stored.length > 0) return stored;
-    // seed admin + demo customer
+    // Seed only a customer example; admin accounts are exclusively server-managed.
     return [
-      { id: "cust_admin", fullName: "مدیر لیندا", name: "مدیر", phone: "09120000000", email: "admin@linda.ir", password: "admin123", avatar: "", createdAt: new Date().toISOString(), role: "admin" as const },
       { id: "cust_demo", fullName: "سارا احمدی", name: "سارا", familyName: "احمدی", phone: "09129103243", email: "sara@example.com", password: "123456", avatar: "", createdAt: new Date().toISOString(), role: "customer" as const },
     ];
   });

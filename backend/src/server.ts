@@ -1,16 +1,39 @@
 import { buildApp } from "./app.js";
 import { createPrismaClient } from "./db.js";
 import { PrismaSalonRepository } from "./repositories/prismaSalonRepository.js";
+import { PrismaAdminAuthRepository } from "./repositories/prismaAdminAuthRepository.js";
+import { AdminAuthService } from "./services/adminAuthService.js";
 import { SalonService } from "./services/salonService.js";
 
 const port = Number(process.env.PORT ?? 4000);
-const host = process.env.HOST ?? "127.0.0.1";
+const host = process.env.HOST ?? "0.0.0.0";
 if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error("PORT must be an integer between 1 and 65535");
 
 const prisma = await createPrismaClient();
 const repository = new PrismaSalonRepository(prisma);
 const salonService = new SalonService(repository);
-const app = buildApp(salonService, { logger: true });
+const adminAuth = new AdminAuthService(new PrismaAdminAuthRepository(prisma));
+let bootstrapUsername = process.env.ADMIN_BOOTSTRAP_USERNAME;
+let bootstrapPassword = process.env.ADMIN_BOOTSTRAP_PASSWORD;
+if (Boolean(bootstrapUsername) !== Boolean(bootstrapPassword)) {
+  throw new Error("Set both ADMIN_BOOTSTRAP_USERNAME and ADMIN_BOOTSTRAP_PASSWORD for one-time admin bootstrap");
+}
+if (bootstrapUsername && bootstrapPassword) {
+  try {
+    await adminAuth.bootstrap(bootstrapUsername, bootstrapPassword);
+  } finally {
+    delete process.env.ADMIN_BOOTSTRAP_USERNAME;
+    delete process.env.ADMIN_BOOTSTRAP_PASSWORD;
+    bootstrapUsername = undefined;
+    bootstrapPassword = undefined;
+  }
+}
+const allowedAdminOrigins = (process.env.ADMIN_ALLOWED_ORIGINS ?? "").split(",").map((origin) => origin.trim()).filter(Boolean);
+const app = buildApp(salonService, {
+  logger: { redact: ["req.headers.cookie", "req.headers.authorization", "req.headers.x-csrf-token", "req.body.password", "req.body", "res.headers.set-cookie"] },
+  adminAuth,
+  allowedAdminOrigins,
+});
 
 async function shutdown(signal: string) {
   app.log.info({ signal }, "Shutting down");

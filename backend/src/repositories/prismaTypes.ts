@@ -5,6 +5,7 @@ export interface PrismaDelegate {
   findUnique(args: any): Promise<any | null>;
   findFirst(args: any): Promise<any | null>;
   create(args: any): Promise<any>;
+  update(args: any): Promise<any>;
   createMany(args: any): Promise<{ count: number }>;
   deleteMany(args: any): Promise<{ count: number }>;
   upsert(args: any): Promise<any>;
@@ -20,7 +21,10 @@ export interface PrismaClientLike {
   holiday: PrismaDelegate;
   salonSettings: PrismaDelegate;
   booking: PrismaDelegate;
+  adminAccount: PrismaDelegate;
+  adminSession: PrismaDelegate;
   $queryRaw(strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown>;
+  $executeRaw(strings: TemplateStringsArray, ...values: unknown[]): Promise<number>;
   $transaction<T>(
     callback: (transaction: PrismaClientLike) => Promise<T>,
     options?: { maxWait?: number; timeout?: number; isolationLevel?: string },

@@ -13,9 +13,9 @@ export default function AuthModal({ open, onClose, initialMode = "login" }: { op
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
 
-  const handleLogin = () => {
+  const handleLogin = async () => {
     setError(null);
-    const res = login(phone || email, password);
+    const res = await login(phone || email, password);
     if (!res.ok) setError(res.message || "خطا");
     else {
       setSuccess(true);
@@ -66,7 +66,6 @@ export default function AuthModal({ open, onClose, initialMode = "login" }: { op
             <span className="text-xs text-mist">رمز عبور *</span>
             <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="mt-1 w-full rounded-lg border border-white/10 bg-ink-3 p-3 text-sm text-ivory outline-none focus:border-champagne" placeholder="••••••" />
           </label>
-          {mode === "login" && <p className="text-xs text-mist">ادمین: 09120000000 / admin123 — کاربر نمونه: 09129103243 / 123456</p>}
         </div>
 
         {error && <p className="mt-4 rounded-lg bg-red-500/10 p-3 text-xs text-red-300">{error}</p>}
