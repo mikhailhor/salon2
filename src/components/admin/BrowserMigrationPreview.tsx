@@ -13,6 +13,7 @@ const REVIEW_LABELS: Record<string, string> = {
   "specialist-field-conflicts": "تعارض فیلدهای متخصصان", "category-field-conflicts": "تعارض فیلدهای دسته‌بندی",
   "category-slug-unique-conflicts": "تعارض شناسهٔ یکتای دسته‌بندی", "customer-identity-conflicts": "تعارض هویت مشتری",
   "unsafe-media-paths": "مسیرهای رسانهٔ ناامن", "missing-static-media-paths": "مسیرهای رسانهٔ محلی حل‌نشده",
+  "customer-comparison-incomplete": "مقایسهٔ ناقص پروفایل مشتری", "booking-comparison-incomplete": "مقایسهٔ ناقص رزرو", "history-comparison-incomplete": "مقایسهٔ ناقص سوابق", "media-comparison-incomplete": "مقایسهٔ ناقص رسانه", "audit-comparison-incomplete": "مقایسهٔ ناقص گزارش فعالیت",
 };
 
 type PreviewEntity = {
@@ -21,6 +22,9 @@ type PreviewEntity = {
   idMatchCount?: number;
   exactFieldMatchCount?: number;
   fieldConflictCount?: number;
+  idMatchWithFieldConflictsCount?: number;
+  idMatchIncompleteCount?: number;
+  unverifiedFields?: string[];
   missingIdCount?: number;
   duplicateIdentifierCount?: number;
   invalidReferenceCount?: number;
@@ -161,15 +165,16 @@ export default function BrowserMigrationPreview() {
           <div>
             <h4 className="mb-2 font-bold text-ivory">مقایسهٔ مجموعه‌ها</h4>
             <div className="overflow-x-auto rounded-xl border border-white/10">
-              <table className="w-full min-w-[620px] text-right text-xs">
-                <thead className="bg-white/5 text-mist"><tr><th className="p-3">مجموعه</th><th className="p-3">منبع</th><th className="p-3">PostgreSQL</th><th className="p-3">تطابق ID</th><th className="p-3">تعارض فیلد</th><th className="p-3">ID غایب</th><th className="p-3">تکراری</th></tr></thead>
+              <table className="w-full min-w-[920px] text-right text-xs">
+                <thead className="bg-white/5 text-mist"><tr><th className="p-3">مجموعه</th><th className="p-3">منبع</th><th className="p-3">PostgreSQL</th><th className="p-3">تطابق ID</th><th className="p-3">تطابق کامل</th><th className="p-3">تعارض</th><th className="p-3">مقایسهٔ ناقص</th><th className="p-3">ID غایب</th><th className="p-3">تکراری</th></tr></thead>
                 <tbody>
                   {Object.entries(ENTITY_LABELS).map(([key, label]) => {
                     const entity = report.entities[key] ?? {};
                     return <tr key={key} className="border-t border-white/5 text-ivory">
                       <td className="p-3">{label}{entity.emptySource ? " · منبع خالی؛ بدون حذف" : ""}</td>
                       <td className="p-3">{formatNumber(sourceCountFor(key))}</td><td className="p-3">{formatNumber(existingCountFor(key, entity))}</td>
-                      <td className="p-3">{formatNumber(entity.idMatchCount)}</td><td className="p-3">{formatNumber(entity.fieldConflictCount)}</td>
+                      <td className="p-3">{formatNumber(entity.idMatchCount)}</td><td className="p-3">{formatNumber(entity.exactFieldMatchCount)}</td>
+                      <td className="p-3">{formatNumber(entity.idMatchWithFieldConflictsCount ?? entity.fieldConflictCount)}</td><td className="p-3">{formatNumber(entity.idMatchIncompleteCount)}</td>
                       <td className="p-3">{formatNumber(entity.missingIdCount)}</td><td className="p-3">{formatNumber(entity.duplicateIdentifierCount ?? report.duplicateIdentifiers[key])}</td>
                     </tr>;
                   })}
@@ -179,10 +184,12 @@ export default function BrowserMigrationPreview() {
           </div>
 
           <div className="rounded-xl border border-white/10 p-4 text-sm leading-7 text-mist">
-            <h4 className="font-bold text-ivory">جزئیات اختلاف‌ها (فقط نام فیلد و ارجاع بی‌نام)</h4>
+            <h4 className="font-bold text-ivory">جزئیات مقایسه (فقط نام فیلد و ارجاع بی‌نام)</h4>
+            <p>«تطابق کامل» فقط وقتی ثبت می‌شود که همهٔ فیلدهای منبع قابل‌نگاشت و قابل‌مقایسه باشند و برابر باشند. ID منطبق با فیلد حذف‌شده یا نگاشت نامطمئن، تطابق کامل نیست.</p>
             {Object.entries(report.entities).flatMap(([key, entity]) => {
               const details = conflictDetailsFor(entity);
-              return details.length ? [<p key={key}>{ENTITY_LABELS[key] ?? key}: {details.map((item) => `${item.ref} (${item.fields.join("، ")})`).join("؛ ")}</p>] : [];
+              const unverified = fieldNamesFrom(entity.unverifiedFields);
+              return details.length || unverified.length ? [<p key={key}>{ENTITY_LABELS[key] ?? key}: {details.length ? `اختلاف ${details.map((item) => `${item.ref} (${item.fields.join("، ")})`).join("؛ ")}` : "بدون اختلاف فیلدِ مقایسه‌شده"}{unverified.length ? `؛ غیرقابل‌تأیید: ${unverified.join("، ")}` : ""}</p>] : [];
             })}
             {fieldNamesFrom(report.entities.settings?.fieldConflicts).length > 0 && <p>تنظیمات سایت: {fieldNamesFrom(report.entities.settings?.fieldConflicts).join("، ")}</p>}
             {fieldNamesFrom(report.entities.cmsContent?.hero).length > 0 && <p>Hero: {fieldNamesFrom(report.entities.cmsContent?.hero).join("، ")}</p>}

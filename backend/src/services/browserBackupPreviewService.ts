@@ -275,21 +275,85 @@ function validateBackup(value: unknown) {
   return { backup, data: parsedData, records, verifiedDigests, unavailableDigests };
 }
 
-const CATEGORY_FIELDS: Array<[string, string]> = [["slug", "slug"], ["nameFa", "nameFa"], ["nameEn", "nameEn"], ["descriptionFa", "descriptionFa"], ["descriptionEn", "descriptionEn"], ["image", "image"], ["icon", "icon"], ["parentId", "parentId"], ["order", "sortOrder"], ["isActive", "isActive"], ["color", "color"], ["price", "priceToman"], ["priceMax", "priceMaxToman"], ["durationMinutes", "durationMinutes"], ["depositEnabled", "depositEnabled"], ["depositType", "depositType"], ["depositValue", "depositValue"]];
-const LOOKBOOK_FIELDS: Array<[string, string]> = [["titleFa", "titleFa"], ["titleEn", "titleEn"], ["description", "description"], ["categoryId", "categoryId"], ["subCategoryId", "subCategoryId"], ["mediaType", "mediaType"], ["image", "imageUrl"], ["beforeImage", "beforeImageUrl"], ["afterImage", "afterImageUrl"], ["videoUrl", "videoUrl"], ["videoThumbnail", "videoThumbnailUrl"], ["featured", "featured"], ["isActive", "isActive"], ["order", "sortOrder"]];
-const SECTION_FIELDS: Array<[string, string]> = [["key", "key"], ["titleFa", "titleFa"], ["titleEn", "titleEn"], ["subtitle", "subtitle"], ["description", "description"], ["image", "imageUrl"], ["video", "videoUrl"], ["buttonText", "buttonText"], ["buttonLink", "buttonLink"], ["order", "sortOrder"], ["isActive", "isActive"], ["mode", "mode"], ["bgColor", "bgColor"]];
-const CUSTOMER_FIELDS = ["fullName", "name", "familyName", "phone", "email", "avatar", "notes"];
+type FieldMapping = {
+  source: string;
+  database?: string;
+  normalize?: "date" | "instant";
+  verification?: "direct" | "reference-only" | "unmapped";
+  compare?: (sourceValue: unknown, db: DbRecord) => boolean;
+};
+const mappings = (pairs: Array<[string, string]>): FieldMapping[] => pairs.map(([source, database]) => ({ source, database }));
+const CATEGORY_FIELDS: FieldMapping[] = [
+  ...mappings([["slug", "slug"], ["nameFa", "nameFa"], ["nameEn", "nameEn"], ["descriptionFa", "descriptionFa"], ["descriptionEn", "descriptionEn"], ["icon", "icon"], ["parentId", "parentId"], ["order", "sortOrder"], ["isActive", "isActive"], ["color", "color"], ["price", "priceToman"], ["priceMax", "priceMaxToman"], ["durationMinutes", "durationMinutes"], ["depositEnabled", "depositEnabled"], ["depositType", "depositType"], ["depositValue", "depositValue"]]),
+  { source: "image", database: "image", verification: "reference-only" },
+];
+const SPECIALIST_FIELDS: FieldMapping[] = [
+  ...mappings([["name", "name"], ["nameEn", "nameEn"], ["role", "role"], ["bio", "bio"], ["phone", "phone"], ["isActive", "isActive"], ["capacityPerSlot", "capacityPerSlot"]]),
+  { source: "image", database: "image", verification: "reference-only" },
+  { source: "categoryIds", compare: (value, db) => normalized([...(value as string[])].sort()) === normalized((db.categoryLinks ?? []).map((link: DbRecord) => String(link.categoryId)).sort()) },
+  { source: "workingHours", compare: (value, db) => {
+    const sourceHours = (value as JsonRecord[]).map((hour) => [hour.dayOfWeek, hour.isWorking, normalizeClock(hour.start), normalizeClock(hour.end), ((hour.breaks as JsonRecord[] | undefined) ?? []).map((item) => [normalizeClock(item.start), normalizeClock(item.end)]).sort((a, b) => normalized(a).localeCompare(normalized(b)))]).sort((a, b) => Number(a[0]) - Number(b[0]));
+    const dbHours = (db.workingHours ?? []).map((hour: DbRecord) => [hour.dayOfWeek, hour.isWorking, hour.startMinute, hour.endMinute, (hour.breaks ?? []).map((item: DbRecord) => [item.startMinute, item.endMinute]).sort((a: number[], b: number[]) => a[0] - b[0])]).sort((a: any[], b: any[]) => Number(a[0]) - Number(b[0]));
+    return normalized(sourceHours) === normalized(dbHours);
+  } },
+  { source: "daysOff", compare: (value, db) => normalized([...(value as string[])].sort()) === normalized((db.daysOff ?? []).map((item: DbRecord) => new Date(item.date).toISOString().slice(0, 10)).sort()) },
+];
+const LOOKBOOK_FIELDS: FieldMapping[] = [
+  ...mappings([["titleFa", "titleFa"], ["titleEn", "titleEn"], ["description", "description"], ["categoryId", "categoryId"], ["subCategoryId", "subCategoryId"], ["mediaType", "mediaType"], ["featured", "featured"], ["isActive", "isActive"], ["order", "sortOrder"]]),
+  ...[["image", "imageUrl"], ["beforeImage", "beforeImageUrl"], ["afterImage", "afterImageUrl"], ["videoUrl", "videoUrl"], ["videoThumbnail", "videoThumbnailUrl"]].map(([source, database]) => ({ source, database, verification: "reference-only" as const })),
+  { source: "createdAt", database: "createdAt", normalize: "instant" },
+];
+const SECTION_FIELDS: FieldMapping[] = [
+  ...mappings([["key", "key"], ["titleFa", "titleFa"], ["titleEn", "titleEn"], ["subtitle", "subtitle"], ["description", "description"], ["buttonText", "buttonText"], ["buttonLink", "buttonLink"], ["order", "sortOrder"], ["isActive", "isActive"], ["mode", "mode"], ["bgColor", "bgColor"]]),
+  { source: "image", database: "imageUrl", verification: "reference-only" },
+  { source: "video", database: "videoUrl", verification: "reference-only" },
+];
+const CUSTOMER_FIELDS: FieldMapping[] = [
+  ...mappings([["fullName", "fullName"], ["name", "name"], ["familyName", "familyName"], ["phone", "phone"], ["email", "email"], ["notes", "notes"]]),
+  { source: "avatar", database: "avatarUrl", verification: "reference-only" },
+  { source: "createdAt", database: "createdAt", normalize: "instant" },
+  { source: "role", verification: "unmapped" },
+  { source: "password", verification: "unmapped" },
+];
+const BOOKING_FIELDS: FieldMapping[] = [
+  ...mappings([["customerId", "customerId"], ["categoryId", "categoryId"], ["subCategoryId", "subCategoryId"], ["serviceId", "serviceId"], ["specialistId", "specialistId"], ["jalaliDate", "jalaliDate"], ["timeSlot", "timeSlot"], ["durationMinutes", "durationMinutes"], ["status", "status"], ["totalPrice", "totalPriceToman"], ["depositAmount", "depositAmountToman"], ["remainingAmount", "remainingToman"], ["paymentStatus", "paymentStatus"], ["customerName", "customerName"], ["customerPhone", "customerPhone"], ["customerEmail", "customerEmail"], ["notes", "notes"]]),
+  { source: "date", database: "date", normalize: "date" },
+  { source: "createdAt", database: "createdAt", normalize: "instant" },
+  { source: "updatedAt", database: "updatedAt", normalize: "instant" },
+];
+const HISTORY_FIELDS: FieldMapping[] = [
+  ...mappings([["customerId", "customerId"], ["bookingId", "bookingId"], ["categoryId", "categoryId"], ["jalaliDate", "jalaliDate"], ["specialistId", "specialistId"], ["specialistName", "specialistName"], ["serviceName", "serviceName"], ["description", "description"], ["pricePaid", "pricePaidToman"], ["status", "status"]]),
+  { source: "date", database: "date", normalize: "date" },
+  { source: "beforeImage", database: "beforeImageUrl", verification: "reference-only" },
+  { source: "afterImage", database: "afterImageUrl", verification: "reference-only" },
+];
+const MEDIA_FIELDS: FieldMapping[] = [
+  ...mappings([["filename", "originalName"], ["mimeType", "mimeType"], ["altText", "altText"]]),
+  { source: "uploadedAt", database: "createdAt", normalize: "instant" },
+  { source: "url", verification: "unmapped" },
+  { source: "sizeLabel", verification: "unmapped" },
+  { source: "usedIn", verification: "unmapped" },
+];
+const NOTIFICATION_FIELDS: FieldMapping[] = [
+  ...mappings([["customerId", "customerId"], ["title", "title"], ["message", "message"], ["read", "read"], ["type", "type"]]),
+  { source: "createdAt", database: "createdAt", normalize: "instant" },
+];
+const AUDIT_FIELDS: FieldMapping[] = [
+  ...mappings([["action", "action"], ["entity", "entity"], ["entityId", "entityId"], ["detail", "detail"]]),
+  { source: "timestamp", database: "createdAt", normalize: "instant" },
+  { source: "userId", verification: "unmapped" },
+];
 const knownFields: Record<string, Set<string>> = {
-  categories: new Set([...CATEGORY_FIELDS.map(([field]) => field), "id"]),
-  specialists: new Set(["id", "name", "nameEn", "role", "bio", "image", "categoryIds", "phone", "isActive", "workingHours", "capacityPerSlot", "daysOff"]),
-  lookbook: new Set(["id", ...LOOKBOOK_FIELDS.map(([field]) => field), "createdAt"]),
-  bookings: new Set(["id", "customerId", "categoryId", "subCategoryId", "specialistId", "serviceId", "durationMinutes", "date", "jalaliDate", "timeSlot", "status", "totalPrice", "depositAmount", "remainingAmount", "paymentStatus", "notes", "customerName", "customerPhone", "customerEmail", "createdAt", "updatedAt"]),
-  customers: new Set(["id", ...CUSTOMER_FIELDS, "createdAt", "password", "role"]),
-  history: new Set(["id", "customerId", "bookingId", "categoryId", "date", "jalaliDate", "specialistId", "specialistName", "serviceName", "beforeImage", "afterImage", "description", "pricePaid", "status"]),
-  media: new Set(["id", "url", "filename", "altText", "mimeType", "sizeLabel", "uploadedAt", "usedIn"]),
-  sections: new Set(["id", ...SECTION_FIELDS.map(([field]) => field)]),
-  notifications: new Set(["id", "customerId", "title", "message", "read", "createdAt", "type"]),
-  audit: new Set(["id", "action", "entity", "entityId", "userId", "detail", "timestamp"]),
+  categories: new Set(["id", ...CATEGORY_FIELDS.map((field) => field.source)]),
+  specialists: new Set(["id", ...SPECIALIST_FIELDS.map((field) => field.source)]),
+  lookbook: new Set(["id", ...LOOKBOOK_FIELDS.map((field) => field.source)]),
+  bookings: new Set(["id", ...BOOKING_FIELDS.map((field) => field.source), "customerId"]),
+  customers: new Set(["id", ...CUSTOMER_FIELDS.map((field) => field.source)]),
+  history: new Set(["id", ...HISTORY_FIELDS.map((field) => field.source)]),
+  media: new Set(["id", ...MEDIA_FIELDS.map((field) => field.source)]),
+  sections: new Set(["id", ...SECTION_FIELDS.map((field) => field.source)]),
+  notifications: new Set(["id", ...NOTIFICATION_FIELDS.map((field) => field.source), "customerId", "createdAt"]),
+  audit: new Set(["id", ...AUDIT_FIELDS.map((field) => field.source)]),
 };
 const getString = (obj: JsonRecord, key: string) => isString(obj[key]) ? obj[key] as string : "";
 const normalized = (value: unknown): string => JSON.stringify(value ?? null);
@@ -297,21 +361,25 @@ const normalizeClock = (value: unknown): number | null => {
   if (typeof value !== "string" || !/^\d{1,2}:\d{2}$/.test(value)) return null;
   const [hour, minute] = value.split(":").map(Number); return hour <= 24 && minute <= 59 ? hour * 60 + minute : null;
 };
-function recordDifferences(source: JsonRecord, db: DbRecord, fields: Array<[string, string]>) {
-  return fields.filter(([sourceField]) => Object.hasOwn(source, sourceField) && normalized(source[sourceField]) !== normalized(db[fields.find(([candidate]) => candidate === sourceField)?.[1] ?? sourceField])).map(([sourceField]) => sourceField);
-}
-function specialistRelationshipDifferences(source: SourceRecord, db: DbRecord): string[] {
-  const differences: string[] = [];
-  if (normalized([...(source.categoryIds as string[])].sort()) !== normalized((db.categoryLinks ?? []).map((link: DbRecord) => String(link.categoryId)).sort())) differences.push("categoryIds");
-  const left = (source.workingHours as JsonRecord[]).map((hour) => [hour.dayOfWeek, hour.isWorking, normalizeClock(hour.start), normalizeClock(hour.end), ((hour.breaks as JsonRecord[] | undefined) ?? []).map((item) => [normalizeClock(item.start), normalizeClock(item.end)]).sort((a, b) => normalized(a).localeCompare(normalized(b)))]).sort((a, b) => Number(a[0]) - Number(b[0]));
-  const right = (db.workingHours ?? []).map((hour: DbRecord) => [hour.dayOfWeek, hour.isWorking, hour.startMinute, hour.endMinute, (hour.breaks ?? []).map((item: DbRecord) => [item.startMinute, item.endMinute]).sort((a: number[], b: number[]) => a[0] - b[0])]).sort((a: any[], b: any[]) => Number(a[0]) - Number(b[0]));
-  if (normalized(left) !== normalized(right)) differences.push("workingHours");
-  if (Object.hasOwn(source, "daysOff")) {
-    const sourceDays = [...(source.daysOff as string[])].sort();
-    const dbDays = (db.daysOff ?? []).map((item: DbRecord) => new Date(item.date).toISOString().slice(0, 10)).sort();
-    if (normalized(sourceDays) !== normalized(dbDays)) differences.push("daysOff");
+function normalizeDateOnly(value: unknown): string | null {
+  if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString().slice(0, 10);
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const parsed = new Date(`${value}T00:00:00.000Z`);
+    if (Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value) return value;
   }
-  return differences;
+  return null;
+}
+function normalizeInstant(value: unknown): string | null {
+  const date = value instanceof Date ? value : typeof value === "string" ? new Date(value) : null;
+  return date && Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+function fieldValuesEqual(sourceValue: unknown, databaseValue: unknown, mapping: FieldMapping) {
+  if (mapping.normalize === "date") return normalizeDateOnly(sourceValue) === normalizeDateOnly(databaseValue) && normalizeDateOnly(sourceValue) !== null;
+  if (mapping.normalize === "instant") return normalizeInstant(sourceValue) === normalizeInstant(databaseValue) && normalizeInstant(sourceValue) !== null;
+  return normalized(sourceValue) === normalized(databaseValue);
+}
+function recordDifferences(source: JsonRecord, db: DbRecord, fields: FieldMapping[]) {
+  return fields.filter((mapping) => Object.hasOwn(source, mapping.source) && mapping.verification !== "unmapped" && (mapping.compare ? !mapping.compare(source[mapping.source], db) : mapping.database ? !fieldValuesEqual(source[mapping.source], db[mapping.database], mapping) : false)).map((mapping) => safeProperty(mapping.source));
 }
 function safeRef(index: number) { return `record-${String(index + 1).padStart(3, "0")}`; }
 function uniqueCounts(rows: SourceRecord[]) {
@@ -322,19 +390,53 @@ function collectUnknownFields(entity: string, rows: JsonRecord[], known: Set<str
   const fields = new Set<string>(); for (const row of rows) for (const key of Object.keys(row)) if (!known.has(key)) fields.add(safeProperty(key));
   if (fields.size) output[entity] = [...fields].sort();
 }
-function summarizeEntity(source: SourceRecord[], dbRows: DbRecord[], existingCount: number, fields: Array<[string, string]>, sourceCount = source.length) {
+function summarizeEntity(source: SourceRecord[], dbRows: DbRecord[], existingCount: number, fields: FieldMapping[], sourceCount = source.length) {
   const duplicates = uniqueCounts(source), dbById = new Map(dbRows.map((row) => [String(row.id), row]));
-  const idMatches: string[] = [], missing: string[] = [], fieldConflicts: Array<{ ref: string; fields: string[] }> = [];
-  let exactFieldMatches = 0;
+  const idMatches: string[] = [], missing: string[] = [], fieldConflicts: Array<{ ref: string; fields: string[] }> = [], incompleteComparisons: Array<{ ref: string; fields: string[] }> = [];
+  let exactFieldMatches = 0, conflictAndIncompleteCount = 0;
   source.forEach((record, index) => {
     if (duplicates.duplicateIds.has(record.id)) return;
     const db = dbById.get(record.id);
     if (!db) { missing.push(safeRef(index)); return; }
     idMatches.push(safeRef(index));
     const differences = recordDifferences(record, db, fields);
-    if (differences.length) fieldConflicts.push({ ref: safeRef(index), fields: differences }); else exactFieldMatches++;
+    const mappedNames = new Set(fields.map((field) => field.source));
+    const unverified = new Set<string>();
+    for (const mapping of fields) {
+      if (!Object.hasOwn(record, mapping.source)) unverified.add(safeProperty(mapping.source));
+      else if (mapping.verification === "unmapped") unverified.add(safeProperty(mapping.source));
+      else if (mapping.verification === "reference-only" && record[mapping.source] !== null && record[mapping.source] !== undefined && record[mapping.source] !== "") unverified.add(safeProperty(`${mapping.source}AssetBytes`));
+    }
+    for (const key of Object.keys(record)) if (key !== "id" && !mappedNames.has(key)) unverified.add(safeProperty(key));
+    if (differences.length) fieldConflicts.push({ ref: safeRef(index), fields: differences });
+    if (unverified.size) incompleteComparisons.push({ ref: safeRef(index), fields: [...unverified].sort() });
+    if (differences.length && unverified.size) conflictAndIncompleteCount++;
+    if (!differences.length && !unverified.size) exactFieldMatches++;
   });
-  return { sourceCount, existingPostgresCount: existingCount, idMatchCount: idMatches.length, exactFieldMatchCount: exactFieldMatches, fieldConflictCount: fieldConflicts.length, missingIdCount: missing.length, duplicateIdentifierCount: duplicates.duplicates, idMatchRefs: idMatches.slice(0, 100), missingRefs: missing.slice(0, 100), fieldConflicts: fieldConflicts.slice(0, 100), fieldConflictRefsOmitted: Math.max(0, fieldConflicts.length - 100), noImportProposed: true, emptySource: sourceCount === 0, emptySourceIsNotDeleteInstruction: sourceCount === 0, importability: "not-assessed" };
+  const collectionUnverified = new Set<string>();
+  const mappedNames = new Set(fields.map((field) => field.source));
+  for (const record of source) {
+    for (const mapping of fields) {
+      if (!Object.hasOwn(record, mapping.source)) collectionUnverified.add(safeProperty(mapping.source));
+      else if (mapping.verification === "unmapped") collectionUnverified.add(safeProperty(mapping.source));
+      else if (mapping.verification === "reference-only" && record[mapping.source] !== null && record[mapping.source] !== undefined && record[mapping.source] !== "") collectionUnverified.add(safeProperty(`${mapping.source}AssetBytes`));
+    }
+    for (const key of Object.keys(record)) if (key !== "id" && !mappedNames.has(key)) collectionUnverified.add(safeProperty(key));
+  }
+  const conflictCount = fieldConflicts.length, incompleteCount = incompleteComparisons.length;
+  return {
+    sourceCount, existingPostgresCount: existingCount, idMatchCount: idMatches.length,
+    exactFieldMatchCount: exactFieldMatches, fieldConflictCount: conflictCount,
+    idMatchWithFieldConflictsCount: conflictCount, idMatchIncompleteCount: incompleteCount,
+    idMatchConflictAndIncompleteCount: conflictAndIncompleteCount,
+    comparisonStatusCounts: { exactAcrossVerifiableFields: exactFieldMatches, fieldConflicts: conflictCount - conflictAndIncompleteCount, incomplete: incompleteCount - conflictAndIncompleteCount, conflictAndIncomplete: conflictAndIncompleteCount },
+    missingIdCount: missing.length, duplicateIdentifierCount: duplicates.duplicates,
+    idMatchRefs: idMatches.slice(0, 100), missingRefs: missing.slice(0, 100),
+    fieldConflicts: fieldConflicts.slice(0, 100), fieldConflictRefsOmitted: Math.max(0, fieldConflicts.length - 100),
+    incompleteComparisons: incompleteComparisons.slice(0, 100), incompleteComparisonRefsOmitted: Math.max(0, incompleteComparisons.length - 100),
+    unverifiedFields: [...new Set([...collectionUnverified, ...incompleteComparisons.flatMap((entry) => entry.fields)])].sort(),
+    noImportProposed: true, emptySource: sourceCount === 0, emptySourceIsNotDeleteInstruction: sourceCount === 0, importability: "not-assessed",
+  };
 }
 
 export interface AssetReferenceResolver { check(path: string): Promise<boolean> }
@@ -406,25 +508,45 @@ function buildReferenceReport(records: Record<RecordEntity, SourceRecord[]>, sna
 }
 function buildCustomerReport(source: SourceRecord[], dbRows: DbRecord[], existingCount: number) {
   const phoneMap = new Map<string, DbRecord[]>(), emailMap = new Map<string, DbRecord[]>(), idMap = new Map(dbRows.map((row) => [String(row.id), row]));
-  const add = (map: Map<string, DbRecord[]>, value: unknown, row: DbRecord) => { if (typeof value !== "string" || !value.trim()) return; const key = value.trim().toLowerCase(); map.set(key, [...(map.get(key) ?? []), row]); };
+  const add = (map: Map<string, DbRecord[]>, value: unknown, row: DbRecord) => {
+    if (typeof value !== "string" || !value.trim()) return;
+    const key = value.trim().toLowerCase(); map.set(key, [...(map.get(key) ?? []), row]);
+  };
   for (const row of dbRows) { add(phoneMap, row.phone, row); add(emailMap, row.email, row); }
   const sourcePhones = new Map<string, number>(), sourceEmails = new Map<string, number>();
-  for (const row of source) { const phone = getString(row, "phone").trim().toLowerCase(), email = getString(row, "email").trim().toLowerCase(); if (phone) sourcePhones.set(phone, (sourcePhones.get(phone) ?? 0) + 1); if (email) sourceEmails.set(email, (sourceEmails.get(email) ?? 0) + 1); }
+  for (const row of source) {
+    const phone = getString(row, "phone").trim().toLowerCase(), email = getString(row, "email").trim().toLowerCase();
+    if (phone) sourcePhones.set(phone, (sourcePhones.get(phone) ?? 0) + 1);
+    if (email) sourceEmails.set(email, (sourceEmails.get(email) ?? 0) + 1);
+  }
   const conflicts = source.map((row, index) => {
     const kinds = new Set<string>(), matches = new Set<string>(); const idRecord = idMap.get(row.id);
     const phone = getString(row, "phone").trim().toLowerCase(), email = getString(row, "email").trim().toLowerCase();
     for (const match of phoneMap.get(phone) ?? []) if (String(match.id) !== row.id) { kinds.add("phone-collision"); matches.add(String(match.id)); }
     for (const match of emailMap.get(email) ?? []) if (String(match.id) !== row.id) { kinds.add("email-collision"); matches.add(String(match.id)); }
-    if (idRecord && (phone !== String(idRecord.phone ?? "").trim().toLowerCase() || email !== String(idRecord.email ?? "").trim().toLowerCase())) kinds.add("id-contact-field-difference");
     const duplicateSource = (phone && (sourcePhones.get(phone) ?? 0) > 1) || (email && (sourceEmails.get(email) ?? 0) > 1);
     if (duplicateSource) kinds.add("duplicate-source-identity");
-    return kinds.size ? { sourceRef: safeRef(index), conflictKinds: [...kinds], databaseMatchCount: matches.size + Number(Boolean(idRecord)), ambiguous: Boolean(duplicateSource) || matches.size > 1 } : null;
+    if (idRecord && (phone !== String(idRecord.phone ?? "").trim().toLowerCase() || email !== String(idRecord.email ?? "").trim().toLowerCase())) kinds.add("id-contact-field-difference");
+    if (!kinds.size) return null;
+    if (idRecord) matches.add(String(idRecord.id));
+    return { sourceRef: safeRef(index), conflictKinds: [...kinds], databaseMatchCount: matches.size, ambiguous: Boolean(duplicateSource) || matches.size > 1 };
   }).filter(Boolean);
-  const duplicates = uniqueCounts(source), distinct = source.filter((row) => !duplicates.duplicateIds.has(row.id));
-  const idMatches = distinct.filter((row) => idMap.has(row.id)).length;
-  const idFieldConflictCount = conflicts.filter((row: any) => row.conflictKinds.includes("id-contact-field-difference")).length;
+  const summary = summarizeEntity(source, dbRows, existingCount, CUSTOMER_FIELDS);
+  const duplicates = uniqueCounts(source);
   const eligible = source.filter((row) => typeof row.password === "string" && row.password.length > 0).length;
-  return { sourceCount: source.length, existingPostgresCount: existingCount, idMatchCount: idMatches, exactFieldMatchCount: Math.max(0, idMatches - idFieldConflictCount), fieldConflictCount: idFieldConflictCount, missingIdCount: distinct.length - idMatches, duplicateIdentifierCount: duplicates.duplicates, identityConflictCount: conflicts.length, identityConflicts: conflicts.slice(0, 100), identityConflictRefsOmitted: Math.max(0, conflicts.length - 100), eligibleCredentialRecordCount: eligible, credentialValuesReturned: false, automaticMergeProposed: false, mergeRule: "No match is merged automatically; phone/email are checked only for conflicts and never used to infer booking ownership.", noImportProposed: true, importability: "not-assessed" };
+  return {
+    ...summary,
+    identityConflictCount: conflicts.length,
+    identityConflicts: conflicts.slice(0, 100),
+    identityConflictRefsOmitted: Math.max(0, conflicts.length - 100),
+    eligibleCredentialRecordCount: eligible,
+    credentialValuesReturned: false,
+    automaticMergeProposed: false,
+    mergeRule: "No match is merged automatically; phone/email are checked only for conflicts and never used to infer booking ownership.",
+    noImportProposed: true,
+    importability: "not-assessed",
+    duplicateIdentifierCount: duplicates.duplicates,
+  };
 }
 function safeUnknownFields(settings: JsonRecord) { return Object.keys(settings).filter((key) => !SITE_SETTING_KEYS.has(key)).map(safeProperty); }
 
@@ -513,16 +635,15 @@ export class BrowserBackupPreviewService {
     if (nestedHeroUnknown.length) unknownFields.cmsHero = nestedHeroUnknown;
 
     const categoryResult = summarizeEntity(records.categories, snapshot.categories, snapshot.counts.categories ?? 0, CATEGORY_FIELDS);
-    const specialistBase = summarizeEntity(records.specialists, snapshot.specialists, snapshot.counts.specialists ?? 0, [["name", "name"], ["nameEn", "nameEn"], ["role", "role"], ["bio", "bio"], ["image", "image"], ["phone", "phone"], ["isActive", "isActive"], ["capacityPerSlot", "capacityPerSlot"]]);
-    const nestedSpecialistConflicts = records.specialists.flatMap((row, index) => { const db = snapshot.specialists.find((candidate) => candidate.id === row.id); if (!db) return []; const fields = specialistRelationshipDifferences(row, db); return fields.length ? [{ ref: safeRef(index), fields }] : []; });
-    const specialistResult = { ...specialistBase, fieldConflictCount: specialistBase.fieldConflictCount + nestedSpecialistConflicts.length, fieldConflicts: [...specialistBase.fieldConflicts, ...nestedSpecialistConflicts].slice(0, 100), scheduleConflictCount: nestedSpecialistConflicts.filter((entry) => entry.fields.includes("workingHours") || entry.fields.includes("daysOff")).length, categoryLinkConflictCount: nestedSpecialistConflicts.filter((entry) => entry.fields.includes("categoryIds")).length };
-    const bookingResult = summarizeEntity(records.bookings, snapshot.bookings, snapshot.counts.bookings ?? 0, [["categoryId", "categoryId"], ["subCategoryId", "subCategoryId"], ["serviceId", "serviceId"], ["specialistId", "specialistId"], ["status", "status"], ["timeSlot", "timeSlot"], ["totalPrice", "totalPriceToman"], ["paymentStatus", "paymentStatus"]]);
-    const historyResult = summarizeEntity(records.history, snapshot.history, snapshot.counts.history ?? 0, [["customerId", "customerId"], ["bookingId", "bookingId"], ["categoryId", "categoryId"], ["specialistId", "specialistId"], ["status", "status"], ["pricePaid", "pricePaidToman"]]);
+    const specialistBase = summarizeEntity(records.specialists, snapshot.specialists, snapshot.counts.specialists ?? 0, SPECIALIST_FIELDS);
+    const specialistResult = { ...specialistBase, scheduleConflictCount: specialistBase.fieldConflicts.filter((entry) => entry.fields.includes("workingHours") || entry.fields.includes("daysOff")).length, categoryLinkConflictCount: specialistBase.fieldConflicts.filter((entry) => entry.fields.includes("categoryIds")).length };
+    const bookingResult = summarizeEntity(records.bookings, snapshot.bookings, snapshot.counts.bookings ?? 0, BOOKING_FIELDS);
+    const historyResult = summarizeEntity(records.history, snapshot.history, snapshot.counts.history ?? 0, HISTORY_FIELDS);
     const lookbookResult = summarizeEntity(records.lookbook, snapshot.lookbook, snapshot.counts.lookbook ?? 0, LOOKBOOK_FIELDS);
-    const mediaResult = summarizeEntity(records.media, snapshot.media, snapshot.counts.media ?? 0, [["mimeType", "mimeType"], ["altText", "altText"]]);
+    const mediaResult = summarizeEntity(records.media, snapshot.media, snapshot.counts.media ?? 0, MEDIA_FIELDS);
     const sectionsResult = summarizeEntity(records.sections, snapshot.sections, snapshot.counts.sections ?? 0, SECTION_FIELDS);
-    const notificationResult = summarizeEntity(records.notifications, snapshot.notifications, snapshot.counts.notifications ?? 0, [["title", "title"], ["message", "message"], ["read", "read"], ["type", "type"]]);
-    const auditResult = summarizeEntity(records.audit, snapshot.audit, snapshot.counts.audit ?? 0, [["action", "action"], ["entity", "entity"], ["entityId", "entityId"]]);
+    const notificationResult = summarizeEntity(records.notifications, snapshot.notifications, snapshot.counts.notifications ?? 0, NOTIFICATION_FIELDS);
+    const auditResult = summarizeEntity(records.audit, snapshot.audit, snapshot.counts.audit ?? 0, AUDIT_FIELDS);
     const customerReport = buildCustomerReport(customers, snapshot.customers, snapshot.counts.customers ?? 0);
     const settingsReport = compareSettings(settings, snapshot);
     const categoryUniqueConflicts = records.categories.filter((row) => snapshot.categories.some((db) => db.slug === row.slug && db.id !== row.id)).length;
@@ -559,9 +680,14 @@ export class BrowserBackupPreviewService {
     const cmsSectionRecords = cmsSections.filter((row): row is SourceRecord => isString(row.id));
     const cmsSectionsWithoutIdCount = cmsSections.length - cmsSectionRecords.length;
     const cmsSectionMatches = summarizeEntity(cmsSectionRecords, snapshot.sections, snapshot.counts.sections ?? 0, SECTION_FIELDS, cmsSections.length);
-    const heroFields: Array<[string, string]> = [["titleFa", "titleFa"], ["titleEn", "titleEn"], ["subtitle", "subtitle"], ["description", "description"], ["image", "imageUrl"], ["video", "videoUrl"], ["ctaPrimary", "ctaPrimary"], ["ctaSecondary", "ctaSecondary"]];
-    const heroFieldConflicts = snapshot.cmsHero ? recordDifferences(cmsHero, snapshot.cmsHero, heroFields) : heroFields.filter(([key]) => Object.hasOwn(cmsHero, key)).map(([key]) => key);
+    const heroFields: FieldMapping[] = [
+      ...mappings([["titleFa", "titleFa"], ["titleEn", "titleEn"], ["subtitle", "subtitle"], ["description", "description"], ["ctaPrimary", "ctaPrimary"], ["ctaSecondary", "ctaSecondary"]]),
+      { source: "image", database: "imageUrl", verification: "reference-only" },
+      { source: "video", database: "videoUrl", verification: "reference-only" },
+    ];
+    const heroFieldConflicts = snapshot.cmsHero ? recordDifferences(cmsHero, snapshot.cmsHero, heroFields) : heroFields.filter((field) => Object.hasOwn(cmsHero, field.source)).map((field) => field.source);
     const cmsSettingsReport = isObject(cms.settings) ? compareSettings(cms.settings, snapshot) : null;
+    const cmsHeroUnverifiedFields = heroFields.filter((field) => !Object.hasOwn(cmsHero, field.source) || field.verification === "reference-only").map((field) => field.verification === "reference-only" ? `${field.source}AssetBytes` : field.source);
     const dbCounts = { ...snapshot.counts, siteConfiguration: snapshot.siteConfiguration ? 1 : 0, salonSettings: snapshot.salonSettings ? 1 : 0, phones: snapshot.phones.length, socialLinks: snapshot.socialLinks.length, cmsHero: snapshot.cmsHero ? 1 : 0 };
     const cleanupPresent = Object.hasOwn(data, BACKUP_KEYS.cleanupMarker);
     const missingKeys = (requireObject(requireObject(parsed.backup.inventory).localStorage).missingKeys as string[]);
@@ -572,6 +698,14 @@ export class BrowserBackupPreviewService {
       sourceCounts: Object.fromEntries(Object.entries(ENTITY_KEYS).map(([entity, key]) => [entity, records[entity as RecordEntity].length])),
       auxiliarySourceCounts: { settingsTopLevelFields: Object.keys(settings).length, settingsSourcePresent: Object.hasOwn(data, BACKUP_KEYS.settings), cleanupMarkerPresent: cleanupPresent, services: serviceRows.length, cmsSections: cmsSections.length, cmsContentPresent: Object.hasOwn(data, BACKUP_KEYS.cmsContent), cmsHeroPresent: Object.hasOwn(cms, "hero"), missingSupportedKeys: missingKeys.length },
       existingPostgresCounts: dbCounts,
+      comparisonSemantics: {
+        exact: "An ID-matched source record with no compared field conflict and no omitted, unmapped, unsupported, or media-byte-unverified field.",
+        fieldConflict: "At least one explicitly mapped value differs; only safe field names and opaque source references are returned.",
+        incomplete: "At least one source field is omitted, unmapped, unsupported, or cannot be verified; this is never counted as exact.",
+        media: "Matching path/URL strings prove reference-string equality only, never stored asset-byte equality.",
+        otherStatuses: ["missing-id", "duplicate-id", "identity-collision", "invalid-relationship", "unmapped-or-unsupported"],
+        importability: "not-assessed",
+      },
       entities: {
         categories: { ...categoryResult, uniqueSlugConflictCount: categoryUniqueConflicts, invalidParentReferenceCount: references.invalidReferencesByField["category.parentId"] ?? 0, authority: "PostgreSQL remains authoritative; no overwrite proposed." },
         specialists: { ...specialistResult, invalidCategoryReferenceCount: references.invalidReferencesByField["specialist.categoryIds"] ?? 0, authority: "PostgreSQL remains authoritative; schedule clock conversion is not proposed." },
@@ -584,8 +718,8 @@ export class BrowserBackupPreviewService {
         settings: settingsReport,
         notifications: { ...notificationResult, emptySourcePolicy: "An empty browser collection never deletes PostgreSQL notifications." },
         audit: { ...auditResult, emptySourcePolicy: "An empty browser collection never deletes PostgreSQL activity logs." },
-        services: { sourceCount: serviceRows.length, existingPostgresCount: 0, recordsNotSafelyMapped: serviceRows.length, mapping: "Dormant legacy key; current catalog is ServiceCategory. No separate PostgreSQL service model is mapped." },
-        cmsContent: { sourcePresent: Object.hasOwn(data, BACKUP_KEYS.cmsContent), recordsNotSafelyMapped: Object.keys(cms).length ? 1 : 0, sections: { ...cmsSectionMatches, recordsWithoutId: cmsSectionsWithoutIdCount }, hero: { sourcePresent: Object.hasOwn(cms, "hero"), existingPostgresCount: snapshot.cmsHero ? 1 : 0, fieldConflictCount: heroFieldConflicts.length, fieldConflicts: heroFieldConflicts, noImportProposed: true }, nestedSettings: cmsSettingsReport, mapping: "Compound CMS content has no direct table; sections/settings/hero are compared to their own PostgreSQL models, but no compound import mapping is approved." },
+        services: { sourceCount: serviceRows.length, existingPostgresCount: 0, recordsNotSafelyMapped: serviceRows.length, unverifiedRecordCount: serviceRows.length, unverifiedFields: [...new Set(serviceRows.flatMap((row) => Object.keys(row).map(safeProperty)))].sort(), comparisonStatusCounts: { unmappedOrUnsupported: serviceRows.length }, importability: "not-assessed", mapping: "Dormant legacy key; current catalog is ServiceCategory. No separate PostgreSQL service model is mapped." },
+        cmsContent: { sourcePresent: Object.hasOwn(data, BACKUP_KEYS.cmsContent), recordsNotSafelyMapped: Object.keys(cms).length ? 1 : 0, unverifiedFields: Object.keys(cms).map(safeProperty).sort(), comparisonStatusCounts: { unmappedOrUnsupported: Object.keys(cms).length ? 1 : 0 }, exactFieldMatchCount: 0, importability: "not-assessed", sections: { ...cmsSectionMatches, recordsWithoutId: cmsSectionsWithoutIdCount }, hero: { sourcePresent: Object.hasOwn(cms, "hero"), existingPostgresCount: snapshot.cmsHero ? 1 : 0, fieldConflictCount: heroFieldConflicts.length, fieldConflicts: heroFieldConflicts, unverifiedFields: [...new Set(cmsHeroUnverifiedFields)], exactFieldMatchCount: 0, noImportProposed: true, importability: "not-assessed" }, nestedSettings: cmsSettingsReport, mapping: "Compound CMS content has no direct table; sections/settings/hero are compared to their own PostgreSQL models, but no compound import mapping is approved." },
         cleanupMarker: { sourcePresent: cleanupPresent, existingPostgresCount: 0, includedAsProvenanceOnly: true },
       },
       references: { ...references, invalidMediaIdReferenceCount: missingMediaIds.length },
@@ -596,7 +730,7 @@ export class BrowserBackupPreviewService {
       unknownFields,
       unknownLocalStorageKeyCount: (requireObject(requireObject(parsed.backup.inventory).localStorage).unresolvedKeys as unknown[]).length,
       unmappedRecordCounts: { services: serviceRows.length, cmsContent: Object.keys(cms).length ? 1 : 0, customerHistoryMediaUrlOnly: records.history.filter((row) => Boolean(row.beforeImage || row.afterImage)).length },
-      recordsCannotYetBeSafelyMapped: [...(serviceRows.length ? ["services"] : []), ...(Object.keys(cms).length ? ["cmsContent"] : []), ...(settingsReport.unknownFields.length ? ["unknown-site-settings"] : []), ...(specialistResult.fieldConflictCount ? ["specialist-field-conflicts"] : []), ...(categoryResult.fieldConflictCount ? ["category-field-conflicts"] : []), ...(categoryUniqueConflicts ? ["category-slug-unique-conflicts"] : []), ...(customerReport.identityConflictCount ? ["customer-identity-conflicts"] : []), ...(assetCounts.unsafe ? ["unsafe-media-paths"] : []), ...(assetCounts.missingStatic ? ["missing-static-media-paths"] : []), ...(missingMediaIds.length ? ["unresolved-media-id-references"] : []), ...(settingsReport.fieldConflictCount ? ["site-settings-conflicts"] : [])],
+      recordsCannotYetBeSafelyMapped: [...(serviceRows.length ? ["services"] : []), ...(Object.keys(cms).length ? ["cmsContent"] : []), ...(settingsReport.unknownFields.length ? ["unknown-site-settings"] : []), ...(specialistResult.fieldConflictCount ? ["specialist-field-conflicts"] : []), ...(categoryResult.fieldConflictCount ? ["category-field-conflicts"] : []), ...(categoryUniqueConflicts ? ["category-slug-unique-conflicts"] : []), ...(customerReport.identityConflictCount ? ["customer-identity-conflicts"] : []), ...(customerReport.idMatchIncompleteCount ? ["customer-comparison-incomplete"] : []), ...(bookingResult.idMatchIncompleteCount ? ["booking-comparison-incomplete"] : []), ...(historyResult.idMatchIncompleteCount ? ["history-comparison-incomplete"] : []), ...(mediaResult.idMatchIncompleteCount ? ["media-comparison-incomplete"] : []), ...(auditResult.idMatchIncompleteCount ? ["audit-comparison-incomplete"] : []), ...(assetCounts.unsafe ? ["unsafe-media-paths"] : []), ...(assetCounts.missingStatic ? ["missing-static-media-paths"] : []), ...(missingMediaIds.length ? ["unresolved-media-id-references"] : []), ...(settingsReport.fieldConflictCount ? ["site-settings-conflicts"] : [])],
       noImportProposed: true, noDatabaseWritesPerformed: true, confirmation: "No database writes performed",
       privacy: { customerNamesReturned: false, phonesReturned: false, emailsReturned: false, passwordsReturned: false, fullMediaUrlsReturned: false, requestBodyLogged: false, cacheControl: "no-store" },
     };
@@ -612,14 +746,14 @@ export class PrismaBrowserBackupPreviewRepository implements BrowserBackupPrevie
       Promise.all([this.prisma.serviceCategory.count(), this.prisma.specialist.count(), this.prisma.booking.count(), this.prisma.customerProfile.count(), this.prisma.customerServiceHistory.count(), this.prisma.lookbookEntry.count(), this.prisma.mediaAsset.count(), this.prisma.cmsSection.count(), this.prisma.customerNotification.count(), this.prisma.activityLog.count(), this.prisma.holiday.count()]).then(([categoriesCount, specialistsCount, bookingsCount, customersCount, historyCount, lookbookCount, mediaCount, sectionsCount, notificationsCount, auditCount, holidayCount]) => ({ categories: categoriesCount, specialists: specialistsCount, bookings: bookingsCount, customers: customersCount, history: historyCount, lookbook: lookbookCount, media: mediaCount, sections: sectionsCount, notifications: notificationsCount, audit: auditCount, holidays: holidayCount })),
       this.prisma.serviceCategory.findMany({ where: orValues(q.categoryIds, "slug", q.categorySlugs), select: { id: true, slug: true, nameFa: true, nameEn: true, descriptionFa: true, descriptionEn: true, image: true, icon: true, parentId: true, sortOrder: true, isActive: true, color: true, priceToman: true, priceMaxToman: true, durationMinutes: true, depositEnabled: true, depositType: true, depositValue: true } }),
       this.prisma.specialist.findMany({ where: whereIds(q.specialistIds), select: { id: true, name: true, nameEn: true, role: true, bio: true, image: true, phone: true, isActive: true, capacityPerSlot: true, categoryLinks: { select: { categoryId: true } }, workingHours: { select: { dayOfWeek: true, isWorking: true, startMinute: true, endMinute: true, breaks: { select: { startMinute: true, endMinute: true } } }, orderBy: { dayOfWeek: "asc" } }, daysOff: { select: { date: true }, orderBy: { date: "asc" } } } }),
-      this.prisma.customerProfile.findMany({ where: { OR: [...(q.customerIds.length ? [{ id: { in: q.customerIds } }] : []), ...(q.customerPhones.length ? [{ phone: { in: q.customerPhones } }] : []), ...(q.customerEmails.length ? [{ email: { in: q.customerEmails } }] : [])] }, select: { id: true, phone: true, email: true } }),
-      this.prisma.booking.findMany({ where: whereIds(q.bookingIds), select: { id: true, categoryId: true, subCategoryId: true, serviceId: true, specialistId: true, customerProfileId: true, customerId: true, status: true, timeSlot: true, totalPriceToman: true, paymentStatus: true } }),
-      this.prisma.customerServiceHistory.findMany({ where: whereIds(q.historyIds), select: { id: true, customerId: true, bookingId: true, categoryId: true, specialistId: true, status: true, pricePaidToman: true, beforeMediaId: true, afterMediaId: true } }),
+      this.prisma.customerProfile.findMany({ where: { OR: [...(q.customerIds.length ? [{ id: { in: q.customerIds } }] : []), ...(q.customerPhones.length ? [{ phone: { in: q.customerPhones } }] : []), ...(q.customerEmails.length ? [{ email: { in: q.customerEmails } }] : [])] }, select: { id: true, fullName: true, name: true, familyName: true, phone: true, email: true, avatarUrl: true, notes: true, createdAt: true } }),
+      this.prisma.booking.findMany({ where: whereIds(q.bookingIds), select: { id: true, customerId: true, categoryId: true, subCategoryId: true, serviceId: true, specialistId: true, date: true, jalaliDate: true, timeSlot: true, durationMinutes: true, status: true, totalPriceToman: true, depositAmountToman: true, remainingToman: true, paymentStatus: true, customerName: true, customerPhone: true, customerEmail: true, notes: true, createdAt: true, updatedAt: true } }),
+      this.prisma.customerServiceHistory.findMany({ where: whereIds(q.historyIds), select: { id: true, customerId: true, bookingId: true, categoryId: true, date: true, jalaliDate: true, specialistId: true, specialistName: true, serviceName: true, beforeImageUrl: true, afterImageUrl: true, description: true, pricePaidToman: true, status: true, beforeMediaId: true, afterMediaId: true } }),
       this.prisma.lookbookEntry.findMany({ where: whereIds(q.lookbookIds), select: { id: true, titleFa: true, titleEn: true, description: true, categoryId: true, subCategoryId: true, mediaType: true, imageUrl: true, beforeImageUrl: true, afterImageUrl: true, videoUrl: true, videoThumbnailUrl: true, featured: true, isActive: true, sortOrder: true, imageMediaId: true, beforeMediaId: true, afterMediaId: true, thumbnailMediaId: true } }),
-      this.prisma.mediaAsset.findMany({ where: whereIds(q.mediaIds), select: { id: true, mimeType: true, byteSize: true, altText: true, isPublic: true, everPublic: true } }),
+      this.prisma.mediaAsset.findMany({ where: whereIds(q.mediaIds), select: { id: true, originalName: true, mimeType: true, altText: true, createdAt: true } }),
       this.prisma.cmsSection.findMany({ where: orValues(q.sectionIds, "key", q.sectionKeys), select: { id: true, key: true, titleFa: true, titleEn: true, subtitle: true, description: true, imageUrl: true, videoUrl: true, buttonText: true, buttonLink: true, sortOrder: true, isActive: true, mode: true, bgColor: true, imageMediaId: true, videoMediaId: true } }),
-      this.prisma.customerNotification.findMany({ where: whereIds(q.notificationIds), select: { id: true, title: true, message: true, read: true, type: true } }),
-      this.prisma.activityLog.findMany({ where: whereIds(q.auditIds), select: { id: true, action: true, entity: true, entityId: true } }),
+      this.prisma.customerNotification.findMany({ where: whereIds(q.notificationIds), select: { id: true, customerId: true, title: true, message: true, read: true, type: true, createdAt: true } }),
+      this.prisma.activityLog.findMany({ where: whereIds(q.auditIds), select: { id: true, action: true, entity: true, entityId: true, detail: true, createdAt: true } }),
       this.prisma.siteConfiguration.findUnique({ where: { id: "site" }, select: { brandName: true, brandShort: true, tagline: true, statement: true, city: true, location: true, locationShort: true, whatsapp: true, whatsappDisplay: true, mapsQuery: true, currency: true, workingHoursNote: true, seoTitle: true, seoDescription: true } }),
       this.prisma.salonSettings.findUnique({ where: { id: "salon" }, select: { depositGlobalEnabled: true, depositGlobalType: true, depositGlobalValue: true } }),
       this.prisma.sitePhone.findMany({ where: { siteConfigurationId: "site" }, select: { label: true, value: true, telephone: true, whatsapp: true, sortOrder: true }, orderBy: [{ sortOrder: "asc" }, { id: "asc" }] }),
@@ -630,7 +764,7 @@ export class PrismaBrowserBackupPreviewRepository implements BrowserBackupPrevie
       q.specialistReferenceIds.length ? this.prisma.specialist.findMany({ where: { id: { in: q.specialistReferenceIds } }, select: { id: true } }).then((rows) => rows.map((row) => row.id)) : Promise.resolve([]),
       q.customerReferenceIds.length ? this.prisma.customerProfile.findMany({ where: { id: { in: q.customerReferenceIds } }, select: { id: true } }).then((rows) => rows.map((row) => row.id)) : Promise.resolve([]),
       q.bookingReferenceIds.length ? this.prisma.booking.findMany({ where: { id: { in: q.bookingReferenceIds } }, select: { id: true } }).then((rows) => rows.map((row) => row.id)) : Promise.resolve([]),
-      q.mediaReferenceIds.length ? this.prisma.mediaAsset.findMany({ where: { id: { in: q.mediaReferenceIds } }, select: { id: true, isPublic: true, everPublic: true } }).then((rows) => rows.map((row) => row.id)) : Promise.resolve([]),
+      q.mediaReferenceIds.length ? this.prisma.mediaAsset.findMany({ where: { id: { in: q.mediaReferenceIds } }, select: { id: true } }).then((rows) => rows.map((row) => row.id)) : Promise.resolve([]),
     ]);
     return { counts, categories, specialists, customers, bookings, history, lookbook, media, sections, notifications, audit, siteConfiguration, salonSettings, phones, socialLinks, holidays, cmsHero, categoryReferenceIds: categoryReferences, specialistReferenceIds: specialistReferences, customerReferenceIds: customerReferences, bookingReferenceIds: bookingReferences, mediaReferenceIds: mediaReferences };
   }
