@@ -121,6 +121,9 @@ jobs:
               /^  location:/ { print "::error title=Backend test location::" $0 }
               /^  failureType:/ { print "::error title=Backend test failure type::" $0 }
             ' "$RUNNER_TEMP/backend-test-output.log"
+            grep -E '^  error:' "$RUNNER_TEMP/backend-test-output.log" \
+              | sed -E 's/[A-Za-z0-9_-]{32,}/[REDACTED]/g' \
+              | while IFS= read -r line; do echo "::error title=Backend test diagnostic::$line"; done
             exit "$result"
           fi
           cat "$RUNNER_TEMP/backend-test-output.log"
