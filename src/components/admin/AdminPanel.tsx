@@ -2,13 +2,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useData } from "@/context/DataContext";
 import { useAuth } from "@/context/AuthContext";
 import { formatToman, formatDuration, toFaDigits, BOOKING_STATUSES } from "@/lib/format";
-import type { ServiceCategory, Specialist, WorkingHour } from "@/types";
-import { isoToJalaliDisplay } from "@/lib/jalali";
+import { BOOKING_STATUS_TRANSITIONS, PAYMENT_STATUS_LABELS } from "@/lib/bookingStatus";
+import { getCustomerDossier } from "@/lib/customerDossier";
+import { JalaliDatePicker } from "@/components/ui/JalaliDatePicker";
+import type { Booking, ServiceCategory, Specialist, WorkingHour } from "@/types";
+import { formatJalaliDateTime, isoToJalaliDisplay } from "@/lib/jalali";
 import { cn } from "@/utils/cn";
 import { uid } from "@/lib/storage";
 import { itemBelongsToCategory, subCategoriesOf, sortCategories } from "@/lib/categories";
 import { adminAuthRequest } from "@/lib/adminAuthApi";
-import { fromApiCategory, fromApiBooking, listAdminCategories, listAdminSpecialists, listAdminBookings, saveGlobalDeposit, listGlobalHolidays, fromApiSpecialist, toApiCategory, toApiHours } from "@/lib/adminManagementApi";
+import { fromApiCategory, fromApiBooking, listAdminCategories, listAdminSpecialists, listAdminBookings, listAdminCustomerBookings, saveGlobalDeposit, listGlobalHolidays, fromApiSpecialist, toApiCategory, toApiHours } from "@/lib/adminManagementApi";
 
 type Tab = "dashboard" | "categories" | "lookbook" | "bookings" | "customers" | "specialists" | "media" | "cms" | "finance" | "settings" | "audit";
 
@@ -89,7 +92,7 @@ export default function AdminPanel({ onClose }: { onClose?: () => void }) {
                   {auditLogs.length === 0 ? <p className="text-xs text-mist">هنوز عملیاتی ثبت نشده</p> : auditLogs.slice(0, 50).map((log) => (
                     <div key={log.id} className="flex justify-between border-b border-white/5 py-2 text-xs">
                       <span className="text-ivory">{log.action} · {log.entity} {log.entityId.slice(0, 6)}</span>
-                      <span className="text-mist">{new Date(log.timestamp).toLocaleString("fa-IR")}</span>
+                      <span className="text-mist">{formatJalaliDateTime(log.timestamp)}</span>
                     </div>
                   ))}
                 </div>
@@ -603,23 +606,53 @@ function BookingsTab() {
   const [total, setTotal] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
-  useEffect(() => { let active = true; const params = new URLSearchParams({ page: String(page), pageSize: "50" }); if (filterStatus !== "all") params.set("status", filterStatus); if (filterDate) params.set("date", filterDate); if (filterSpecialist !== "all") params.set("specialistId", filterSpecialist); void Promise.all([listAdminBookings(params), listAdminSpecialists(), listAdminCategories()]).then(([result, staff, cats]) => { if (active) { setBookings(result.data); setTotal(result.total); setSpecialists(staff); setCategories(cats); } }).catch((error) => { if (active) alert(error.message); }); return () => { active = false; }; }, [page, filterStatus, filterDate, filterSpecialist]);
-  const updateStatus = async (id: string, status: string) => {
-    if (saving) return; setSaving(id);
-    try { const row = await adminAuthRequest<any>(`/api/admin/bookings/${encodeURIComponent(id)}/status`, { method: "PATCH", body: JSON.stringify({ status }) }); const saved = fromApiBooking(row); setBookings((prev) => prev.map((item) => item.id === id ? saved : item)); return true; }
-    catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); return false; }
+  useEffect(() => {
+    let active = true;
+    const params = new URLSearchParams({ page: String(page), pageSize: "50" });
+    if (filterStatus !== "all") params.set("status", filterStatus);
+    if (filterDate) params.set("date", filterDate);
+    if (filterSpecialist !== "all") params.set("specialistId", filterSpecialist);
+    void Promise.all([listAdminBookings(params), listAdminSpecialists(), listAdminCategories()])
+      .then(([result, staff, cats]) => { if (active) { setBookings(result.data); setTotal(result.total); setSpecialists(staff); setCategories(cats); } })
+      .catch((error) => { if (active) alert(error.message); });
+    return () => { active = false; };
+  }, [page, filterStatus, filterDate, filterSpecialist]);
+  const updateStatus = async (id: string, status: string, expectedStatus: string) => {
+    if (saving) return false;
+    setSaving(id);
+    try {
+      const row = await adminAuthRequest<any>(`/api/admin/bookings/${encodeURIComponent(id)}/status`, { method: "PATCH", body: JSON.stringify({ status, expectedStatus }) });
+      const saved = fromApiBooking(row);
+      setBookings((prev) => prev.map((item) => item.id === id ? saved : item));
+      return true;
+    } catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); return false; }
     finally { setSaving(null); }
   };
   return <div className="space-y-4"><h2 className="font-serif text-xl text-ivory">مدیریت رزروها</h2>
-    <div className="flex flex-wrap gap-2"><select value={filterStatus} onChange={(e) => { setPage(1); setFilterStatus(e.target.value); }} className="rounded-full border border-white/10 bg-ink-3 px-3 py-1.5 text-xs text-ivory"><option value="all">همه وضعیت‌ها</option>{Object.entries(BOOKING_STATUSES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select>
-      <input type="date" value={filterDate} onChange={(e) => { setPage(1); setFilterDate(e.target.value); }} className="rounded-full border border-white/10 bg-ink-3 px-3 py-1.5 text-xs text-ivory" />
+    <div className="flex flex-wrap gap-2"><select value={filterStatus} onChange={(e) => { setPage(1); setFilterStatus(e.target.value); }} className="rounded-full border border-white/10 bg-ink-3 px-3 py-1.5 text-xs text-ivory"><option value="all">همه وضعیت‌ها</option>{Object.entries(BOOKING_STATUSES).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}</select>
+      <JalaliDatePicker value={filterDate || null} onChange={(date) => { setPage(1); setFilterDate(date); }} allowPast allowFridays clearable placeholder="انتخاب تاریخ" className="rounded-full border border-white/10 bg-ink-3 px-3 py-1.5 text-xs text-ivory" />
       <select value={filterSpecialist} onChange={(e) => { setPage(1); setFilterSpecialist(e.target.value); }} className="rounded-full border border-white/10 bg-ink-3 px-3 py-1.5 text-xs text-ivory"><option value="all">همه متخصصان</option>{specialists.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><span className="px-2 py-1 text-xs text-mist">{total} رزرو</span>
     </div>
-    <div className="grid gap-3">{bookings.map((b) => { const itemName = categories.find((c) => c.id === (b.subCategoryId || b.categoryId))?.nameFa || categories.find((c) => c.id === b.categoryId)?.nameFa || "—"; const isSel = selected === b.id;
-      return <div key={b.id} className="rounded-xl border border-white/10 bg-ink-2 p-3"><div className="flex flex-wrap justify-between gap-2"><div><p className="text-sm font-bold text-ivory">{b.customerName} · {itemName}</p><p className="text-xs text-ivory-2/80">{isoToJalaliDisplay(b.date)} ساعت {b.timeSlot} · متخصص: {specialists.find((s) => s.id === b.specialistId)?.name}</p><p className="text-xs text-champagne">{formatToman(b.totalPrice)} · بیعانه {formatToman(b.depositAmount)} · {b.paymentStatus}</p></div><span className={cn("h-fit rounded-full border px-2 py-1 text-xs", BOOKING_STATUSES[b.status].color)}>{BOOKING_STATUSES[b.status].label}</span></div>
-        <div className="mt-3 flex flex-wrap gap-1">{Object.entries(BOOKING_STATUSES).map(([key, value]) => <button key={key} disabled={saving === b.id || b.status === key} onClick={() => void updateStatus(b.id, key)} className={cn("rounded-full px-2 py-1 text-[11px]", b.status === key ? "bg-champagne text-ink font-bold" : "border border-white/10 text-ivory")}>{value.label}</button>)}</div>
-        <div className="mt-2 flex gap-2"><button onClick={() => setSelected(isSel ? null : b.id)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">جزئیات</button><button onClick={() => { if (confirm("آیا این رزرو به تاریخچه زیبایی مشتری اضافه شود؟")) void updateStatus(b.id, "completed").then((ok) => { if (ok && b.customerId) addHistory({ customerId: b.customerId, bookingId: b.id, categoryId: b.subCategoryId || b.categoryId, date: b.date, jalaliDate: b.jalaliDate, specialistId: b.specialistId, specialistName: specialists.find((item) => item.id === b.specialistId)?.name || "", serviceName: itemName, description: `انجام ${itemName}`, pricePaid: b.totalPrice, status: "completed" }); }); }} className="rounded bg-emerald-500/20 px-2 py-1 text-xs text-emerald-300">ثبت انجام‌شده</button><button onClick={() => alert("رزروها از سامانه حذف نمی‌شوند.")} className="rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">حذف</button></div>
-        {isSel && <div className="mt-3 rounded-lg bg-ink-3 p-3 text-xs"><p className="text-ivory">تلفن: {b.customerPhone} · ایمیل: {b.customerEmail || "—"}</p><p className="text-mist">یادداشت: {b.notes || "—"}</p><p className="text-mist">شناسه: {b.id}</p></div>}
+    <div className="grid gap-3">{bookings.map((b) => {
+      const primaryName = categories.find((category) => category.id === b.categoryId)?.nameFa || "ثبت نشده";
+      const selectedService = categories.find((category) => category.id === b.serviceId);
+      const rowServiceName = selectedService?.nameFa || "ثبت نشده";
+      const assignedSpecialist = specialists.find((specialist) => specialist.id === b.specialistId);
+      const isSel = selected === b.id;
+      const allowedTargets = BOOKING_STATUS_TRANSITIONS[b.status];
+      const duration = b.durationMinutes || selectedService?.durationMinutes;
+      return <div key={b.id} className="rounded-xl border border-white/10 bg-ink-2 p-3">
+        <div className="flex flex-wrap justify-between gap-2"><div><p className="text-sm font-bold text-ivory">{b.customerName} · {rowServiceName}</p><p className="text-xs text-ivory-2/80">{isoToJalaliDisplay(b.date)} ساعت {b.timeSlot} · متخصص: {assignedSpecialist?.name || "ثبت نشده"}</p><p className="text-xs text-champagne">{formatToman(b.totalPrice)} · بیعانه {formatToman(b.depositAmount)} · وضعیت پرداخت: {PAYMENT_STATUS_LABELS[b.paymentStatus]}</p></div><span className={cn("h-fit rounded-full border px-2 py-1 text-xs", BOOKING_STATUSES[b.status].color)}>وضعیت رزرو: {BOOKING_STATUSES[b.status].label}</span></div>
+        {allowedTargets.length > 0 && <div className="mt-3 flex flex-wrap gap-1">{allowedTargets.filter((status) => status !== "completed").map((status) => <button key={status} disabled={saving === b.id} onClick={() => void updateStatus(b.id, status, b.status)} className="rounded-full border border-white/10 px-2 py-1 text-[11px] text-ivory">{BOOKING_STATUSES[status].label}</button>)}</div>}
+        <div className="mt-2 flex gap-2"><button onClick={() => setSelected(isSel ? null : b.id)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">جزئیات</button>{allowedTargets.includes("completed") && <button disabled={saving === b.id} onClick={() => { if (!confirm("آیا این رزرو به تاریخچه زیبایی مشتری اضافه شود؟")) return; void updateStatus(b.id, "completed", b.status).then((ok) => { if (ok && b.customerId) addHistory({ customerId: b.customerId, bookingId: b.id, categoryId: b.subCategoryId || b.categoryId, date: b.date, jalaliDate: b.jalaliDate, specialistId: b.specialistId, specialistName: assignedSpecialist?.name || "", serviceName: rowServiceName, description: `انجام ${rowServiceName}`, pricePaid: b.totalPrice, status: "completed" }); }); }} className="rounded bg-emerald-500/20 px-2 py-1 text-xs text-emerald-300">ثبت انجام‌شده</button>}<button onClick={() => alert("رزروها از سامانه حذف نمی‌شوند.")} className="rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">حذف</button></div>
+        {isSel && <div className="mt-3 grid gap-2 rounded-lg bg-ink-3 p-3 text-xs sm:grid-cols-2">
+          <p className="text-ivory">مشتری: {b.customerName || "ثبت نشده"}</p><p className="text-ivory">شماره موبایل: {b.customerPhone || "ثبت نشده"}</p><p className="text-ivory">ایمیل: {b.customerEmail || "ثبت نشده"}</p>
+          <p className="text-ivory">دسته‌بندی اصلی: {primaryName}</p><p className="text-ivory">زیردسته: {b.subCategoryId ? categories.find((category) => category.id === b.subCategoryId)?.nameFa || "ثبت نشده" : "ندارد"}</p><p className="text-ivory">خدمت: {rowServiceName}</p>
+          <p className="text-ivory">متخصص: {assignedSpecialist?.name || "ثبت نشده"}</p><p className="text-ivory">تاریخ: {isoToJalaliDisplay(b.date)}</p><p className="text-ivory">ساعت: {b.timeSlot || "ثبت نشده"}</p><p className="text-ivory">مدت: {duration ? formatDuration(duration) : "ثبت نشده"}</p>
+          <p className="text-ivory">مبلغ کل: {formatToman(b.totalPrice)}</p><p className="text-ivory">بیعانه: {formatToman(b.depositAmount)}</p><p className="text-ivory">باقی‌مانده: {formatToman(b.remainingAmount)}</p>
+          <p className="text-ivory">وضعیت پرداخت: {PAYMENT_STATUS_LABELS[b.paymentStatus]}</p><p className="text-ivory">وضعیت رزرو: {BOOKING_STATUSES[b.status]?.label || "ثبت نشده"}</p>
+          <p className="text-mist sm:col-span-2">یادداشت: {b.notes || "ثبت نشده"}</p><p className="text-mist sm:col-span-2">شناسه رزرو: {b.id}</p>
+        </div>}
       </div>;
     })}{bookings.length === 0 && <p className="py-8 text-center text-sm text-mist">رزروی یافت نشد</p>}</div>
     {total > 50 && <div className="flex gap-2"><button disabled={page <= 1} onClick={() => setPage((value) => value - 1)} className="rounded border border-white/10 px-3 py-1 text-xs text-ivory">←</button><span className="px-2 py-1 text-xs text-mist">{page}</span><button disabled={page * 50 >= total} onClick={() => setPage((value) => value + 1)} className="rounded border border-white/10 px-3 py-1 text-xs text-ivory">→</button></div>}
@@ -627,48 +660,135 @@ function BookingsTab() {
 }
 
 function CustomersTab() {
-  const { customers, bookings, history, addCustomerNote, updateCustomer } = useData();
-  const [selected, setSelected] = useState<string | null>(null);
-  const sel = customers.find((c) => c.id === selected);
+  const { customers, history, notifications, categories, addCustomerNote } = useData();
+  const customerRows = customers.filter((customer) => customer.role === "customer");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [bookingRequest, setBookingRequest] = useState<{ customerId: string | null; data: Booking[]; categories: ServiceCategory[]; specialists: Specialist[]; loading: boolean; error: string | null }>({ customerId: null, data: [], categories: [], specialists: [], loading: false, error: null });
+  const [bookingReloadKey, setBookingReloadKey] = useState(0);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    let active = true;
+    setBookingRequest({ customerId: selectedId, data: [], categories: [], specialists: [], loading: true, error: null });
+    void Promise.all([listAdminCustomerBookings(selectedId), listAdminCategories(), listAdminSpecialists()])
+      .then(([data, postgresCategories, postgresSpecialists]) => { if (active) setBookingRequest({ customerId: selectedId, data, categories: postgresCategories, specialists: postgresSpecialists, loading: false, error: null }); })
+      .catch((error) => { if (active) setBookingRequest({ customerId: selectedId, data: [], categories: [], specialists: [], loading: false, error: error instanceof Error ? error.message : "دریافت پرونده رزروها انجام نشد." }); });
+    return () => { active = false; };
+  }, [selectedId, bookingReloadKey]);
+
+  const bookingRequestMatches = bookingRequest.customerId === selectedId;
+  const isBookingListLoading = Boolean(selectedId && (!bookingRequestMatches || bookingRequest.loading));
+  const bookingListError = bookingRequestMatches ? bookingRequest.error : null;
+  const apiBookings = bookingRequestMatches ? bookingRequest.data : [];
+  const postgresCategories = bookingRequestMatches ? bookingRequest.categories : [];
+  const postgresSpecialists = bookingRequestMatches ? bookingRequest.specialists : [];
+  const dossier = selectedId ? getCustomerDossier(selectedId, customers, apiBookings, history, notifications) : null;
+
+  if (dossier) {
+    const { customer, bookings: customerBookings, history: customerHistory, notifications: customerNotifications } = dossier;
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div><h2 className="font-serif text-xl text-ivory">پرونده مشتری</h2><p className="mt-1 text-xs text-mist">اطلاعات مرتبط با {customer.fullName}</p></div>
+          <button type="button" onClick={() => setSelectedId(null)} className="rounded-full border border-white/10 px-4 py-2 text-xs font-bold text-ivory transition-colors hover:bg-white/5">بازگشت به فهرست مشتریان</button>
+        </div>
+
+        <section aria-labelledby="customer-profile-heading" className="rounded-xl border border-white/10 bg-ink-2 p-4 sm:p-5">
+          <h3 id="customer-profile-heading" className="font-bold text-ivory">اطلاعات و پروفایل</h3>
+          <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-start">
+            {customer.avatar && <img src={customer.avatar} alt={`آواتار ${customer.fullName}`} className="h-16 w-16 rounded-full border border-white/10 object-cover" />}
+            <div className="grid flex-1 gap-2 text-xs text-ivory-2/80 sm:grid-cols-2">
+              <p className="text-base font-bold text-ivory sm:col-span-2">{customer.fullName || `${customer.name} ${customer.familyName || ""}`}</p>
+              <p>موبایل: {customer.phone || "ثبت نشده"}</p>
+              <p>ایمیل: {customer.email || "ثبت نشده"}</p>
+              <p>شناسه مشتری: <span dir="ltr">{customer.id}</span></p>
+              <p>عضویت: {formatJalaliDateTime(customer.createdAt)}</p>
+              {customer.notes && <p className="rounded-lg bg-amber-300/10 p-2 text-amber-200 sm:col-span-2">یادداشت پرونده: {customer.notes}</p>}
+            </div>
+          </div>
+        </section>
+
+        <section aria-labelledby="customer-bookings-heading" className="rounded-xl border border-white/10 bg-ink-2 p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-2"><h3 id="customer-bookings-heading" className="font-bold text-ivory">رزروها و پرداخت‌ها</h3><span className="text-xs text-mist">{isBookingListLoading ? "در حال دریافت…" : bookingListError ? "خطا در دریافت" : `${customerBookings.length} رزرو`}</span></div>
+          <div className="mt-3 grid gap-3">
+            {isBookingListLoading ? <p role="status" className="rounded-lg border border-dashed border-white/10 p-5 text-center text-xs text-mist">در حال دریافت رزروها از سامانه مدیریت…</p> : bookingListError ? <div role="alert" className="rounded-lg border border-red-300/20 bg-red-300/5 p-4 text-xs text-red-200"><p>رزروهای این مشتری از سامانه مدیریت دریافت نشدند.</p><button type="button" onClick={() => { setBookingRequest({ customerId: customer.id, data: [], categories: [], specialists: [], loading: true, error: null }); setBookingReloadKey((key) => key + 1); }} className="mt-3 rounded-full border border-red-200/20 px-3 py-1.5 font-bold hover:bg-red-200/5">تلاش دوباره</button></div> : <>
+            {customerBookings.map((booking) => {
+              const service = postgresCategories.find((category) => category.id === booking.serviceId);
+              const specialist = postgresSpecialists.find((item) => item.id === booking.specialistId);
+              return (
+                <article key={booking.id} className="rounded-lg border border-white/5 bg-ink-3 p-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div><p className="font-bold text-ivory">{service?.nameFa || "خدمت ثبت‌شده"}</p><p className="mt-1 text-xs text-mist">{isoToJalaliDisplay(booking.date)} · ساعت {booking.timeSlot || "ثبت نشده"} · {specialist?.name || "متخصص ثبت نشده"}</p></div>
+                    <span className={cn("rounded-full border px-2 py-1 text-xs", BOOKING_STATUSES[booking.status]?.color)}>{BOOKING_STATUSES[booking.status]?.label || "ثبت نشده"}</span>
+                  </div>
+                  <div className="mt-3 grid gap-1 text-xs text-ivory-2/80 sm:grid-cols-2">
+                    <p>مدت: {booking.durationMinutes ? formatDuration(booking.durationMinutes) : service?.durationMinutes ? formatDuration(service.durationMinutes) : "ثبت نشده"}</p>
+                    <p>شناسه رزرو: <span dir="ltr">{booking.id}</span></p>
+                    <p>مبلغ کل: {formatToman(booking.totalPrice)}</p>
+                    <p>بیعانه: {formatToman(booking.depositAmount)}</p>
+                    <p>باقی‌مانده: {formatToman(booking.remainingAmount)}</p>
+                    <p>وضعیت پرداخت: {PAYMENT_STATUS_LABELS[booking.paymentStatus]}</p>
+                    {booking.notes && <p className="rounded bg-ink-2 p-2 sm:col-span-2">یادداشت رزرو: {booking.notes}</p>}
+                  </div>
+                </article>
+              );
+            })}
+            {customerBookings.length === 0 && <p className="rounded-lg border border-dashed border-white/10 p-5 text-center text-xs text-mist">رزروی برای این مشتری ثبت نشده است.</p>}
+            </>}
+          </div>
+        </section>
+
+        <section aria-labelledby="customer-history-heading" className="rounded-xl border border-white/10 bg-ink-2 p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-2"><h3 id="customer-history-heading" className="font-bold text-ivory">تاریخچه خدمات</h3><span className="text-xs text-mist">{customerHistory.length} مورد</span></div>
+          <div className="mt-3 grid gap-3">
+            {customerHistory.map((entry) => {
+              const category = categories.find((item) => item.id === entry.categoryId);
+              return <article key={entry.id} className="rounded-lg border border-white/5 bg-ink-3 p-3">
+                <div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-bold text-ivory">{entry.serviceName || category?.nameFa || "خدمت ثبت‌شده"}</p><p className="mt-1 text-xs text-mist">{category?.nameFa ? `${category.nameFa} · ` : ""}{isoToJalaliDisplay(entry.date)} · {entry.specialistName || "متخصص ثبت نشده"}</p></div><span className="rounded-full border border-white/10 px-2 py-1 text-xs text-mist">{entry.status === "completed" ? "تکمیل‌شده" : "در جریان"}</span></div>
+                <p className="mt-2 text-xs text-ivory-2/80">مبلغ پرداخت‌شده: {formatToman(entry.pricePaid)}</p>
+                {entry.description && <p className="mt-2 text-xs leading-6 text-ivory-2/80">{entry.description}</p>}
+                {(entry.beforeImage || entry.afterImage) && <div className="mt-3 grid grid-cols-2 gap-2">
+                  {entry.beforeImage && <div><p className="mb-1 text-[11px] text-mist">قبل</p><img src={entry.beforeImage} alt={`تصویر قبل از خدمت ${entry.serviceName}`} className="aspect-[4/3] w-full rounded-lg object-cover" /></div>}
+                  {entry.afterImage && <div><p className="mb-1 text-[11px] text-mist">بعد</p><img src={entry.afterImage} alt={`تصویر بعد از خدمت ${entry.serviceName}`} className="aspect-[4/3] w-full rounded-lg object-cover" /></div>}
+                </div>}
+              </article>;
+            })}
+            {customerHistory.length === 0 && <p className="rounded-lg border border-dashed border-white/10 p-5 text-center text-xs text-mist">تاریخچه‌ای برای این مشتری ثبت نشده است.</p>}
+          </div>
+        </section>
+
+        <section aria-labelledby="customer-notifications-heading" className="rounded-xl border border-white/10 bg-ink-2 p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-2"><h3 id="customer-notifications-heading" className="font-bold text-ivory">اعلان‌های مشتری</h3><span className="text-xs text-mist">{customerNotifications.length} اعلان</span></div>
+          <div className="mt-3 grid gap-2">
+            {customerNotifications.map((notification) => <article key={notification.id} className="rounded-lg border border-white/5 bg-ink-3 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2"><p className="font-bold text-ivory">{notification.title}</p><span className="text-[11px] text-mist">{notification.read ? "خوانده‌شده" : "خوانده‌نشده"} · {formatJalaliDateTime(notification.createdAt)}</span></div>
+              <p className="mt-1 text-xs leading-6 text-ivory-2/80">{notification.message}</p>
+            </article>)}
+            {customerNotifications.length === 0 && <p className="rounded-lg border border-dashed border-white/10 p-5 text-center text-xs text-mist">اعلانی برای این مشتری ثبت نشده است.</p>}
+          </div>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <h2 className="font-serif text-xl text-ivory">مدیریت مشتریان</h2>
-      <div className="grid gap-2 md:grid-cols-2">
-        {customers.map((c) => {
-          const bks = bookings.filter((b) => b.customerId === c.id);
-          return (
-            <div key={c.id} className="rounded-xl border border-white/10 bg-ink-2 p-3">
-              <p className="font-bold text-ivory">{c.fullName} <span className="text-xs text-mist">({c.role})</span></p>
-              <p className="text-xs text-ivory-2/80">{c.phone} {c.email ? `· ${c.email}` : ""}</p>
-              <p className="text-xs text-mist">{bks.length} رزرو · {history.filter((h) => h.customerId === c.id).length} تاریخچه</p>
-              <div className="mt-2 flex gap-1">
-                <button onClick={() => setSelected(c.id)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">پرونده</button>
-                <button onClick={() => { const note = prompt("یادداشت:", c.notes || ""); if (note !== null) addCustomerNote(c.id, note); }} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">یادداشت</button>
-              </div>
+      {customerRows.length === 0 ? <p className="rounded-xl border border-dashed border-white/10 p-8 text-center text-sm text-mist">مشتری‌ای ثبت نشده است.</p> : <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {customerRows.map((customer) => {
+          const historyCount = history.filter((entry) => entry.customerId === customer.id).length;
+          return <article key={customer.id} className="rounded-xl border border-white/10 bg-ink-2 p-4">
+            <div className="flex items-center gap-3">
+              {customer.avatar ? <img src={customer.avatar} alt="" className="h-11 w-11 rounded-full object-cover" /> : <span className="flex h-11 w-11 items-center justify-center rounded-full bg-ink-3 font-bold text-champagne">{customer.fullName.slice(0, 1)}</span>}
+              <div className="min-w-0"><p className="truncate font-bold text-ivory">{customer.fullName}</p><p className="truncate text-xs text-mist">{customer.phone || "شماره ثبت نشده"}</p></div>
             </div>
-          );
+            <p className="mt-3 text-xs text-mist">{historyCount} تاریخچه · {notifications.filter((item) => item.customerId === customer.id).length} اعلان</p>
+            <p className="mt-1 text-[11px] text-mist/70">رزروهای PostgreSQL پس از بازکردن پرونده دریافت می‌شوند.</p>
+            <button type="button" onClick={() => setSelectedId(customer.id)} className="mt-3 w-full rounded-full border border-white/10 px-3 py-2 text-xs font-bold text-ivory transition-colors hover:bg-white/5">مشاهده پرونده</button>
+            <button type="button" onClick={() => { const note = prompt("یادداشت:", customer.notes || ""); if (note !== null) addCustomerNote(customer.id, note); }} className="mt-2 w-full rounded-full bg-white/5 px-3 py-2 text-xs text-mist hover:text-ivory">افزودن یادداشت مدیر</button>
+          </article>;
         })}
-      </div>
-      {sel && (
-        <div className="rounded-xl border border-champagne/20 bg-ink-2 p-4">
-          <div className="flex justify-between">
-            <h4 className="font-bold text-ivory">پرونده {sel.fullName}</h4>
-            <button onClick={() => setSelected(null)} className="text-xs text-mist">بستن</button>
-          </div>
-          <p className="mt-2 text-xs text-mist">عضویت: {new Date(sel.createdAt).toLocaleString("fa-IR")}</p>
-          <div className="mt-3 grid gap-2">
-            <p className="text-xs text-ivory">رزروها:</p>
-            {bookings.filter((b) => b.customerId === sel.id).map((b) => (
-              <div key={b.id} className="rounded bg-ink-3 p-2 text-xs text-ivory">{b.date} {b.timeSlot} · {b.status}</div>
-            ))}
-            <p className="text-xs text-ivory">تاریخچه:</p>
-            {history.filter((h) => h.customerId === sel.id).map((h) => (
-              <div key={h.id} className="rounded bg-ink-3 p-2 text-xs text-ivory">{h.serviceName} · {h.jalaliDate}</div>
-            ))}
-            {sel.notes && <p className="rounded bg-amber-300/10 p-2 text-xs text-amber-200">یادداشت مدیر: {sel.notes}</p>}
-          </div>
-        </div>
-      )}
+      </div>}
     </div>
   );
 }
@@ -742,7 +862,7 @@ function SpecialistsTab() {
         </div> : <><div className="flex gap-3"><img src={sp.image} alt={sp.name} className="h-14 w-14 rounded-lg object-cover" /><div className="flex-1"><p className="font-bold text-ivory">{sp.name}</p><p className="text-xs text-champagne">{sp.role}</p><p className="text-xs text-ivory-2/80">{sp.bio}</p><p className="text-xs text-mist">ظرفیت: {sp.capacityPerSlot} · {sp.isActive ? "فعال" : "غیرفعال"}</p></div></div>
           <div className="mt-2 flex gap-1"><button onClick={() => { setForm({ ...sp, categoryIds: [...sp.categoryIds] }); setEditing(sp.id); }} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">ویرایش</button><button onClick={() => { if (confirm("آیا متخصص غیرفعال شود؟")) void saveProfile(sp.id, { isActive: false }); }} className="rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">حذف</button><button onClick={() => void saveProfile(sp.id, { isActive: !sp.isActive })} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">{sp.isActive ? "غیرفعال" : "فعال"}</button><button onClick={() => showScheduleEditor(sp)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">ساعات کاری</button></div>
           {scheduleFor === sp.id && <div className="mt-3 grid gap-2 border-t border-white/5 pt-3">{(schedules[sp.id] || defaultWeek()).map((day, index) => <div key={day.dayOfWeek} className="grid grid-cols-2 gap-2 rounded bg-ink-3 p-2 text-xs md:grid-cols-4"><label className="flex items-center gap-1 text-ivory"><input type="checkbox" checked={day.isWorking} onChange={(e) => setSchedules((prev) => ({ ...prev, [sp.id]: (prev[sp.id] || defaultWeek()).map((item, i) => i === index ? { ...item, isWorking: e.target.checked } : item) }))} />{day.dayOfWeek}</label><input type="time" value={day.start} onChange={(e) => setSchedules((prev) => ({ ...prev, [sp.id]: (prev[sp.id] || defaultWeek()).map((item, i) => i === index ? { ...item, start: e.target.value } : item) }))} className="rounded bg-ink p-1 text-ivory"/><input type="time" value={day.end} onChange={(e) => setSchedules((prev) => ({ ...prev, [sp.id]: (prev[sp.id] || defaultWeek()).map((item, i) => i === index ? { ...item, end: e.target.value } : item) }))} className="rounded bg-ink p-1 text-ivory"/><input placeholder="استراحت: 12:00-12:30, ..." value={(day.breaks || []).map((item) => `${item.start}-${item.end}`).join(", ")} onChange={(e) => { const breaks = e.target.value.split(",").map((value) => value.trim()).filter(Boolean).map((value) => { const [start, end] = value.split("-"); return { start, end }; }); setSchedules((prev) => ({ ...prev, [sp.id]: (prev[sp.id] || defaultWeek()).map((item, i) => i === index ? { ...item, breaks } : item) })); }} className="rounded bg-ink p-1 text-ivory"/></div>)}<button onClick={() => void saveSchedule(sp)} className="rounded bg-champagne px-3 py-1 text-xs font-bold text-ink">ذخیره</button></div>}
-          <div className="mt-3 border-t border-white/5 pt-2"><div className="flex gap-2"><input type="date" value={dayOffDraft[sp.id] || ""} onChange={(e) => setDayOffDraft((prev) => ({ ...prev, [sp.id]: e.target.value }))} className="rounded bg-ink-3 p-1 text-xs text-ivory"/><button onClick={() => void addDayOff(sp)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">افزودن تعطیلی</button></div>{(sp.daysOff || []).map((date) => <button key={date} onClick={() => void removeDayOff(sp, date)} className="mr-1 mt-1 rounded bg-ink-3 px-2 py-1 text-xs text-ivory">{date} ×</button>)}</div>
+          <div className="mt-3 border-t border-white/5 pt-2"><div className="flex flex-wrap items-center gap-2"><JalaliDatePicker value={dayOffDraft[sp.id] || null} onChange={(date) => setDayOffDraft((prev) => ({ ...prev, [sp.id]: date }))} allowPast allowFridays className="rounded bg-ink-3 p-1 text-xs text-ivory"/><button onClick={() => void addDayOff(sp)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">افزودن تعطیلی</button></div>{(sp.daysOff || []).map((date) => <button key={date} onClick={() => void removeDayOff(sp, date)} className="mr-1 mt-1 rounded bg-ink-3 px-2 py-1 text-xs text-ivory">{isoToJalaliDisplay(date)} ×</button>)}</div>
         </>}
       </div>)}</div>
     </div>
@@ -971,7 +1091,7 @@ function FinanceTab() {
         <div className="mt-3 max-h-64 overflow-y-auto">
           {(report?.recentPayments || []).map((payment) => (
             <div key={payment.id} className="flex justify-between border-b border-white/5 py-2 text-xs">
-              <span className="text-ivory">{payment.customerName} · {payment.date}</span>
+              <span className="text-ivory">{payment.customerName} · {isoToJalaliDisplay(payment.date)}</span>
               <span className="text-champagne">{formatToman(payment.totalPriceToman)} ({payment.paymentStatus})</span>
             </div>
           ))}
@@ -985,11 +1105,12 @@ function SettingsTab() {
   const { settings, updateSettings } = useData();
   const [deposit, setDeposit] = useState<{ enabled: boolean; type: "fixed" | "percent"; value: number } | null>(null);
   const [holidays, setHolidays] = useState<{ date: string; label: string | null }[]>([]);
+  const [holidayDate, setHolidayDate] = useState("");
   const [saving, setSaving] = useState(false);
   useEffect(() => { let active = true; void Promise.all([adminAuthRequest<{ enabled: boolean; type: "fixed" | "percent"; value: number }>("/api/admin/booking-settings"), listGlobalHolidays()]).then(([current, dates]) => { if (active) { setDeposit(current); setHolidays(dates); } }).catch((error) => alert(error.message)); return () => { active = false; }; }, []);
   const addHoliday = async () => {
-    const el = document.getElementById("hol") as HTMLInputElement; if (!el?.value) return;
-    try { const added = await adminAuthRequest<{ date: string; label: string | null }>("/api/admin/holidays", { method: "POST", body: JSON.stringify({ date: el.value }) }); setHolidays((prev) => [...prev, added].sort((a, b) => a.date.localeCompare(b.date))); el.value = ""; }
+    if (!holidayDate) return;
+    try { const added = await adminAuthRequest<{ date: string; label: string | null }>("/api/admin/holidays", { method: "POST", body: JSON.stringify({ date: holidayDate }) }); setHolidays((prev) => [...prev, added].sort((a, b) => a.date.localeCompare(b.date))); setHolidayDate(""); }
     catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); }
   };
   const removeHoliday = async (date: string) => {
@@ -1010,9 +1131,9 @@ function SettingsTab() {
       <button disabled={saving} onClick={() => void saveDeposit()} className="mt-3 rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">ذخیره</button></>}
       <p className="mt-2 text-xs text-mist">در صورت فعال بودن بیعانه کلی، تمام خدماتی که بیعانه اختصاصی ندارند از این مقدار استفاده می‌کنند. در صورت غیرفعال بودن، فقط خدمات دارای بیعانه اختصاصی بیعانه می‌گیرند.</p>
     </div>
-    <div className="rounded-xl bg-ink-2 p-4"><h4 className="font-bold text-ivory">ساعات کاری و تعطیلات</h4><input value={settings.workingHoursNote} onChange={(e) => updateSettings({ workingHoursNote: e.target.value })} className="mt-2 w-full rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="ساعات کاری" /><p className="mt-2 text-xs text-mist">تعطیلات (ISO):</p>
-      <div className="mt-1 flex flex-wrap gap-1">{holidays.map((holiday) => <span key={holiday.date} className="rounded-full bg-ink-3 px-2 py-1 text-xs text-ivory"><button onClick={async () => { const label = prompt("نام تعطیلی:", holiday.label || ""); if (label === null) return; try { const updated = await adminAuthRequest<{ date: string; label: string | null }>(`/api/admin/holidays/${encodeURIComponent(holiday.date)}`, { method: "PATCH", body: JSON.stringify({ label }) }); setHolidays((prev) => prev.map((item) => item.date === holiday.date ? updated : item)); } catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); } }}>{holiday.date}</button> <button onClick={() => void removeHoliday(holiday.date)} className="text-red-300">✕</button></span>)}</div>
-      <div className="mt-2 flex gap-2"><input id="hol" type="date" className="rounded bg-ink-3 p-2 text-xs text-ivory" /><button onClick={() => void addHoliday()} className="rounded bg-white/5 px-3 py-1 text-xs text-ivory">افزودن تعطیلی</button></div>
+    <div className="rounded-xl bg-ink-2 p-4"><h4 className="font-bold text-ivory">ساعات کاری و تعطیلات</h4><input value={settings.workingHoursNote} onChange={(e) => updateSettings({ workingHoursNote: e.target.value })} className="mt-2 w-full rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="ساعات کاری" /><p className="mt-2 text-xs text-mist">تعطیلات:</p>
+      <div className="mt-1 flex flex-wrap gap-1">{holidays.map((holiday) => <span key={holiday.date} className="rounded-full bg-ink-3 px-2 py-1 text-xs text-ivory"><button onClick={async () => { const label = prompt("نام تعطیلی:", holiday.label || ""); if (label === null) return; try { const updated = await adminAuthRequest<{ date: string; label: string | null }>(`/api/admin/holidays/${encodeURIComponent(holiday.date)}`, { method: "PATCH", body: JSON.stringify({ label }) }); setHolidays((prev) => prev.map((item) => item.date === holiday.date ? updated : item)); } catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); } }}>{isoToJalaliDisplay(holiday.date)}{holiday.label ? ` · ${holiday.label}` : ""}</button> <button onClick={() => void removeHoliday(holiday.date)} className="text-red-300">✕</button></span>)}</div>
+      <div className="mt-2 flex flex-wrap items-center gap-2"><JalaliDatePicker value={holidayDate || null} onChange={setHolidayDate} allowPast allowFridays className="rounded bg-ink-3 p-2 text-xs text-ivory" /><button onClick={() => void addHoliday()} className="rounded bg-white/5 px-3 py-1 text-xs text-ivory">افزودن تعطیلی</button></div>
     </div>
   </div>;
 }

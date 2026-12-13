@@ -3,7 +3,8 @@ import { useAuth } from "@/context/AuthContext";
 import { useData } from "@/context/DataContext";
 import { SectionLabel } from "@/components/primitives";
 import { formatToman, BOOKING_STATUSES } from "@/lib/format";
-import { isoToJalaliDisplay } from "@/lib/jalali";
+import { formatJalaliDateTime, isoToJalaliDisplay } from "@/lib/jalali";
+import { canAccessCustomerDashboard, PAYMENT_STATUS_LABELS } from "@/lib/bookingStatus";
 import { cn } from "@/utils/cn";
 
 export default function CustomerDashboard({ onClose }: { onClose?: () => void }) {
@@ -22,7 +23,7 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
   const itemNameOf = (b: { categoryId: string; subCategoryId?: string | null }) =>
     getCategoryById(b.subCategoryId || b.categoryId)?.nameFa || getCategoryById(b.categoryId)?.nameFa || "—";
 
-  if (!user) return <div className="p-8 text-center text-ivory">لطفاً وارد شوید.</div>;
+  if (!canAccessCustomerDashboard(user)) return <div className="p-8 text-center text-ivory">لطفاً با حساب مشتری وارد شوید.</div>;
 
   const tabs = [
     { id: "overview", label: "داشبورد" },
@@ -69,7 +70,7 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
             <div className="rounded-2xl border border-white/10 bg-ink-2 p-5 sm:p-6">
               <SectionLabel className="mb-3 text-xs">پروفایل</SectionLabel>
               <p className="font-serif text-xl text-ivory">{user.fullName}</p>
-              <p className="mt-1 text-xs text-mist">عضویت: {new Date(user.createdAt).toLocaleDateString("fa-IR")}</p>
+              <p className="mt-1 text-xs text-mist">عضویت: {formatJalaliDateTime(user.createdAt)}</p>
               <div className="mt-5 grid grid-cols-2 gap-3 text-center">
                 <div className="rounded-2xl bg-ink-3 p-4"><p className="text-xl font-bold text-champagne sm:text-2xl">{myBookings.length}</p><p className="mt-1 text-xs text-mist">کل نوبت‌ها</p></div>
                 <div className="rounded-2xl bg-ink-3 p-4"><p className="text-xl font-bold text-emerald-300 sm:text-2xl">{upcoming.length}</p><p className="mt-1 text-xs text-mist">نوبت آینده</p></div>
@@ -136,7 +137,7 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
                       <div className="min-w-0 flex-1">
                         <p className="font-serif text-base font-bold text-ivory sm:text-lg">{cat?.nameFa}</p>
                         <p className="mt-1.5 text-xs leading-6 text-ivory-2/80">{isoToJalaliDisplay(b.date)} · ساعت {b.timeSlot} · {sp?.name}</p>
-                        <p className="mt-1 text-xs text-mist">{formatToman(b.totalPrice)} · بیعانه {formatToman(b.depositAmount)}</p>
+                        <p className="mt-1 text-xs text-mist">{formatToman(b.totalPrice)} · بیعانه {formatToman(b.depositAmount)} · {b.durationMinutes ?? 0} دقیقه</p>
                         {b.notes && <p className="mt-2 rounded-xl bg-ink-3 p-2.5 text-xs leading-6 text-ivory-2/80">یادداشت: {b.notes}</p>}
                       </div>
                       <span className={cn("inline-flex w-fit shrink-0 rounded-full border px-3 py-1.5 text-xs font-bold", BOOKING_STATUSES[b.status].color)}>{BOOKING_STATUSES[b.status].label}</span>
@@ -144,7 +145,7 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
                   </div>
                   <div className="flex items-center justify-between border-t border-white/5 bg-ink-3 px-4 py-2.5 text-xs text-mist">
                     <span>شناسه: {b.id.slice(0, 8)}</span>
-                    <span>{b.paymentStatus === "paid" ? "پرداخت شده" : b.paymentStatus === "deposit_paid" ? "بیعانه پرداخت شد" : "پرداخت نشده"}</span>
+                    <span>وضعیت پرداخت: {PAYMENT_STATUS_LABELS[b.paymentStatus]}</span>
                   </div>
                 </div>
               );

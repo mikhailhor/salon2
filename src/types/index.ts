@@ -46,6 +46,8 @@ export interface Booking {
   categoryId: string;
   subCategoryId?: string | null;
   specialistId: string;
+  serviceId?: string;
+  durationMinutes?: number;
   date: string; // ISO gregorian YYYY-MM-DD
   jalaliDate: string; // YYYY/MM/DD
   timeSlot: string; // "09:00"

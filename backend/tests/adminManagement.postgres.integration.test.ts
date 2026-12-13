@@ -18,7 +18,7 @@ test("PostgreSQL admin management persists specialists, schedules, holidays, set
   const specialistRepo = new PrismaAdminSpecialistRepository(prisma), settingsRepo = new PrismaAdminSettingsRepository(prisma), bookingRepo = new PrismaAdminBookingRepository(prisma);
   const specialists = new AdminSpecialistService(specialistRepo), settings = new AdminSettingsService(settingsRepo), bookings = new AdminBookingService(bookingRepo);
   const suffix = randomUUID().replaceAll("-", "");
-  const slug = `ci-admin-${suffix}`, bookingId = `ci-admin-booking-${suffix}`, rollbackName = `CI rollback ${suffix}`;
+  const slug = `ci-admin-${suffix}`, bookingId = `ci-admin-booking-${suffix}`, secondBookingId = `ci-admin-booking-second-${suffix}`, otherBookingId = `ci-admin-booking-other-${suffix}`, customerId = `ci-admin-customer-${suffix}`, otherCustomerId = `ci-admin-customer-other-${suffix}`, rollbackName = `CI rollback ${suffix}`;
   let holidayDate = "2090-01-01";
   for (let day = 0; day < 3660 && await prisma.holiday.findUnique({ where: { date: new Date(`${holidayDate}T00:00:00.000Z`) } }); day++) {
     holidayDate = new Date(Date.parse(`${holidayDate}T00:00:00.000Z`) + 86_400_000).toISOString().slice(0, 10);
@@ -26,7 +26,7 @@ test("PostgreSQL admin management persists specialists, schedules, holidays, set
   if (await prisma.holiday.findUnique({ where: { date: new Date(`${holidayDate}T00:00:00.000Z`) } })) throw new Error("Unable to find a unique disposable holiday date");
   let categoryId: string | undefined, serviceId: string | undefined, inactiveCategoryId: string | undefined, specialistId: string | undefined;
   t.after(async () => {
-    await prisma.booking.deleteMany({ where: { id: bookingId } });
+    await prisma.booking.deleteMany({ where: { id: { in: [bookingId, secondBookingId, otherBookingId] } } });
     if (specialistId) await prisma.specialist.deleteMany({ where: { id: specialistId } });
     if (serviceId) await prisma.serviceCategory.deleteMany({ where: { id: serviceId } });
     if (inactiveCategoryId) await prisma.serviceCategory.deleteMany({ where: { id: inactiveCategoryId } });
@@ -75,11 +75,29 @@ test("PostgreSQL admin management persists specialists, schedules, holidays, set
   } catch (error) { rolledBack = error === rollback; if (!rolledBack) throw error; }
   assert.equal(rolledBack, true, "the test write is rolled back and cannot affect preservation fixtures");
 
-  await prisma.booking.create({ data: { id: bookingId, categoryId: root.id, serviceId: service.id, specialistId: specialist.id, date: new Date("2098-11-18T00:00:00.000Z"), jalaliDate: "1477/08/27", timeSlot: "09:00", startMinute: 540, durationMinutes: 60, status: "pending", totalPriceToman: 320_000, depositAmountToman: 50_000, remainingToman: 270_000, paymentStatus: "unpaid", customerName: `CI Customer ${suffix}`, customerPhone: "5550100" } });
-  const listed = await bookings.list({ page: 1, pageSize: 1, status: "pending", specialistId: specialist.id });
+  await prisma.booking.create({ data: { id: bookingId, customerId, categoryId: root.id, serviceId: service.id, specialistId: specialist.id, date: new Date("2098-11-18T00:00:00.000Z"), jalaliDate: "1477/08/27", timeSlot: "09:00", startMinute: 540, durationMinutes: 60, status: "pending", totalPriceToman: 320_000, depositAmountToman: 50_000, remainingToman: 270_000, paymentStatus: "unpaid", customerName: `CI Customer ${suffix}`, customerPhone: "5550100" } });
+  await prisma.booking.create({ data: { id: secondBookingId, customerId, categoryId: root.id, subCategoryId: service.id, serviceId: service.id, specialistId: specialist.id, date: new Date("2098-11-19T00:00:00.000Z"), jalaliDate: "1477/08/28", timeSlot: "10:00", startMinute: 600, durationMinutes: 90, status: "completed", totalPriceToman: 480_000, depositAmountToman: 80_000, remainingToman: 400_000, paymentStatus: "paid", customerName: `CI Customer ${suffix}`, customerPhone: "5550100" } });
+  await prisma.booking.create({ data: { id: otherBookingId, customerId: otherCustomerId, categoryId: root.id, serviceId: service.id, specialistId: specialist.id, date: new Date("2098-11-20T00:00:00.000Z"), jalaliDate: "1477/08/29", timeSlot: "11:00", startMinute: 660, durationMinutes: 60, status: "pending", totalPriceToman: 999_000, depositAmountToman: 99_000, remainingToman: 900_000, paymentStatus: "unpaid", customerName: `Other CI Customer ${suffix}`, customerPhone: "5550101" } });
+  const listed = await bookings.list({ page: 1, pageSize: 1, status: "pending", specialistId: specialist.id, customerId });
   assert.equal(listed.total, 1); assert.equal(listed.data[0].id, bookingId);
   assert.equal((await bookings.get(bookingId)).customerPhone, "5550100");
-  const confirmed = await bookings.changeStatus(bookingId, { status: "confirmed" });
-  assert.equal(confirmed.status, "confirmed"); assert.equal(confirmed.paymentStatus, "unpaid");
-  assert.equal(confirmed.totalPriceToman, 320_000); assert.equal(confirmed.depositAmountToman, 50_000); assert.equal(confirmed.remainingToman, 270_000);
+  const customerPageOne = await bookings.list({ page: 1, pageSize: 1, customerId });
+  const customerPageTwo = await bookings.list({ page: 2, pageSize: 1, customerId });
+  assert.equal(customerPageOne.total, 2); assert.equal(customerPageTwo.total, 2);
+  assert.deepEqual(new Set([customerPageOne.data[0].id, customerPageTwo.data[0].id]), new Set([bookingId, secondBookingId]));
+  assert.equal(customerPageOne.data[0].status, "completed");
+  assert.equal(customerPageOne.data[0].paymentStatus, "paid");
+  assert.equal(customerPageOne.data[0].serviceId, service.id);
+  assert.equal(customerPageOne.data[0].totalPriceToman, 480_000);
+  assert.equal((await bookings.list({ page: 1, pageSize: 10, customerId: otherCustomerId })).data[0].id, otherBookingId);
+  const concurrentTransitions = await Promise.allSettled([
+    bookings.changeStatus(bookingId, { status: "confirmed", expectedStatus: "pending" }),
+    bookings.changeStatus(bookingId, { status: "cancelled", expectedStatus: "pending" }),
+  ]);
+  assert.equal(concurrentTransitions.filter((result) => result.status === "fulfilled").length, 1, "only one transition based on the same old status can win");
+  assert.equal(concurrentTransitions.filter((result) => result.status === "rejected").length, 1);
+  const finalBooking = await bookings.get(bookingId);
+  assert.ok(["confirmed", "cancelled"].includes(finalBooking.status));
+  assert.equal(finalBooking.paymentStatus, "unpaid");
+  assert.equal(finalBooking.totalPriceToman, 320_000); assert.equal(finalBooking.depositAmountToman, 50_000); assert.equal(finalBooking.remainingToman, 270_000);
 });

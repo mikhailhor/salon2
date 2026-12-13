@@ -88,7 +88,7 @@ export default function Header({ onNavigateView, onOpenAuth, view }: { onNavigat
             ))}
             {user ? (
               <>
-                <button onClick={() => go("dashboard")} className="text-[13px] font-bold tracking-[0.28em] text-champagne uppercase hover:text-ivory">پنل کاربری</button>
+                {!isAdmin && <button onClick={() => go("dashboard")} className="text-[13px] font-bold tracking-[0.28em] text-champagne uppercase hover:text-ivory">پنل کاربری</button>}
                 {isAdmin && <button onClick={() => go("admin")} className="text-[13px] font-bold tracking-[0.28em] text-emerald-300 uppercase hover:text-ivory">مدیریت</button>}
                 <span className="hidden text-xs text-mist xl:inline">{user.fullName.split(" ")[0]}</span>
                 <button onClick={logout} className="rounded-full border border-white/10 px-3 py-1 text-xs text-mist hover:text-ivory">خروج</button>
@@ -185,8 +185,8 @@ export default function Header({ onNavigateView, onOpenAuth, view }: { onNavigat
                 <p className="text-xs tracking-[0.15em] text-mist">حساب کاربری</p>
                 <p className="mt-1 font-serif text-lg text-ivory">{user.fullName}</p>
                 <p className="text-xs text-mist">{user.phone}</p>
-                <div className="mt-4 grid grid-cols-2 gap-2">
-                  <button onClick={() => go("dashboard")} className="rounded-full bg-champagne py-3 text-xs font-bold tracking-[0.15em] text-ink">پنل کاربری</button>
+                <div className={cn("mt-4 grid gap-2", isAdmin ? "grid-cols-1" : "grid-cols-2")}>
+                  {!isAdmin && <button onClick={() => go("dashboard")} className="rounded-full bg-champagne py-3 text-xs font-bold tracking-[0.15em] text-ink">پنل کاربری</button>}
                   {isAdmin ? (
                     <button onClick={() => go("admin")} className="rounded-full border border-emerald-300/30 bg-emerald-300/10 py-3 text-xs font-bold tracking-[0.15em] text-emerald-300">مدیریت</button>
                   ) : (

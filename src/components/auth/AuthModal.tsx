@@ -10,6 +10,7 @@ export default function AuthModal({ open, onClose, initialMode = "login" }: { op
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
 
@@ -66,7 +67,16 @@ export default function AuthModal({ open, onClose, initialMode = "login" }: { op
           )}
           <label className="block">
             <span className="text-xs text-mist">رمز عبور *</span>
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="mt-1 w-full rounded-lg border border-white/10 bg-ink-3 p-3 text-sm text-ivory outline-none focus:border-champagne" placeholder="••••••" />
+            <div className="relative mt-1">
+              <input type={showPassword ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} className="w-full rounded-lg border border-white/10 bg-ink-3 p-3 pl-12 text-sm text-ivory outline-none focus:border-champagne" placeholder="••••••" />
+              <button type="button" aria-label={showPassword ? "پنهان کردن رمز عبور" : "نمایش رمز عبور"} aria-pressed={showPassword} onClick={() => setShowPassword((visible) => !visible)} className="absolute left-3 top-1/2 -translate-y-1/2 rounded p-1 text-mist transition-colors hover:text-champagne">
+                {showPassword ? (
+                  <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M3 3l18 18M10.6 10.6a2 2 0 002.8 2.8"/><path d="M9.9 5.2A10.9 10.9 0 0112 5c6.4 0 10 7 10 7a15 15 0 01-3.1 3.8M6.2 6.2C3.5 8.1 2 12 2 12s3.6 7 10 7c1 0 1.9-.2 2.8-.5"/></svg>
+                ) : (
+                  <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                )}
+              </button>
+            </div>
           </label>
         </div>
 

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { SalonProvider, useSalon } from "@/context/SalonContext";
 import { DataProvider } from "@/context/DataContext";
-import { AuthProvider } from "@/context/AuthContext";
+import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { startRuntimeMonitor } from "@/hooks/usePerformance";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
@@ -55,6 +55,7 @@ type View = "home" | "admin" | "dashboard" | "gallery";
 
 function Root() {
   const { cinematic, bookingOpen } = useSalon();
+  const { user, isAdmin } = useAuth();
   const [modalMounted, setModalMounted] = useState(false);
   const [view, setView] = useState<View>("home");
   const [authOpen, setAuthOpen] = useState(false);
@@ -165,6 +166,9 @@ function Root() {
     );
   }
   if (view === "dashboard") {
+    if (!user || user.role !== "customer" || isAdmin) {
+      return <div dir="rtl" className="min-h-screen bg-ink p-8 text-center text-ivory">لطفاً با حساب مشتری وارد شوید.</div>;
+    }
     return (
       <div dir="rtl" className="min-h-screen bg-ink text-ivory">
         <CustomerDashboard onClose={() => navigateView("home")} />

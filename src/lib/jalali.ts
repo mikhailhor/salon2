@@ -1,99 +1,55 @@
-// Jalali (Persian) calendar conversion - lightweight, no deps
-// Algorithm based on classic jalali conversion (Kazimierz M. Borkowski)
+// Date-only conversions between the Persian (Jalali) and Gregorian calendars.
+// ISO dates are treated as calendar dates (not instants), avoiding timezone shifts.
 
-const G_DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-const J_DAYS_IN_MONTH = [31, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 29];
+const G_DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+const J_DAYS_IN_MONTH = [31, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 29] as const;
+const FA_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
 
 function div(a: number, b: number) {
   return Math.floor(a / b);
 }
 
-function isLeapGregorian(y: number) {
-  return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+function toFaDigits(value: number | string) {
+  return String(value).replace(/[0-9]/g, (digit) => FA_DIGITS[Number(digit)]);
 }
 
-function gregorianToJalali(gy: number, gm: number, gd: number): [number, number, number] {
-  let jy: number;
-  let jm: number;
-  let jd: number;
+function isLeapGregorian(year: number) {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function gregorianToJalali(year: number, month: number, day: number): [number, number, number] {
+  const gregorianMonthDays = [...G_DAYS_IN_MONTH];
+  let gy = year - 1600;
+  const gm = month - 1;
+  const gd = day - 1;
   let gDayNo = 365 * gy + div(gy + 3, 4) - div(gy + 99, 100) + div(gy + 399, 400);
-  for (let i = 0; i < gm - 1; i++) gDayNo += G_DAYS_IN_MONTH[i];
-  if (gm > 2 && isLeapGregorian(gy)) gDayNo++;
+  for (let index = 0; index < gm; index++) gDayNo += gregorianMonthDays[index];
+  if (gm > 1 && isLeapGregorian(year)) gDayNo++;
   gDayNo += gd;
 
   let jDayNo = gDayNo - 79;
   const jNp = div(jDayNo, 12053);
   jDayNo %= 12053;
-  jy = 979 + 33 * jNp + 4 * div(jDayNo, 1461);
+  let jy = 979 + 33 * jNp + 4 * div(jDayNo, 1461);
   jDayNo %= 1461;
   if (jDayNo >= 366) {
     jy += div(jDayNo - 1, 365);
     jDayNo = (jDayNo - 1) % 365;
   }
-  for (let i = 0; i < 11 && jDayNo >= J_DAYS_IN_MONTH[i]; i++) {
-    jDayNo -= J_DAYS_IN_MONTH[i];
-    jm = i + 2;
-  }
-  jm = (jm! ?? 1);
-  // fix jm loop above: cleaner re-loop
-  // Use second pass simpler:
-  // Actually we need to correctly compute jm/jd; recompute with direct method
-  // Fallback to known good implementation below
-
-  // Re-implement with standard function to avoid off-by-one above
-  return jalaliFromGregorianCorrect(gy, gm, gd);
-}
-
-function jalaliFromGregorianCorrect(gy: number, gm: number, gd: number): [number, number, number] {
-  let gdm = G_DAYS_IN_MONTH.slice();
-  let jy = 0, jm = 0, jd = 0;
-  let gy2 = gy - 1600;
-  let gm2 = gm - 1;
-  let gd2 = gd - 1;
-  let gDayNo = 365 * gy2 + div(gy2 + 3, 4) - div(gy2 + 99, 100) + div(gy2 + 399, 400);
-  for (let i = 0; i < gm2; i++) gDayNo += gdm[i];
-  if (gm > 2 && isLeapGregorian(gy)) gDayNo++;
-  gDayNo += gd2;
-  let jDayNo = gDayNo - 79;
-  const jNp = div(jDayNo, 12053);
-  jDayNo %= 12053;
-  jy = 979 + 33 * jNp + 4 * div(jDayNo, 1461);
-  jDayNo %= 1461;
-  if (jDayNo >= 366) {
-    jy += div(jDayNo - 1, 365);
-    jDayNo = (jDayNo - 1) % 365;
-  }
-  for (let i = 0; i < 11 && jDayNo >= J_DAYS_IN_MONTH[i]; i++) {
-    jDayNo -= J_DAYS_IN_MONTH[i];
-    jm = i + 2;
-    // will override
-  }
-  // Actually properly compute:
-  jm = 1;
-  for (let i = 0; i < 11; i++) {
-    if (jDayNo < J_DAYS_IN_MONTH[i]) break;
-    jDayNo -= J_DAYS_IN_MONTH[i];
+  let jm = 1;
+  for (let index = 0; index < 11 && jDayNo >= J_DAYS_IN_MONTH[index]; index++) {
+    jDayNo -= J_DAYS_IN_MONTH[index];
     jm++;
   }
-  jd = jDayNo + 1;
-  return [jy, jm, jd];
-}
-
-export function toJalali(date: Date): { jy: number; jm: number; jd: number } {
-  const [jy, jm, jd] = gregorianToJalali(date.getFullYear(), date.getMonth() + 1, date.getDate());
-  return { jy, jm, jd };
-}
-
-export function toJalaliString(date: Date): string {
-  const { jy, jm, jd } = toJalali(date);
-  return `${jy}/${String(jm).padStart(2, "0")}/${String(jd).padStart(2, "0")}`;
+  return [jy, jm, jDayNo + 1];
 }
 
 function jalaliToGregorian(jy: number, jm: number, jd: number): [number, number, number] {
-  let jy2 = jy - 979;
+  const jy2 = jy - 979;
   let jDayNo = 365 * jy2 + div(jy2, 33) * 8 + div((jy2 % 33 + 3), 4);
-  for (let i = 0; i < jm - 1; i++) jDayNo += J_DAYS_IN_MONTH[i];
+  for (let index = 0; index < jm - 1; index++) jDayNo += J_DAYS_IN_MONTH[index];
   jDayNo += jd - 1;
+
   let gDayNo = jDayNo + 79;
   let gy = 1600 + 400 * div(gDayNo, 146097);
   gDayNo %= 146097;
@@ -114,104 +70,133 @@ function jalaliToGregorian(jy: number, jm: number, jd: number): [number, number,
     gDayNo %= 365;
   }
   let gm = 1;
-  for (let i = 0; gDayNo >= G_DAYS_IN_MONTH[i] + (i === 1 && leap ? 1 : 0); i++) {
-    gDayNo -= G_DAYS_IN_MONTH[i] + (i === 1 && leap ? 1 : 0);
+  for (let index = 0; gDayNo >= G_DAYS_IN_MONTH[index] + (index === 1 && leap ? 1 : 0); index++) {
+    gDayNo -= G_DAYS_IN_MONTH[index] + (index === 1 && leap ? 1 : 0);
     gm++;
   }
-  const gd = gDayNo + 1;
-  return [gy, gm, gd];
+  return [gy, gm, gDayNo + 1];
 }
 
-export function fromJalali(jy: number, jm: number, jd: number): Date {
-  const [gy, gm, gd] = jalaliToGregorian(jy, jm, jd);
-  return new Date(gy, gm - 1, gd);
+function gregorianSerial([year, month, day]: [number, number, number]) {
+  return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+}
+
+export function toJalali(date: Date): { jy: number; jm: number; jd: number } {
+  const [jy, jm, jd] = gregorianToJalali(date.getFullYear(), date.getMonth() + 1, date.getDate());
+  return { jy, jm, jd };
+}
+
+export function toJalaliString(date: Date): string {
+  const { jy, jm, jd } = toJalali(date);
+  return `${toFaDigits(jy)}/${toFaDigits(String(jm).padStart(2, "0"))}/${toFaDigits(String(jd).padStart(2, "0"))}`;
 }
 
 export const JALALI_MONTHS = [
-  "فروردین",
-  "اردیبهشت",
-  "خرداد",
-  "تیر",
-  "مرداد",
-  "شهریور",
-  "مهر",
-  "آبان",
-  "آذر",
-  "دی",
-  "بهمن",
-  "اسفند",
-];
+  "فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور",
+  "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند",
+] as const;
 
-export const JALALI_WEEKDAYS = ["شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنج‌شنبه", "جمعه"];
-// Mapping: JS getDay() 0=Sun ... 6=Sat ; Persian week starts Sat.
-// So convert: Sat=0, Sun=1, Mon=2, Tue=3, Wed=4, Thu=5, Fri=6
-export function persianDayIndex(jsDay: number): number {
+export const JALALI_WEEKDAYS = ["شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنج‌شنبه", "جمعه"] as const;
+
+// JS getDay(): Sunday=0 ... Saturday=6. Persian week starts on Saturday.
+export function persianDayIndex(jsDay: number) {
   return (jsDay + 1) % 7;
 }
-export function jalaliWeekdayName(date: Date): string {
+
+export function jalaliWeekdayName(date: Date) {
   return JALALI_WEEKDAYS[persianDayIndex(date.getDay())];
 }
 
-export function formatJalali(date: Date): string {
+export function formatJalali(date: Date) {
   const { jy, jm, jd } = toJalali(date);
-  return `${jd} ${JALALI_MONTHS[jm - 1]} ${jy}`;
+  return `${toFaDigits(jd)} ${JALALI_MONTHS[jm - 1]} ${toFaDigits(jy)}`;
 }
 
-export function formatJalaliFull(date: Date): string {
+export function formatJalaliFull(date: Date) {
   const { jy, jm, jd } = toJalali(date);
-  const wd = jalaliWeekdayName(date);
-  return `${wd}، ${jd} ${JALALI_MONTHS[jm - 1]} ${jy}`;
+  return `${jalaliWeekdayName(date)}، ${toFaDigits(jd)} ${JALALI_MONTHS[jm - 1]} ${toFaDigits(jy)}`;
 }
 
-export function isSameJalaliDay(a: Date, b: Date): boolean {
+export function isSameJalaliDay(a: Date, b: Date) {
   const ja = toJalali(a);
   const jb = toJalali(b);
   return ja.jy === jb.jy && ja.jm === jb.jm && ja.jd === jb.jd;
 }
 
-export function getJalaliMonthDays(jy: number, jm: number): number {
+export function isJalaliLeap(jy: number) {
+  const start = jalaliToGregorian(jy, 1, 1);
+  const nextStart = jalaliToGregorian(jy + 1, 1, 1);
+  return gregorianSerial(nextStart) - gregorianSerial(start) === 366;
+}
+
+export function getJalaliMonthDays(jy: number, jm: number) {
+  if (!Number.isInteger(jm) || jm < 1 || jm > 12) return 0;
   if (jm <= 6) return 31;
   if (jm <= 11) return 30;
-  // Esfand: 29 or 30 leap
-  const isLeap = isJalaliLeap(jy);
-  return isLeap ? 30 : 29;
+  return isJalaliLeap(jy) ? 30 : 29;
 }
 
-export function isJalaliLeap(jy: number): boolean {
-  // Leap years in 33-year cycle: 1,5,9,13,17,22,26,30
-  const cycle = jy % 33;
-  return [1, 5, 9, 13, 17, 22, 26, 30].includes(cycle);
+export function fromJalali(jy: number, jm: number, jd: number): Date {
+  const monthDays = getJalaliMonthDays(jy, jm);
+  if (!Number.isInteger(jy) || jy < 979 || !Number.isInteger(jd) || jd < 1 || jd > monthDays) {
+    throw new RangeError("Invalid Jalali date");
+  }
+  const [gy, gm, gd] = jalaliToGregorian(jy, jm, jd);
+  return new Date(gy, gm - 1, gd);
 }
 
-export function addJalaliMonths(date: Date, months: number): Date {
+export function addJalaliMonths(date: Date, months: number) {
+  if (!Number.isInteger(months)) throw new RangeError("Month offset must be an integer");
   const { jy, jm, jd } = toJalali(date);
-  let totalMonths = (jy * 12 + (jm - 1)) + months;
-  let ny = Math.floor(totalMonths / 12);
-  let nm = (totalMonths % 12) + 1;
-  if (nm <= 0) { nm += 12; ny -= 1; }
-  const days = getJalaliMonthDays(ny, nm);
-  const nd = Math.min(jd, days);
-  return fromJalali(ny, nm, nd);
+  const absoluteMonth = jy * 12 + jm - 1 + months;
+  const nextYear = Math.floor(absoluteMonth / 12);
+  const nextMonth = absoluteMonth - nextYear * 12 + 1;
+  return fromJalali(nextYear, nextMonth, Math.min(jd, getJalaliMonthDays(nextYear, nextMonth)));
 }
 
-export function jalaliToIso(jy: number, jm: number, jd: number): string {
-  const d = fromJalali(jy, jm, jd);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+export function jalaliToIso(jy: number, jm: number, jd: number) {
+  const monthDays = getJalaliMonthDays(jy, jm);
+  if (!Number.isInteger(jy) || jy < 979 || !Number.isInteger(jd) || jd < 1 || jd > monthDays) {
+    throw new RangeError("Invalid Jalali date");
+  }
+  const [gy, gm, gd] = jalaliToGregorian(jy, jm, jd);
+  return `${String(gy).padStart(4, "0")}-${String(gm).padStart(2, "0")}-${String(gd).padStart(2, "0")}`;
+}
+
+function parseIsoDate(iso: string): [number, number, number] | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!match) return null;
+  const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+  if (year < 1600 || month < 1 || month > 12) return null;
+  const maxDay = G_DAYS_IN_MONTH[month - 1] + (month === 2 && isLeapGregorian(year) ? 1 : 0);
+  return day >= 1 && day <= maxDay ? [year, month, day] : null;
 }
 
 export function isoToJalaliParts(iso: string): { jy: number; jm: number; jd: number } | null {
-  if (!iso) return null;
-  const d = new Date(`${iso}T12:00:00`);
-  if (isNaN(d.getTime())) return null;
-  const { jy, jm, jd } = toJalali(d);
+  const gregorian = parseIsoDate(iso);
+  if (!gregorian) return null;
+  const [jy, jm, jd] = gregorianToJalali(...gregorian);
   return { jy, jm, jd };
 }
 
-export function isoToJalaliDisplay(iso: string): string {
-  if (!iso) return "—";
-  const d = new Date(`${iso}T12:00:00`);
-  return formatJalaliFull(d);
+export function isoToJalaliString(iso: string) {
+  const parts = isoToJalaliParts(iso);
+  if (!parts) return "—";
+  return `${toFaDigits(parts.jy)}/${toFaDigits(String(parts.jm).padStart(2, "0"))}/${toFaDigits(String(parts.jd).padStart(2, "0"))}`;
+}
+
+export function isoToJalaliDisplay(iso: string) {
+  const gregorian = parseIsoDate(iso);
+  if (!gregorian) return "—";
+  const [jy, jm, jd] = gregorianToJalali(...gregorian);
+  const weekday = JALALI_WEEKDAYS[persianDayIndex(new Date(Date.UTC(gregorian[0], gregorian[1] - 1, gregorian[2])).getUTCDay())];
+  return `${weekday}، ${toFaDigits(jd)} ${JALALI_MONTHS[jm - 1]} ${toFaDigits(jy)}`;
+}
+
+export function formatJalaliDateTime(isoTimestamp: string) {
+  const instant = new Date(isoTimestamp);
+  if (!Number.isFinite(instant.getTime())) return "—";
+  return new Intl.DateTimeFormat("fa-IR-u-ca-persian-nu-arabext", {
+    year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit",
+  }).format(instant);
 }

@@ -10,8 +10,9 @@ test("admin API adapters preserve database records and convert schedule/category
   const specialist = fromApiSpecialist({ id: "sp", name: "Expert", nameEn: null, role: "", bio: "", image: "", phone: null, isActive: true, capacityPerSlot: 1, categoryIds: ["cat"], daysOff: [], workingHours: [{ dayOfWeek: 1, isWorking: true, startMinute: 540, endMinute: 1020, breaks: [{ startMinute: 720, endMinute: 750 }] }] });
   assert.equal(specialist.workingHours[0].start, "09:00"); assert.equal(specialist.workingHours[0].breaks?.[0].end, "12:30");
   assert.deepEqual(toApiHours(specialist.workingHours), [{ dayOfWeek: 1, isWorking: true, startMinute: 540, endMinute: 1020, breaks: [{ startMinute: 720, endMinute: 750 }] }]);
-  const booking = fromApiBooking({ id: "b", customerId: null, categoryId: "cat", subCategoryId: null, serviceId: "service", specialistId: "sp", date: "2035-01-02", jalaliDate: "1413/10/12", timeSlot: "09:00", status: "pending", totalPriceToman: 300, depositAmountToman: 50, remainingToman: 250, paymentStatus: "unpaid", notes: null, customerName: "Test", customerPhone: "5550100", customerEmail: null, createdAt: "2035-01-01T00:00:00Z", updatedAt: "2035-01-01T00:00:00Z" });
+  const booking = fromApiBooking({ id: "b", customerId: null, categoryId: "cat", subCategoryId: null, serviceId: "service", specialistId: "sp", durationMinutes: 60, date: "2035-01-02", jalaliDate: "1413/10/12", timeSlot: "09:00", status: "pending", totalPriceToman: 300, depositAmountToman: 50, remainingToman: 250, paymentStatus: "unpaid", notes: null, customerName: "Test", customerPhone: "5550100", customerEmail: null, createdAt: "2035-01-01T00:00:00Z", updatedAt: "2035-01-01T00:00:00Z" });
   assert.equal(booking.totalPrice, 300); assert.equal(booking.remainingAmount, 250); assert.equal(booking.paymentStatus, "unpaid");
+  assert.equal(booking.serviceId, "service"); assert.equal(booking.durationMinutes, 60);
 });
 
 test("admin write requests include only the in-memory session CSRF token and suppress duplicate concurrent submits", async (t) => {

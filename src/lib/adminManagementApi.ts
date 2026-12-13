@@ -26,13 +26,50 @@ export function toApiHours(rows: WorkingHour[]) {
 }
 export const listAdminSpecialists = async () => (await adminAuthRequest<ApiSpecialist[]>("/api/admin/specialists")).map(fromApiSpecialist);
 
-type ApiBooking = { id: string; customerId: string | null; categoryId: string; subCategoryId: string | null; serviceId: string; specialistId: string; date: string; jalaliDate: string; timeSlot: string; status: Booking["status"]; totalPriceToman: number; depositAmountToman: number; remainingToman: number; paymentStatus: Booking["paymentStatus"]; notes: string | null; customerName: string; customerPhone: string; customerEmail: string | null; createdAt: string; updatedAt: string };
+type ApiBooking = { id: string; customerId: string | null; categoryId: string; subCategoryId: string | null; serviceId: string; specialistId: string; durationMinutes: number; date: string; jalaliDate: string; timeSlot: string; status: Booking["status"]; totalPriceToman: number; depositAmountToman: number; remainingToman: number; paymentStatus: Booking["paymentStatus"]; notes: string | null; customerName: string; customerPhone: string; customerEmail: string | null; createdAt: string; updatedAt: string };
 export function fromApiBooking(row: ApiBooking): Booking {
   return { ...row, customerId: row.customerId || "", subCategoryId: row.subCategoryId, totalPrice: row.totalPriceToman, depositAmount: row.depositAmountToman, remainingAmount: row.remainingToman, notes: row.notes ?? undefined, customerEmail: row.customerEmail ?? undefined };
 }
 export async function listAdminBookings(params: URLSearchParams) {
   const result = await adminAuthRequest<{ data: ApiBooking[]; total: number }>(`/api/admin/bookings?${params.toString()}`);
   return { data: result.data.map(fromApiBooking), total: result.total };
+}
+
+/** Fetch every server-filtered page for one customer; never load the full booking set to filter locally. */
+export async function listAdminCustomerBookings(customerId: string): Promise<Booking[]> {
+  if (typeof customerId !== "string" || customerId.length < 1 || customerId.length > 100) {
+    throw new TypeError("customerId is invalid");
+  }
+  const pageSize = 100;
+  const bookings: Booking[] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  let page = 1;
+  let firstPage = true;
+
+  do {
+    if (page > 1_000_000) throw new Error("Customer booking pagination exceeded the supported limit");
+    const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), customerId });
+    const result = await listAdminBookings(params);
+    if (!Number.isInteger(result.total) || result.total < 0) throw new Error("Customer bookings response has an invalid total");
+    if (result.data.some((booking) => booking.customerId !== customerId)) {
+      throw new Error("Customer bookings response contained a record for another customer");
+    }
+    total = result.total;
+    for (const booking of result.data) {
+      if (!seen.has(booking.id)) {
+        seen.add(booking.id);
+        bookings.push(booking);
+      }
+    }
+    if (!result.data.length && bookings.length < total) {
+      throw new Error("Customer booking pagination ended before all records were retrieved");
+    }
+    firstPage = false;
+    page++;
+  } while (firstPage || bookings.length < total);
+
+  return bookings;
 }
 export const saveGlobalDeposit = (settings: { enabled: boolean; type: "fixed" | "percent"; value: number }) => adminAuthRequest<typeof settings>("/api/admin/booking-settings", { method: "PUT", body: JSON.stringify(settings) });
 export const listGlobalHolidays = () => adminAuthRequest<{ date: string; label: string | null }[]>("/api/admin/holidays");
