@@ -1,0 +1,32 @@
+import type { BookingStatus } from "../domain/models.js";
+import type { PrismaClientLike } from "./prismaTypes.js";
+import type { AdminBooking, AdminBookingRepository } from "../services/adminBookingService.js";
+const isoDate = (date: Date) => date.toISOString().slice(0, 10);
+function map(row: any): AdminBooking {
+  return { id: row.id, customerId: row.customerId, categoryId: row.categoryId, subCategoryId: row.subCategoryId, serviceId: row.serviceId, specialistId: row.specialistId,
+    date: isoDate(row.date), jalaliDate: row.jalaliDate, timeSlot: row.timeSlot, startMinute: row.startMinute, durationMinutes: row.durationMinutes,
+    status: row.status, totalPriceToman: row.totalPriceToman, depositAmountToman: row.depositAmountToman, remainingToman: row.remainingToman,
+    paymentStatus: row.paymentStatus, notes: row.notes, customerName: row.customerName, customerPhone: row.customerPhone, customerEmail: row.customerEmail,
+    createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
+}
+export class PrismaAdminBookingRepository implements AdminBookingRepository {
+  constructor(private readonly prisma: PrismaClientLike) {}
+  async listBookings(query: { page: number; pageSize: number; date?: string; status?: BookingStatus; specialistId?: string }) {
+    const where: Record<string, unknown> = {};
+    if (query.date) where.date = new Date(`${query.date}T00:00:00.000Z`);
+    if (query.status) where.status = query.status;
+    if (query.specialistId) where.specialistId = query.specialistId;
+    const [rows, total] = await Promise.all([
+      this.prisma.booking.findMany({ where, orderBy: [{ date: "desc" }, { timeSlot: "asc" }, { id: "asc" }], skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
+      this.prisma.booking.count({ where }),
+    ]);
+    return { data: rows.map(map), total };
+  }
+  async findBooking(id: string) { const row = await this.prisma.booking.findUnique({ where: { id } }); return row ? map(row) : null; }
+  async updateStatus(id: string, from: BookingStatus, status: BookingStatus) {
+    const result = await this.prisma.booking.updateMany({ where: { id, status: from }, data: { status } });
+    if (result.count !== 1) return null;
+    const row = await this.prisma.booking.findUnique({ where: { id } });
+    return row ? map(row) : null;
+  }
+}
