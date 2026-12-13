@@ -79,7 +79,14 @@ test("PostgreSQL admin management persists specialists, schedules, holidays, set
   const listed = await bookings.list({ page: 1, pageSize: 1, status: "pending", specialistId: specialist.id });
   assert.equal(listed.total, 1); assert.equal(listed.data[0].id, bookingId);
   assert.equal((await bookings.get(bookingId)).customerPhone, "5550100");
-  const confirmed = await bookings.changeStatus(bookingId, { status: "confirmed" });
-  assert.equal(confirmed.status, "confirmed"); assert.equal(confirmed.paymentStatus, "unpaid");
-  assert.equal(confirmed.totalPriceToman, 320_000); assert.equal(confirmed.depositAmountToman, 50_000); assert.equal(confirmed.remainingToman, 270_000);
+  const concurrentTransitions = await Promise.allSettled([
+    bookings.changeStatus(bookingId, { status: "confirmed", expectedStatus: "pending" }),
+    bookings.changeStatus(bookingId, { status: "cancelled", expectedStatus: "pending" }),
+  ]);
+  assert.equal(concurrentTransitions.filter((result) => result.status === "fulfilled").length, 1, "only one transition based on the same old status can win");
+  assert.equal(concurrentTransitions.filter((result) => result.status === "rejected").length, 1);
+  const finalBooking = await bookings.get(bookingId);
+  assert.ok(["confirmed", "cancelled"].includes(finalBooking.status));
+  assert.equal(finalBooking.paymentStatus, "unpaid");
+  assert.equal(finalBooking.totalPriceToman, 320_000); assert.equal(finalBooking.depositAmountToman, 50_000); assert.equal(finalBooking.remainingToman, 270_000);
 });

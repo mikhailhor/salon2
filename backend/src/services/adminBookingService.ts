@@ -41,13 +41,16 @@ export class AdminBookingService {
     if (!id || id.length > 100) throw new ApiError(400, "INVALID_BOOKING_ID", "Booking id is invalid");
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new ApiError(400, "INVALID_BOOKING_UPDATE", "Booking update must be an object");
     const obj = input as Record<string, unknown>;
-    if (Object.keys(obj).length !== 1 || Object.keys(obj)[0] !== "status") throw new ApiError(400, "BOOKING_FIELDS_FORBIDDEN", "Only booking status can be changed by this API");
+    if (Object.keys(obj).length !== 2 || !Object.hasOwn(obj, "status") || !Object.hasOwn(obj, "expectedStatus")) throw new ApiError(400, "BOOKING_FIELDS_FORBIDDEN", "Only status and expectedStatus can be changed by this API");
     const current = await this.repository.findBooking(id);
     if (!current) throw new ApiError(404, "BOOKING_NOT_FOUND", "Booking was not found");
     const next = obj.status as BookingStatus;
+    const expectedStatus = obj.expectedStatus as BookingStatus;
     if (typeof next !== "string" || !Object.hasOwn(ADMIN_BOOKING_STATUS_TRANSITIONS, next)) throw new ApiError(400, "INVALID_BOOKING_STATUS", "status is invalid");
+    if (typeof expectedStatus !== "string" || !Object.hasOwn(ADMIN_BOOKING_STATUS_TRANSITIONS, expectedStatus)) throw new ApiError(400, "INVALID_EXPECTED_BOOKING_STATUS", "expectedStatus is invalid");
+    if (current.status !== expectedStatus) throw new ApiError(409, "BOOKING_STATUS_CHANGED", "Booking status changed concurrently; reload and retry");
     if (!ADMIN_BOOKING_STATUS_TRANSITIONS[current.status].includes(next)) throw new ApiError(409, "INVALID_STATUS_TRANSITION", `Cannot move booking from ${current.status} to ${next}`);
-    const updated = await this.repository.updateStatus(id, current.status, next);
+    const updated = await this.repository.updateStatus(id, expectedStatus, next);
     if (!updated) throw new ApiError(409, "BOOKING_STATUS_CHANGED", "Booking status changed concurrently; reload and retry");
     return updated;
   }

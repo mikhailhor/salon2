@@ -16,6 +16,7 @@ import {
   type BookingApiSpecialist,
   type CreateBookingRequest,
 } from "../src/lib/bookingApi.ts";
+import { jalaliToIso } from "../src/lib/jalali.ts";
 
 const rootCategory: BookingApiCategory = {
   id: "root-beauty",
@@ -250,4 +251,15 @@ test("booking submitter ignores duplicate submits while the first request is pen
   assert.equal(calls, 1);
   finish(response({ data: bookingResponse }, 201));
   assert.equal((await first)?.id, bookingResponse.id);
+});
+
+
+test("the date selected in Jalali is sent to the booking API as the matching ISO Gregorian date", async () => {
+  const date = jalaliToIso(1403, 1, 1);
+  assert.equal(date, "2024-03-20");
+  let captured: CreateBookingRequest | undefined;
+  await postBooking({ serviceId: "service-lash", specialistId: "specialist-1", date, timeSlot: "09:00", customerName: "مشتری آزمایشی", customerPhone: "09120000000" }, {
+    fetcher: mockFetch((_url, init) => { captured = JSON.parse(String(init?.body)) as CreateBookingRequest; return response({ data: bookingResponse }, 201); }),
+  });
+  assert.equal(captured?.date, "2024-03-20");
 });

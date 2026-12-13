@@ -35,7 +35,7 @@ class Bookings implements AdminBookingRepository {
   row = { ...booking };
   async listBookings(query: any) { const rows = [this.row].filter((row) => (!query.status || row.status === query.status) && (!query.date || row.date === query.date) && (!query.specialistId || row.specialistId === query.specialistId)); return { data: rows.slice((query.page - 1) * query.pageSize, query.page * query.pageSize), total: rows.length }; }
   async findBooking(id: string) { return id === this.row.id ? { ...this.row } : null; }
-  async updateStatus(_id: string, _from: any, status: any) { this.row = { ...this.row, status }; return { ...this.row }; }
+  async updateStatus(_id: string, from: any, status: any) { if (this.row.status !== from) return null; this.row = { ...this.row, status }; return { ...this.row }; }
 }
 function setup() {
   const specialists = new Specialists(), settings = new Settings(), bookings = new Bookings();
@@ -107,10 +107,10 @@ test("admin booking list filters/paginates and only permits valid status changes
   const { app, headers, bookings } = setup(); t.after(() => app.close());
   const list = await app.inject({ method: "GET", url: "/api/admin/bookings?page=1&pageSize=1&status=pending", headers });
   assert.equal(list.statusCode, 200); assert.equal(list.json().data.total, 1); assert.equal(list.json().data.data[0].customerPhone, booking.customerPhone);
-  const moved = await app.inject({ method: "PATCH", url: "/api/admin/bookings/book-1/status", headers, payload: { status: "confirmed" } });
+  const moved = await app.inject({ method: "PATCH", url: "/api/admin/bookings/book-1/status", headers, payload: { status: "confirmed", expectedStatus: "pending" } });
   assert.equal(moved.statusCode, 200); assert.equal(moved.json().data.paymentStatus, "unpaid"); assert.equal(moved.json().data.totalPriceToman, 300000);
-  const invalid = await app.inject({ method: "PATCH", url: "/api/admin/bookings/book-1/status", headers, payload: { status: "paid" } }); assert.equal(invalid.statusCode, 400);
-  const amounts = await app.inject({ method: "PATCH", url: "/api/admin/bookings/book-1/status", headers, payload: { status: "cancelled", totalPriceToman: 1 } }); assert.equal(amounts.statusCode, 400);
-  const terminal = await app.inject({ method: "PATCH", url: "/api/admin/bookings/book-1/status", headers, payload: { status: "pending" } }); assert.equal(terminal.statusCode, 409);
+  const invalid = await app.inject({ method: "PATCH", url: "/api/admin/bookings/book-1/status", headers, payload: { status: "paid", expectedStatus: "confirmed" } }); assert.equal(invalid.statusCode, 400);
+  const amounts = await app.inject({ method: "PATCH", url: "/api/admin/bookings/book-1/status", headers, payload: { status: "cancelled", expectedStatus: "confirmed", totalPriceToman: 1 } }); assert.equal(amounts.statusCode, 400);
+  const terminal = await app.inject({ method: "PATCH", url: "/api/admin/bookings/book-1/status", headers, payload: { status: "pending", expectedStatus: "confirmed" } }); assert.equal(terminal.statusCode, 409);
   assert.equal(bookings.row.totalPriceToman, booking.totalPriceToman);
 });

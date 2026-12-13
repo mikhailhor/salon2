@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { fromJalali, toJalali, JALALI_MONTHS, JALALI_WEEKDAYS, getJalaliMonthDays, formatJalali } from "@/lib/jalali";
+import { useEffect, useMemo, useState } from "react";
+import { fromJalali, toJalali, JALALI_MONTHS, JALALI_WEEKDAYS, getJalaliMonthDays, isoToJalaliParts, isoToJalaliString, jalaliToIso } from "@/lib/jalali";
 import { toFaDigits } from "@/lib/format";
 import { cn } from "@/utils/cn";
 
@@ -8,19 +8,24 @@ interface Props {
   onChange: (iso: string) => void;
   disabledDates?: Set<string>;
   holidays?: Set<string>;
+  allowPast?: boolean;
+  allowFridays?: boolean;
 }
 
-export function JalaliCalendar({ value, onChange, disabledDates, holidays }: Props) {
+export function JalaliCalendar({ value, onChange, disabledDates, holidays, allowPast = false, allowFridays = false }: Props) {
   const today = new Date();
   const initialJalali = useMemo(() => {
-    if (value) {
-      const d = new Date(`${value}T12:00:00`);
-      return toJalali(d);
-    }
-    return toJalali(today);
+    const parts = value ? isoToJalaliParts(value) : null;
+    return parts || toJalali(today);
   }, [value]);
 
   const [cursor, setCursor] = useState(() => ({ jy: initialJalali.jy, jm: initialJalali.jm }));
+  useEffect(() => {
+    if (value) {
+      const parts = isoToJalaliParts(value);
+      if (parts) setCursor({ jy: parts.jy, jm: parts.jm });
+    }
+  }, [value]);
 
   const daysInMonth = getJalaliMonthDays(cursor.jy, cursor.jm);
   const firstDayDate = fromJalali(cursor.jy, cursor.jm, 1);
@@ -32,7 +37,7 @@ export function JalaliCalendar({ value, onChange, disabledDates, holidays }: Pro
   for (let i = 0; i < startPad; i++) cells.push({ day: null, iso: null, date: null });
   for (let d = 1; d <= daysInMonth; d++) {
     const date = fromJalali(cursor.jy, cursor.jm, d);
-    const iso = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    const iso = jalaliToIso(cursor.jy, cursor.jm, d);
     cells.push({ day: d, iso, date });
   }
 
@@ -49,11 +54,8 @@ export function JalaliCalendar({ value, onChange, disabledDates, holidays }: Pro
     setCursor({ jy, jm });
   };
 
-  const isPast = (date: Date) => {
-    const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-    const dStart = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-    return dStart < todayStart;
-  };
+  const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  const isPast = (iso: string) => !allowPast && iso < todayIso;
 
   return (
     <div className="w-full rounded-2xl border border-white/10 bg-ink-2 p-3 sm:p-4">
@@ -64,15 +66,15 @@ export function JalaliCalendar({ value, onChange, disabledDates, holidays }: Pro
       </div>
       <div className="grid grid-cols-7 gap-0.5 text-center text-[11px] tracking-[0.12em] text-mist sm:gap-1 sm:text-xs">
         {JALALI_WEEKDAYS.map((d) => (
-          <div key={d} className="py-2 font-bold text-[10px] sm:text-xs">{d.slice(0, 1)}</div>
+          <div key={d} className="py-2 font-bold text-[10px] sm:text-xs">{d}</div>
         ))}
         {cells.map((c, i) => {
           if (!c.day) return <div key={`e-${i}`} />;
-          const isClosed = isPast(c.date!) || c.date!.getDay() === 5;
+          const isClosed = isPast(c.iso!) || (!allowFridays && c.date!.getDay() === 5);
           const isHoliday = holidays?.has(c.iso!) || false;
           const isDisabled = isClosed || isHoliday || disabledDates?.has(c.iso!) || false;
           const selected = value === c.iso;
-          const isToday = c.iso === `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+          const isToday = c.iso === todayIso;
           return (
             <button
               key={c.iso}
@@ -95,11 +97,11 @@ export function JalaliCalendar({ value, onChange, disabledDates, holidays }: Pro
       </div>
       <div className="mt-3 rounded-xl bg-ink-3 p-2.5 sm:mt-4 sm:p-3">
         <p className="text-xs leading-5 text-mist sm:leading-relaxed">
-          جمعه‌ها تعطیل · تاریخ‌های گذشته قابل انتخاب نیست
+          {!allowFridays && !allowPast ? "جمعه‌ها تعطیل · تاریخ‌های گذشته قابل انتخاب نیست" : !allowFridays ? "جمعه‌ها تعطیل" : !allowPast ? "تاریخ‌های گذشته قابل انتخاب نیست" : "تاریخ شمسی را انتخاب کنید"}
         </p>
         {value && (
           <p className="mt-1 text-xs font-bold text-champagne">
-            ✓ {formatJalali(new Date(`${value}T12:00:00`))}
+            ✓ {isoToJalaliString(value)}
           </p>
         )}
       </div>
