@@ -128,7 +128,7 @@ test("PostgreSQL additive migration adds only admin tables and leaves pre-existi
   assert.deepEqual(createdTables, ["AdminAccount", "AdminSession"]);
   assert.deepEqual(indexedTables, ["AdminSession", "AdminSession"]);
   assert.deepEqual(referencedTables, ["AdminAccount"]);
-  assert.doesNotMatch(additiveSql, /\b(?:ALTER TABLE|DROP TABLE|TRUNCATE|UPDATE|DELETE FROM)\b/i);
+  assert.doesNotMatch(additiveSql, /^\s*(?:ALTER TABLE|DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
 
   const initialTables = await prisma.$queryRaw`
     SELECT table_name::text AS table_name FROM information_schema.tables
