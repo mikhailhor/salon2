@@ -13,6 +13,7 @@ import { itemBelongsToCategory, subCategoriesOf, sortCategories } from "@/lib/ca
 import { adminAuthRequest } from "@/lib/adminAuthApi";
 import { fromApiCategory, fromApiBooking, listAdminCategories, listAdminSpecialists, listAdminBookings, saveGlobalDeposit, listGlobalHolidays, fromApiSpecialist, toApiCategory, toApiHours } from "@/lib/adminManagementApi";
 import { exportCurrentBrowserData, type BrowserBackup } from "@/lib/browserDataExport";
+import BrowserMigrationPreview from "./BrowserMigrationPreview";
 
 type Tab = "dashboard" | "categories" | "lookbook" | "bookings" | "customers" | "account" | "specialists" | "media" | "cms" | "finance" | "settings" | "audit" | "backup";
 
@@ -1195,6 +1196,8 @@ function BrowserBackupTab() {
           {lastReport.warnings.length > 0 && <ul className="list-inside list-disc space-y-1 text-xs text-amber-200">{lastReport.warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul>}
         </section>
       )}
+
+      <BrowserMigrationPreview />
     </div>
   );
 }
