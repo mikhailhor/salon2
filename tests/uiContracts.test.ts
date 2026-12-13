@@ -74,6 +74,24 @@ test("admin and customer panels stay distinct while customer account records are
   assert.match(dossier, /delete safeCustomer\.password/);
 });
 
+test("admin self-account is a separate responsive management tab backed by authenticated account endpoints", () => {
+  const admin = read("src/components/admin/AdminPanel.tsx");
+  const auth = read("src/context/AuthContext.tsx");
+  assert.match(admin, /\{ id: "account", label: "حساب کاربری من" \}/);
+  assert.equal((admin.match(/tabs\.map\(\(t\) =>/g) || []).length, 2, "desktop and mobile use the same account tab list");
+  assert.match(admin, /tab === "account" && <AdminAccountTab \/>/);
+  const accountTab = admin.slice(admin.indexOf("function AdminAccountTab()"), admin.indexOf("function DashboardTab()"));
+  assert.match(accountTab, /adminAuthRequest<AdminAccountView>\("\/api\/admin\/account"\)/);
+  assert.match(accountTab, /method: "PATCH", body: JSON\.stringify\(\{ username, currentPassword \}\)/);
+  assert.match(accountTab, /"\/api\/admin\/account\/password"/);
+  assert.match(accountTab, /newPassword !== confirmPassword/);
+  assert.match(accountTab, /confirmPassword \}\)/);
+  assert.match(accountTab, /type="password"/);
+  assert.match(accountTab, /مدل فعلی حساب مدیر، فقط نام کاربری و رمز عبور ذخیره می‌شوند/);
+  assert.match(accountTab, /refreshAdminSession\(\)/);
+  assert.match(auth, /refreshAdminSession: \(\) => Promise<AdminSessionData>/);
+});
+
 test("all component date selectors use shared Jalali UI, retain ISO values for requests, and render Jalali dates", () => {
   const nativeDateInputs = sourceFiles(new URL("../src/components", import.meta.url).pathname)
     .flatMap((path) => readFileSync(path, "utf8").match(/type=["']date["']/g) || []);

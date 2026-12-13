@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
+import { ApiError } from "../domain/errors.js";
 
 function deriveScrypt(password: string, salt: Buffer, length: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -17,6 +18,9 @@ export interface AdminAccount { id: string; username: string; passwordHash: stri
 export interface AdminSession { id: string; adminId: string; tokenHash: string; expiresAt: Date }
 export interface AdminAuthRepository {
   findAdminByUsername(username: string): Promise<AdminAccount | null>;
+  findAdminById(id: string): Promise<AdminAccount | null>;
+  updateAdminUsername(id: string, username: string): Promise<Pick<AdminAccount, "id" | "username">>;
+  updateAdminPasswordAndRevokeOtherSessions(id: string, passwordHash: string, exceptTokenHash: string): Promise<void>;
   createAdminIfEmpty(username: string, passwordHash: string): Promise<boolean>;
   createSession(input: Omit<AdminSession, "id">): Promise<void>;
   findSessionByTokenHash(tokenHash: string): Promise<(AdminSession & { admin: Pick<AdminAccount, "id" | "username"> }) | null>;
@@ -116,6 +120,44 @@ export class AdminAuthService {
       rawToken,
       auth: { admin: { id: account.id, username: account.username }, csrfToken, sessionExpiresAt: expiresAt.toISOString() },
     };
+  }
+
+  async getAccount(adminId: string): Promise<PublicAdmin> {
+    const account = await this.repository.findAdminById(adminId);
+    if (!account) throw new ApiError(404, "ADMIN_ACCOUNT_NOT_FOUND", "حساب مدیر یافت نشد.");
+    return { id: account.id, username: account.username };
+  }
+
+  async updateUsername(adminId: string, currentPassword: string, username: string): Promise<PublicAdmin> {
+    const normalized = username.trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9._-]{2,63}$/.test(normalized)) {
+      throw new ApiError(400, "INVALID_ADMIN_USERNAME", "نام کاربری باید ۳ تا ۶۴ نویسه و شامل حروف انگلیسی، عدد، نقطه، خط تیره یا زیرخط باشد.");
+    }
+    const account = await this.repository.findAdminById(adminId);
+    if (!account || !await verifyPassword(currentPassword, account.passwordHash)) {
+      throw new ApiError(401, "CURRENT_PASSWORD_INVALID", "رمز عبور فعلی نادرست است.");
+    }
+    try {
+      return await this.repository.updateAdminUsername(adminId, normalized);
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") {
+        throw new ApiError(409, "ADMIN_USERNAME_TAKEN", "این نام کاربری قبلاً استفاده شده است.");
+      }
+      throw error;
+    }
+  }
+
+  async changePassword(adminId: string, rawSessionToken: string, currentPassword: string, newPassword: string, confirmPassword: string): Promise<void> {
+    if (newPassword !== confirmPassword) throw new ApiError(400, "ADMIN_PASSWORD_MISMATCH", "تکرار رمز جدید با رمز واردشده مطابقت ندارد.");
+    if (!isStrongBootstrapPassword(newPassword)) {
+      throw new ApiError(400, "WEAK_ADMIN_PASSWORD", "رمز جدید باید دست‌کم ۱۶ نویسه و دارای حداقل ۸ نویسهٔ متفاوت باشد.");
+    }
+    const account = await this.repository.findAdminById(adminId);
+    if (!account || !await verifyPassword(currentPassword, account.passwordHash)) {
+      throw new ApiError(401, "CURRENT_PASSWORD_INVALID", "رمز عبور فعلی نادرست است.");
+    }
+    await this.repository.updateAdminPasswordAndRevokeOtherSessions(adminId, await hashPassword(newPassword), hashSecret(rawSessionToken));
   }
 
   async authenticate(rawToken?: string): Promise<PublicAdmin | null> {

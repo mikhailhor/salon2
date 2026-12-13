@@ -108,6 +108,14 @@ const adminLoginSchema = {
     password: { type: "string", minLength: 1, maxLength: 1024 },
   },
 } as const;
+const adminAccountUpdateSchema = {
+  type: "object", additionalProperties: false, required: ["username", "currentPassword"],
+  properties: { username: { type: "string", minLength: 3, maxLength: 64 }, currentPassword: { type: "string", minLength: 1, maxLength: 1024 } },
+} as const;
+const adminPasswordChangeSchema = {
+  type: "object", additionalProperties: false, required: ["currentPassword", "newPassword", "confirmPassword"],
+  properties: { currentPassword: { type: "string", minLength: 1, maxLength: 1024 }, newPassword: { type: "string", minLength: 1, maxLength: 1024 }, confirmPassword: { type: "string", minLength: 1, maxLength: 1024 } },
+} as const;
 
 export function buildApp(service: SalonService, options: {
   logger?: boolean | (FastifyLoggerOptions & { redact?: string[] });
@@ -230,6 +238,26 @@ export function buildApp(service: SalonService, options: {
       app.get<{ Params: { id: string } }>("/api/admin/bookings/:id", { schema: { params: idParamsSchema }, preHandler: requireAdmin }, async (request, reply) => { reply.header("Cache-Control", "no-store"); return { data: await options.adminBookings!.get(request.params.id) }; });
       app.patch<{ Params: { id: string } }>("/api/admin/bookings/:id/status", { schema: { params: idParamsSchema, body: bookingStatusSchema }, preHandler: requireCsrf }, async (request, reply) => { const data = await options.adminBookings!.changeStatus(request.params.id, request.body); reply.header("Cache-Control", "no-store"); return { data }; });
     }
+
+    app.get("/api/admin/account", { preHandler: requireAdmin }, async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      return { data: await options.adminAuth!.getAccount(request.admin!.id) };
+    });
+    app.patch<{ Body: { username: string; currentPassword: string } }>("/api/admin/account", {
+      schema: { body: adminAccountUpdateSchema }, preHandler: requireCsrf,
+    }, async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      return { data: await options.adminAuth!.updateUsername(request.admin!.id, request.body.currentPassword, request.body.username) };
+    });
+    app.post<{ Body: { currentPassword: string; newPassword: string; confirmPassword: string } }>("/api/admin/account/password", {
+      schema: { body: adminPasswordChangeSchema }, preHandler: requireCsrf,
+    }, async (request, reply) => {
+      const token = parseCookie(request.headers.cookie, ADMIN_SESSION_COOKIE);
+      if (!token) return reply.status(401).send({ error: { code: "AUTH_REQUIRED", message: "نشست مدیر معتبر نیست." } });
+      await options.adminAuth!.changePassword(request.admin!.id, token, request.body.currentPassword, request.body.newPassword, request.body.confirmPassword);
+      reply.header("Cache-Control", "no-store");
+      return { data: { ok: true } };
+    });
 
     app.post<{ Body: { username: string; password: string } }>("/api/admin/auth/login", {
       schema: { body: adminLoginSchema },

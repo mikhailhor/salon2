@@ -9,6 +9,23 @@ export class PrismaAdminAuthRepository implements AdminAuthRepository {
     return row ?? null;
   }
 
+  async findAdminById(id: string) {
+    const row = await this.prisma.adminAccount.findUnique({ where: { id }, select: { id: true, username: true, passwordHash: true } });
+    return row ?? null;
+  }
+
+  async updateAdminUsername(id: string, username: string) {
+    const row = await this.prisma.adminAccount.update({ where: { id }, data: { username }, select: { id: true, username: true } });
+    return row;
+  }
+
+  async updateAdminPasswordAndRevokeOtherSessions(id: string, passwordHash: string, exceptTokenHash: string): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      await tx.adminAccount.update({ where: { id }, data: { passwordHash }, select: { id: true } });
+      await tx.adminSession.deleteMany({ where: { adminId: id, tokenHash: { not: exceptTokenHash } } });
+    });
+  }
+
   async createAdminIfEmpty(username: string, passwordHash: string): Promise<boolean> {
     return this.prisma.$transaction(async (tx) => {
       // Serialize bootstrap attempts across processes. The unique username constraint
