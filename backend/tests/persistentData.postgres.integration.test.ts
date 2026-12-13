@@ -68,7 +68,7 @@ test("PostgreSQL customer accounts, history privacy, CMS/Lookbook media dependen
 
   await prisma.serviceCategory.create({ data: { id: categoryId, slug: categoryId, nameFa: "CI Test Category", nameEn: "CI Test Category" } });
   const adminLogin = await app.inject({ method: "POST", url: "/api/admin/auth/login", headers: { origin }, payload: { username: adminUsername, password } });
-  assert.equal(adminLogin.statusCode, 200);
+  assert.equal(adminLogin.statusCode, 200, "admin login must authenticate the PostgreSQL fixture");
   const adminCookie = (adminLogin.headers["set-cookie"] as string).split(";")[0];
   const adminCsrf = adminLogin.json().data.csrfToken as string;
 
@@ -83,14 +83,14 @@ test("PostgreSQL customer accounts, history privacy, CMS/Lookbook media dependen
     customerIds.push(customerId);
     const cookie = (response.headers["set-cookie"] as string).split(";")[0];
     const session = await app!.inject({ method: "GET", url: "/api/customer/auth/session", headers: { cookie } });
-    assert.equal(session.statusCode, 200);
+    assert.equal(session.statusCode, 200, "registered customer session must persist in PostgreSQL");
     assert.equal(session.json().data.customer.id, customerId);
     return { customerId, cookie };
   };
   const first = await registerCustomer(firstPhone, "CI Customer One");
   const second = await registerCustomer(secondPhone, "CI Customer Two");
   const firstLogin = await app.inject({ method: "POST", url: "/api/customer/auth/login", headers: { origin }, payload: { identifier: firstPhone, password: customerPassword } });
-  assert.equal(firstLogin.statusCode, 200);
+  assert.equal(firstLogin.statusCode, 200, "customer login must authenticate the persisted account");
   const firstLoginCookie = (firstLogin.headers["set-cookie"] as string).split(";")[0];
 
   const upload = async (filename: string, isPublic: boolean) => {
@@ -112,9 +112,9 @@ test("PostgreSQL customer accounts, history privacy, CMS/Lookbook media dependen
   historyIds.push(historyId);
   const firstHistory = await app.inject({ method: "GET", url: "/api/customer/history", headers: { cookie: first.cookie } });
   const secondHistory = await app.inject({ method: "GET", url: "/api/customer/history", headers: { cookie: second.cookie } });
-  assert.equal(firstHistory.statusCode, 200);
+  assert.equal(firstHistory.statusCode, 200, "the history owner must read their PostgreSQL history");
   assert.equal(firstHistory.json().data[0].id, historyId);
-  assert.equal(secondHistory.statusCode, 200);
+  assert.equal(secondHistory.statusCode, 200, "other customers must receive an empty history response");
   assert.equal(secondHistory.json().data.length, 0);
   const ownerImage = await app.inject({ method: "GET", url: `/api/customer/history/${historyId}/media/before`, headers: { cookie: firstLoginCookie } });
   assert.equal(ownerImage.statusCode, 200, "history owner must be able to retrieve private media");
@@ -144,7 +144,7 @@ test("PostgreSQL customer accounts, history privacy, CMS/Lookbook media dependen
   const lookbookUpdate = await data.updateLookbook(lookbook.id, { titleFa: "CI Lookbook Updated" }, adminId!);
   assert.equal(lookbookUpdate.imageMediaId, cmsImage);
   assert.equal((await data.listLookbook(false)).data.some((row) => row.id === lookbook.id), true);
-  assert.equal((await app.inject({ method: "GET", url: `/api/media/${cmsImage}` })).statusCode, 200);
+  assert.equal((await app.inject({ method: "GET", url: `/api/media/${cmsImage}` })).statusCode, 200, "public CMS media must still be served after visibility checks");
   await data.deleteLookbook(lookbook.id, adminId!);
   await data.deleteSection(section.id, adminId!);
   assert.equal(await prisma.mediaUsage.count({ where: { mediaId: cmsImage } }), 0);
