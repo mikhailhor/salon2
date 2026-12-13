@@ -50,6 +50,23 @@ test("customer dossier contains only the selected customer's profile, bookings, 
   assert.deepEqual(dossier.notifications.map((item) => item.id), ["notification-one"]);
 });
 
+test("switching selected customer recomputes every panel dataset without retaining the previous customer's data", () => {
+  const customers = [customerOne, customerTwo];
+  const bookings = [booking("booking-one", customerOne.id), booking("booking-two", customerTwo.id)];
+  const history = [historyEntry("history-one", customerOne.id), historyEntry("history-two", customerTwo.id)];
+  const notifications = [notification("notification-one", customerOne.id), notification("notification-two", customerTwo.id)];
+
+  const firstSelection = getCustomerDossier(customerOne.id, customers, bookings, history, notifications);
+  const secondSelection = getCustomerDossier(customerTwo.id, customers, bookings, history, notifications);
+  assert.deepEqual(firstSelection?.bookings.map((item) => item.id), ["booking-one"]);
+  assert.deepEqual(firstSelection?.history.map((item) => item.id), ["history-one"]);
+  assert.deepEqual(firstSelection?.notifications.map((item) => item.id), ["notification-one"]);
+  assert.deepEqual(secondSelection?.bookings.map((item) => item.id), ["booking-two"]);
+  assert.deepEqual(secondSelection?.history.map((item) => item.id), ["history-two"]);
+  assert.deepEqual(secondSelection?.notifications.map((item) => item.id), ["notification-two"]);
+  assert.equal(secondSelection?.customer.id, customerTwo.id);
+});
+
 test("customer dossier rejects unknown identities and administrator records", () => {
   assert.equal(getCustomerDossier(administrator.id, [administrator], [], [], []), null);
   assert.equal(getCustomerDossier("missing", [customerOne], [], [], []), null);
