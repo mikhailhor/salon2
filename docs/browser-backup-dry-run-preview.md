@@ -1,0 +1,93 @@
+# Browser backup PostgreSQL preview — dry run only
+
+## Scope and security boundary
+
+`POST /api/admin/migration-preview` accepts the version 1 `salon2-browser-data-backup` JSON document produced by the browser exporter. The authenticated AdminPanel reads a selected `.json` file locally and posts its contents to this first-party, same-origin API only after explicit admin action. The backend processes the parsed request in memory and returns a privacy-reduced report. It does not save the request body, create temp files, access analytics, or contact any media URL. The interface warns against sending the confidential file to third parties.
+
+The endpoint is protected by the existing exact-origin admin guard, HttpOnly admin session, and session CSRF token. It is `Cache-Control: no-store`, has an 8 MiB request limit, and has safe response handling for malformed JSON, invalid schema, oversize payloads, and database errors. Fastify request-body redaction remains enabled by the backend server logger configuration; this route never logs the body or caught database exception. Error responses contain only fixed messages and error codes.
+
+Validation requires the format/application marker, schema version, envelope shape, exporter inventory/count consistency, supported LocalStorage key names, raw-string data values, and known value shapes. Each provided value is UTF-8 length and array-count checked against its integrity entry; every non-null SHA-256 is verified. A mismatched digest or length rejects the backup. A null digest is accepted only as unverifiable and explicitly downgrades validation status. Auth state and display-preference values cannot appear in the data payload. The preview never uses LocalStorage, IndexedDB, cookies, or an importer.
+
+The report never returns customer names, phone numbers, emails, passwords, full media URLs, file names, raw record IDs, or raw differing values. Record references in comparison details are non-sensitive order-based labels; media reference labels are one-request random opaque tokens. Field conflict details name fields only. Unknown LocalStorage keys are counted, not echoed. Unknown property names are restricted to conservative identifier characters and values are never returned.
+
+## Supported-key inventory and entity mapping plan
+
+The supported key list is derived from the committed browser exporter contract: all 15 declared `STORAGE_KEYS` entries except `salon_auth_v2` (14 supported keys). The two direct UI preferences `salon-quality` and `solene-cinematic` are known omissions and are never included. Missing supported keys are valid and are reported; they are not treated as empty instructions to delete or replace database rows. Values present in the backup are raw JSON strings and are parsed only in transient memory for validation/comparison.
+
+| Browser key | PostgreSQL comparison target | Explicit field/relationship plan | Dry-run limitation / no-write rule |
+|---|---|---|---|
+| `salon_categories_v2` | `ServiceCategory` | ID match; compare slug, Persian/English labels and descriptions, image/icon, parent, order/sortOrder, active/color, prices, duration and deposit fields. Check parent IDs against source and database category IDs. Also check unique slug conflicts. | Existing PostgreSQL catalog remains authoritative. Differences and IDs are reported without values; no update or insert proposed. |
+| `salon_services_v2` | None as a separate table; current catalog is `ServiceCategory` | Validate an array of objects and count IDs/unknown fields if present. | Declared legacy key is dormant; no approved rule maps each legacy service to a category. Any present records remain not safely mapped. |
+| `salon_specialists_v2` | `Specialist`, `SpecialistCategory`, `WorkingHour`, `WorkingBreak`, `SpecialistDayOff` | Match explicit specialist ID; compare profile fields and category links. Compare weekly days, active state, clock strings against database minute values, breaks, and day-off ISO dates. Check category references. | Clock conversion is only a comparison normalization; no schedule/catalog mutation is proposed. Field conflicts identify field names only. |
+| `salon_lookbook_v2` | `LookbookEntry` and related `MediaAsset` references | Match explicit ID; compare title/description, category/subcategory IDs, media type, image/before/after/video/thumbnail refs, featured/active flags and order. Check category refs, duplicate IDs and media fields. | A browser URL is not a media ID and does not prove bytes are in PostgreSQL storage. Unmapped URL-to-media relationships need review; no visibility changes or writes. |
+| `salon_bookings_v2` | `Booking` | Match explicit ID; compare service/category/subcategory/specialist references, status, time, amounts and payment status. Check local/DB dependencies by IDs only. | Customer names/contact values are not returned. No phone-based customer inference. Empty browser list is reported separately and never means delete. |
+| `salon_customers_v2` | `CustomerProfile`; future credential phase would use `CustomerCredential` | Match IDs; check phone/email uniqueness collisions internally, and report only conflict kinds/counts and opaque row references. Count non-empty legacy `password` fields without returning or storing values. | Never merge on name/phone/email. An ID match is not an importability signal. Future credentials require existing server-side scrypt hashing or an explicitly approved reset flow. |
+| `salon_history_v2` | `CustomerServiceHistory`, optional `Booking`, `ServiceCategory`, `Specialist`, private `MediaAsset` | Match explicit ID; check customer/booking/category/specialist dependencies and before/after media paths. | Empty list does not delete history. Future import must preserve customer ownership and private media visibility; no files are changed. |
+| `salon_media_v2` | `MediaAsset`, `MediaUsage` | Match media IDs and compare MIME type/alt text where meaningful. Analyze URL/path kinds and explicit media ID fields. | `isPublic`, `everPublic`, byte storage and content hashes are not inferred from a browser URL. No visibility or file changes. |
+| `salon_sections_v2` | `CmsSection` | Match ID and unique `key`; compare supported title/content, image/video refs, button, sort order, active/mode and background fields. Validate media paths. | Any media relationship needing ID-based storage resolution remains review-only. No CMS write. |
+| `salon_settings_v2` | `SiteConfiguration`, `SitePhone`, `SiteSocialLink`, `SalonSettings`, `Holiday` | Compare each present top-level field. Scalar brand/location/SEO/WhatsApp/currency/work-hours-note fields map to `SiteConfiguration`; `phones[]` maps `label/value/tel/wa` to `SitePhone`; `socialLinks[]` maps platform/url/icon; global deposit fields map to `SalonSettings`; `holidays[]` maps ISO dates to `Holiday`. | Unknown fields and conflicting fields are reported by safe field name only. No field is silently discarded or written. |
+| `salon_notifications_v2` | `CustomerNotification` | Match IDs, compare title/message/read/type fields, check customer ID dependencies. | Empty source is informational and does not remove PostgreSQL notifications. |
+| `salon_audit_v2` | `ActivityLog` | Match IDs and compare action/entity/entityId field names. | Local audit history is not treated as a complete or authoritative server log. Empty source does not delete logs. |
+| `salon_cms_v2` | No single model; nested `sections`, `settings`, and `hero` are compared separately where present | Legacy sections are compared to `CmsSection`; settings use the mapping above; hero fields compare with `CmsHero`. Unknown compound/nested fields are listed by field name. | Compound-key import semantics and precedence versus `salon_sections_v2` are unresolved. Any present compound content is explicitly not safely mapped as a whole. |
+| `salon_non_brow_subs_cleanup_v1` | None | Validate boolean and report presence/type as provenance. | Not a business record and is never an instruction to clean database rows. |
+| `salon_auth_v2` | None | Auth key is absent from the exporter data set and must remain absent in this API payload. | Authentication sessions/cookies and current-user state are never previewed or returned. |
+
+The current `SiteSettings` type and the preview do not assume a fixed field count. Counts and unknown fields are derived from the selected JSON. Phone, social-link and holiday child counts are separately compared. This handles optional and unknown properties without hard-coding values from any one browser profile.
+
+## Media and path inspection
+
+The analyzer only examines strings in known image/video/thumbnail/media/url properties. It classifies data URLs, HTTP(S) URLs, app-relative paths, unsafe paths, and other strings. External URLs are never fetched. Data URL bytes are never decoded or uploaded. App-relative paths are checked only beneath the repository's known `public/` static-asset root (when available), with percent-decoding checks, traversal rejection, lexical containment, and real-path containment to prevent symlink escape. No arbitrary filesystem locations are searched; files are never read or changed. `/api/media/:id` references are checked against matching PostgreSQL media IDs, but even a found ID does not prove stored bytes are intact or importable.
+
+Responses show aggregate counts and opaque references for unsafe/missing paths, never path strings or full URLs. Private-history media is not made public. The report's visibility/upload/change counts remain zero because the preview has no media mutation methods.
+
+## Report contract
+
+The structured response contains:
+
+- `validation`: format/version, verified/unverifiable SHA-256 counts and validation status.
+- `sourceCounts`, `auxiliarySourceCounts`, and `existingPostgresCounts`: derived from the submitted backup and read-only PostgreSQL counts.
+- `entities`: ID matches, field conflict names, missing IDs, duplicate IDs, unique-field collisions, empty-source policy, no-import marker, and not-assessed importability per entity.
+- `references`: aggregate unresolved dependency/reference counts by safe field label.
+- `customerIdentityConflicts` and `passwordMigration`: opaque references and counts only; plaintext is never returned.
+- `mediaPathAnalysis`: aggregate path classes, allowed static existence checks, unresolved/missing counts, and no-network/no-upload/no-visibility-change counters.
+- `unknownFields`, `unknownLocalStorageKeyCount`, and `recordsCannotYetBeSafelyMapped` for explicit manual review.
+- `noImportProposed: true`, `noDatabaseWritesPerformed: true`, and confirmation text `No database writes performed`.
+
+Matching an ID is solely a comparison result. No item receives an “import-safe” status. Existing PostgreSQL rows remain authoritative until a separately reviewed migration phase.
+
+## Synthetic report excerpt and evidence of no writes
+
+The following is a shape-only example built exclusively from synthetic fixtures; it is not a real backup or a claim about any deployed database:
+
+```json
+{
+  "sourceCounts": { "categories": 1, "specialists": 1, "bookings": 0, "customers": 1, "history": 0 },
+  "existingPostgresCounts": { "categories": 1, "specialists": 1, "bookings": 7, "customers": 3, "history": 2 },
+  "entities": {
+    "categories": { "idMatchCount": 1, "exactFieldMatchCount": 1, "fieldConflictCount": 0, "missingIdCount": 0, "duplicateIdentifierCount": 0, "emptySource": false, "noImportProposed": true },
+    "bookings": { "idMatchCount": 0, "fieldConflictCount": 0, "missingIdCount": 0, "emptySource": true, "emptySourceIsNotDeleteInstruction": true, "noImportProposed": true },
+    "customers": { "identityConflictCount": 0, "eligibleCredentialRecordCount": 1, "credentialValuesReturned": false, "automaticMergeProposed": false }
+  },
+  "mediaPathAnalysis": { "externalNetworkRequestsMade": 0, "fileUploadsMade": 0, "visibilityChangesProposed": 0 },
+  "noImportProposed": true,
+  "noDatabaseWritesPerformed": true,
+  "confirmation": "No database writes performed"
+}
+```
+
+Synthetic automated evidence: `backend/tests/browserBackupPreview.test.ts` asserts `noDatabaseWritesPerformed`, the fixed confirmation string, and zero write attempts in the repository fixture. `backend/tests/browserBackupPreview.postgres.integration.test.ts` runs only when `CI=true` and `TEST_DATABASE_URL` targets a disposable PostgreSQL database; it wraps Prisma to reject write methods and asserts database counts are unchanged after preview. This local verification deliberately left `TEST_DATABASE_URL` unset, so the PostgreSQL integration case was skipped and no database was contacted. Endpoint tests additionally exercise synthetic origin/admin/CSRF, error redaction, no-store and body-size behavior.
+
+## Unresolved decisions reserved for the later import phase
+
+1. Legacy `services` and compound `cmsContent` keys have no approved normalization or precedence rule.
+2. Browser category/specialist fields may have already been transformed by boot migrations; the original pre-boot records cannot be reconstructed from an export.
+3. Browser media URLs and `MediaItem.usedIn` labels may not map to PostgreSQL `MediaUsage` or asset bytes. External/unavailable URLs and absent local files need owner review.
+4. Specialist clock strings, Jalali/ISO booking dates, amounts, categories, seed/demo rows, and browser/server IDs require explicit conversion and conflict policy.
+5. Customer phone/email matches can be shared or stale; this preview only reports collisions and never links or merges identities. Password migration requires scrypt or approved reset.
+6. `SiteSettings` and legacy CMS values may not cover all server configuration fields, and optional/unknown fields require review before any mapping.
+7. No cross-tab atomic snapshot exists in browser LocalStorage. A future collection procedure must preserve the original browser profile and account for concurrent writes.
+8. No actual browser backup is embedded in tests or source control. The preview report always derives its counts from the selected upload.
+
+## No-write guarantee
+
+The preview repository uses only Prisma `count`, `findMany`, and `findUnique` reads. It calls no `create`, `update`, `delete`, `upsert`, raw execution, transaction, migration or seed APIs. It does not call the existing persistence service's write methods. The endpoint has no importer button or mutation API. The browser's selected file is not written to disk or LocalStorage/IndexedDB. A future real import must be a distinct, explicitly reviewed phase with transaction safety, idempotency, secure credential hashing, media policy, conflict resolution, and a verified recovery path.

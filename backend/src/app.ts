@@ -13,6 +13,7 @@ import { CustomerAuthService, CUSTOMER_SESSION_COOKIE } from "./services/custome
 import { createCustomerGuard } from "./services/customerAuthGuard.js";
 import { PersistentDataService } from "./services/persistentDataService.js";
 import { MAX_MEDIA_BYTES } from "./services/mediaStorageService.js";
+import { BROWSER_BACKUP_MAX_BYTES, BrowserBackupPreviewService, PreviewInputError } from "./services/browserBackupPreviewService.js";
 
 const availabilityQuerySchema = {
   type: "object",
@@ -139,6 +140,7 @@ export function buildApp(service: SalonService, options: {
   adminReports?: AdminReportService;
   customerAuth?: CustomerAuthService;
   persistentData?: PersistentDataService;
+  browserBackupPreview?: BrowserBackupPreviewService;
   allowedCustomerOrigins?: string[];
   allowedAdminOrigins?: string[];
   production?: boolean;
@@ -253,7 +255,47 @@ export function buildApp(service: SalonService, options: {
     if (options.adminBookings) {
       app.get("/api/admin/bookings", { schema: { querystring: bookingListSchema }, preHandler: requireAdmin }, async (request, reply) => { reply.header("Cache-Control", "no-store"); return { data: await options.adminBookings!.list(request.query as Record<string, unknown>) }; });
       app.get<{ Params: { id: string } }>("/api/admin/bookings/:id", { schema: { params: idParamsSchema }, preHandler: requireAdmin }, async (request, reply) => { reply.header("Cache-Control", "no-store"); return { data: await options.adminBookings!.get(request.params.id) }; });
-      app.patch<{ Params: { id: string } }>("/api/admin/bookings/:id/status", { schema: { params: idParamsSchema, body: bookingStatusSchema }, preHandler: requireCsrf }, async (request, reply) => { const data = await options.adminBookings!.changeStatus(request.params.id, request.body, request.admin!.id); reply.header("Cache-Control", "no-store"); return { data }; });
+      app.patch<{ Params: { id: string } }>("/api/admin/bookings/:id/status", { schema: { body: bookingStatusSchema, params: idParamsSchema }, preHandler: requireCsrf }, async (request, reply) => { const data = await options.adminBookings!.changeStatus(request.params.id, request.body, request.admin!.id); reply.header("Cache-Control", "no-store"); return { data }; });
+    }
+
+    if (options.browserBackupPreview) {
+      app.post("/api/admin/migration-preview", {
+        bodyLimit: BROWSER_BACKUP_MAX_BYTES,
+        preHandler: requireCsrf,
+        errorHandler: (error, _request, reply) => {
+          reply.header("Cache-Control", "no-store");
+          const status = Number((error as { statusCode?: number }).statusCode);
+          if (status === 413) return reply.status(413).send({ error: { code: "PREVIEW_TOO_LARGE", message: "The selected backup exceeds the preview size limit." } });
+          if (status === 400 || status === 415) return reply.status(400).send({ error: { code: "INVALID_BACKUP_JSON", message: "The selected file is not valid JSON for a Salon2 backup." } });
+          return reply.status(400).send({ error: { code: "INVALID_PREVIEW_REQUEST", message: "The preview request could not be validated." } });
+        },
+      }, async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        const contentType = request.headers["content-type"];
+        if (typeof contentType !== "string" || !/^application\/json(?:\s*;|$)/i.test(contentType)) {
+          return reply.status(415).send({ error: { code: "JSON_REQUIRED", message: "Send the selected Salon2 backup as JSON." } });
+        }
+        let bodyBytes = 0;
+        try { bodyBytes = Buffer.byteLength(JSON.stringify(request.body), "utf8"); } catch { return reply.status(400).send({ error: { code: "INVALID_BACKUP_JSON", message: "The selected file is not valid JSON for a Salon2 backup." } }); }
+        if (bodyBytes > BROWSER_BACKUP_MAX_BYTES) return reply.status(413).send({ error: { code: "PREVIEW_TOO_LARGE", message: "The selected backup exceeds the preview size limit." } });
+        try {
+          const report = await options.browserBackupPreview!.preview(request.body);
+          return reply.send({ data: report });
+        } catch (error) {
+          if (error instanceof PreviewInputError) {
+            const statusCode = error.code === "BACKUP_TOO_LARGE" ? 413 : 400;
+            const messages: Record<string, string> = {
+              INVALID_BACKUP: "The selected file is not a valid Salon2 backup.",
+              UNSUPPORTED_BACKUP: "This Salon2 backup format or schema version is not supported.",
+              BACKUP_TAMPERED: "The backup integrity check failed. Select an unchanged original backup.",
+              BACKUP_TOO_LARGE: "The selected backup exceeds the preview size limit.",
+            };
+            return reply.status(statusCode).send({ error: { code: error.code, message: messages[error.code] } });
+          }
+          // Database errors can contain SQL parameters. Do not log or return them.
+          return reply.status(503).send({ error: { code: "PREVIEW_UNAVAILABLE", message: "A safe preview is temporarily unavailable. No data was changed." } });
+        }
+      });
     }
 
     app.get("/api/admin/account", { preHandler: requireAdmin }, async (request, reply) => {
