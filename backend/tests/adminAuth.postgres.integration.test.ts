@@ -227,6 +227,11 @@ test("PostgreSQL additive migration adds only admin tables and leaves pre-existi
   assert.deepEqual(referencedTables, ["AdminAccount"]);
   assert.doesNotMatch(additiveSql, /^\s*(?:ALTER TABLE|DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
 
+  const mediaVisibilitySql = await readFile(new URL("../prisma/migrations/20261215000000_media_publicity_history/migration.sql", import.meta.url), "utf8");
+  assert.match(mediaVisibilitySql, /ADD COLUMN \"everPublic\" BOOLEAN NOT NULL DEFAULT false/);
+  assert.match(mediaVisibilitySql, /SET \"everPublic\" = true\s+WHERE \"isPublic\" = true/);
+  assert.doesNotMatch(mediaVisibilitySql, /^\s*(?:DROP TABLE|TRUNCATE(?: TABLE)?|DELETE\s+FROM)\b/im);
+
   const contentSql = await readFile(new URL("../prisma/migrations/20261214000000_customer_content_data/migration.sql", import.meta.url), "utf8");
   const contentTables = [...contentSql.matchAll(/CREATE TABLE \"([^\"]+)\"/g)].map((match) => match[1]).sort();
   assert.deepEqual(contentTables, [

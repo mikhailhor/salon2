@@ -66,9 +66,19 @@ export class PersistentDataService {
   private async audit(action: string, entity: string, entityId: string, detail?: string, adminId?: AdminId, customerId?: string) {
     await this.prisma.activityLog.create({ data: { actorType: adminId ? "admin" : customerId ? "customer" : "system", actorAdminId: adminId ?? null, actorCustomerId: customerId ?? null, action, entity, entityId, detail: detail?.slice(0, 2000) ?? null } });
   }
+  private async lockAndValidateMedia(tx: PrismaClientLike, mediaIds: Array<string | null | undefined>, visibility: "public" | "private") {
+    const ids = [...new Set(mediaIds.filter((id): id is string => Boolean(id)))].sort();
+    for (const id of ids) await tx.$queryRaw`SELECT "id" FROM "MediaAsset" WHERE "id" = ${id} FOR UPDATE`;
+    if (!ids.length) return;
+    const rows = await tx.mediaAsset.findMany({ where: { id: { in: ids } }, select: { id: true, isPublic: true, everPublic: true } });
+    if (rows.length !== ids.length) throw new ApiError(422, "MEDIA_NOT_FOUND", "One or more media assets do not exist");
+    if (visibility === "public" && rows.some((row: any) => !row.isPublic)) throw new ApiError(409, "MEDIA_MUST_REMAIN_PUBLIC", "CMS and Lookbook media must be public");
+    if (visibility === "private" && rows.some((row: any) => row.isPublic || row.everPublic)) throw new ApiError(409, "HISTORY_MEDIA_PRIVATE_REQUIRED", "Customer history media must be private and must never have been public");
+  }
   private async syncMediaUsages(tx: PrismaClientLike, entityType: "lookbook" | "cmsSection" | "cmsHero" | "customerHistory", entityId: string, fields: Record<string, string | null | undefined>) {
-    await tx.mediaUsage.deleteMany({ where: { entityType, entityId } });
     const data = Object.entries(fields).filter((entry): entry is [string, string] => Boolean(entry[1])).map(([field, mediaId]) => ({ mediaId, entityType, entityId, field }));
+    await this.lockAndValidateMedia(tx, data.map((usage) => usage.mediaId), entityType === "customerHistory" ? "private" : "public");
+    await tx.mediaUsage.deleteMany({ where: { entityType, entityId } });
     if (data.length) await tx.mediaUsage.createMany({ data, skipDuplicates: true });
   }
 
@@ -190,6 +200,7 @@ export class PersistentDataService {
     const data = await this.validateSection(input, true);
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await this.lockAndValidateMedia(tx, [data.imageMediaId as string | null, data.videoMediaId as string | null], "public");
         const row = await tx.cmsSection.create({ data });
         await this.syncMediaUsages(tx, "cmsSection", row.id, { image: row.imageMediaId, video: row.videoMediaId });
         await tx.activityLog.create({ data: { actorType: "admin", actorAdminId: adminId, action: "create", entity: "cmsSection", entityId: row.id, detail: row.key } });
@@ -201,6 +212,7 @@ export class PersistentDataService {
     const data = await this.validateSection(input, false);
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await this.lockAndValidateMedia(tx, [data.imageMediaId as string | null | undefined, data.videoMediaId as string | null | undefined], "public");
         const row = await tx.cmsSection.update({ where: { id }, data });
         await this.syncMediaUsages(tx, "cmsSection", row.id, { image: row.imageMediaId, video: row.videoMediaId });
         await tx.activityLog.create({ data: { actorType: "admin", actorAdminId: adminId, action: "update", entity: "cmsSection", entityId: row.id } });
@@ -426,8 +438,8 @@ export class PersistentDataService {
     }
     const historyMediaIds = [cleanId(obj.beforeMediaId, "beforeMediaId", true), cleanId(obj.afterMediaId, "afterMediaId", true)].filter(Boolean);
     if (historyMediaIds.length) {
-      const media = await this.prisma.mediaAsset.findMany({ where: { id: { in: historyMediaIds } }, select: { id: true, isPublic: true } });
-      if (media.length !== new Set(historyMediaIds).size || media.some((asset: any) => asset.isPublic)) throw new ApiError(422, "HISTORY_MEDIA_PRIVATE_REQUIRED", "Customer history media must exist and remain private");
+      const media = await this.prisma.mediaAsset.findMany({ where: { id: { in: historyMediaIds } }, select: { id: true, isPublic: true, everPublic: true } });
+      if (media.length !== new Set(historyMediaIds).size || media.some((asset: any) => asset.isPublic || asset.everPublic)) throw new ApiError(422, "HISTORY_MEDIA_PRIVATE_REQUIRED", "Customer history media must be private and must never have been public");
     }
     const data = {
       customerId, bookingId, categoryId, specialistId,
@@ -510,7 +522,7 @@ export class PersistentDataService {
     try {
       stored = await this.mediaStorage.put(input.bytes);
       const row = await this.prisma.$transaction(async (tx) => {
-        const asset = await tx.mediaAsset.create({ data: { ...stored, originalName, mimeType: input.mimeType, altText, isPublic: input.isPublic, uploadedByAdminId: adminId } });
+        const asset = await tx.mediaAsset.create({ data: { ...stored, originalName, mimeType: input.mimeType, altText, isPublic: input.isPublic, everPublic: input.isPublic, uploadedByAdminId: adminId } });
         await tx.activityLog.create({ data: { actorType: "admin", actorAdminId: adminId, action: "upload", entity: "mediaAsset", entityId: asset.id, detail: `${asset.mimeType}:${asset.byteSize}` } });
         return asset;
       });
@@ -525,13 +537,44 @@ export class PersistentDataService {
     if (!Object.keys(obj).length) throw new ApiError(400, "EMPTY_UPDATE", "At least one media field is required");
     const data: Record<string, unknown> = {};
     if ("altText" in obj) data.altText = cleanText(obj.altText, "altText", 500) ?? "";
-    if ("isPublic" in obj) { if (typeof obj.isPublic !== "boolean") throw new ApiError(400, "INVALID_MEDIA_VISIBILITY", "isPublic must be boolean"); data.isPublic = obj.isPublic; }
-    try { const row = await this.prisma.mediaAsset.update({ where: { id }, data }); await this.audit("update", "mediaAsset", id, undefined, adminId); return mediaDto(row); }
-    catch (error) { if (typeof error === "object" && error !== null && "code" in error && error.code === "P2025") throw new ApiError(404, "MEDIA_NOT_FOUND", "Media was not found"); throw error; }
+    if ("isPublic" in obj && typeof obj.isPublic !== "boolean") throw new ApiError(400, "INVALID_MEDIA_VISIBILITY", "isPublic must be boolean");
+    try {
+      const row = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "MediaAsset" WHERE "id" = ${id} FOR UPDATE`;
+        const current = await tx.mediaAsset.findUnique({ where: { id }, select: { id: true, isPublic: true, everPublic: true } });
+        if (!current) throw new ApiError(404, "MEDIA_NOT_FOUND", "Media was not found");
+        if ("isPublic" in obj) {
+          const next = obj.isPublic as boolean;
+          const usages = await tx.mediaUsage.findMany({ where: { mediaId: id }, select: { entityType: true } });
+          const [historyCount, sectionCount, heroCount, lookbookCount] = await Promise.all([
+            tx.customerServiceHistory.count({ where: { OR: [{ beforeMediaId: id }, { afterMediaId: id }] } }),
+            tx.cmsSection.count({ where: { OR: [{ imageMediaId: id }, { videoMediaId: id }] } }),
+            tx.cmsHero.count({ where: { OR: [{ imageMediaId: id }, { videoMediaId: id }] } }),
+            tx.lookbookEntry.count({ where: { OR: [{ imageMediaId: id }, { beforeMediaId: id }, { afterMediaId: id }, { thumbnailMediaId: id }] } }),
+          ]);
+          const privateHistory = historyCount > 0 || usages.some((usage: any) => usage.entityType === "customerHistory");
+          const publicContent = sectionCount + heroCount + lookbookCount > 0 || usages.some((usage: any) => ["cmsSection", "cmsHero", "lookbook"].includes(usage.entityType));
+          if (next && privateHistory) throw new ApiError(409, "CUSTOMER_HISTORY_MEDIA_PRIVATE", "Media linked to customer history must never be public");
+          if (!next && publicContent) throw new ApiError(409, "MEDIA_VISIBILITY_IN_USE", "Media linked to CMS or Lookbook must remain public");
+          data.isPublic = next;
+          data.everPublic = current.everPublic || current.isPublic || next;
+        }
+        const updated = await tx.mediaAsset.update({ where: { id }, data });
+        await tx.activityLog.create({ data: { actorType: "admin", actorAdminId: adminId, action: "update", entity: "mediaAsset", entityId: id } });
+        return updated;
+      });
+      return mediaDto(row);
+    } catch (error) { if (typeof error === "object" && error !== null && "code" in error && error.code === "P2025") throw new ApiError(404, "MEDIA_NOT_FOUND", "Media was not found"); throw error; }
   }
   async mediaForPublic(id: string) {
-    const row = await this.prisma.mediaAsset.findUnique({ where: { id }, select: { id: true, storageKey: true, mimeType: true, byteSize: true, isPublic: true } });
-    if (!row || !row.isPublic) throw new ApiError(404, "MEDIA_NOT_FOUND", "Media was not found");
+    const row = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "MediaAsset" WHERE "id" = ${id} FOR SHARE`;
+      const asset = await tx.mediaAsset.findUnique({ where: { id }, select: { id: true, storageKey: true, mimeType: true, byteSize: true, isPublic: true } });
+      if (!asset || !asset.isPublic) return null;
+      const linkedToPrivateHistory = await tx.customerServiceHistory.count({ where: { OR: [{ beforeMediaId: id }, { afterMediaId: id }] } });
+      return linkedToPrivateHistory ? null : asset;
+    });
+    if (!row) throw new ApiError(404, "MEDIA_NOT_FOUND", "Media was not found");
     return { ...row, bytes: await this.mediaStorage.get(row.storageKey) };
   }
   async mediaForAdmin(id: string) {

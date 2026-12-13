@@ -482,6 +482,7 @@ model MediaAsset {
   sha256           String
   altText          String   @default("")
   isPublic         Boolean  @default(false)
+  everPublic       Boolean  @default(false)
   uploadedByAdminId String?
   createdAt        DateTime @default(now()) @db.Timestamptz(3)
 
