@@ -349,7 +349,7 @@ export function buildApp(service: SalonService, options: {
     });
     app.patch<{ Params: { id: string } }>("/api/admin/media/:id", { schema: { params: idParamsSchema, body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return { data: await data.updateMedia(request.params.id, request.body, request.admin!.id) }; });
     app.delete<{ Params: { id: string } }>("/api/admin/media/:id", { schema: { params: idParamsSchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return { data: await data.deleteMedia(request.params.id, request.admin!.id) }; });
-    app.get<{ Params: { id: string } }>("/api/admin/media/:id/content", { schema: { params: idParamsSchema }, preHandler: requireAdmin }, async (request, reply) => { const file = await data.mediaForAdmin(request.params.id); noStore(reply); reply.type(file.mimeType).header("X-Content-Type-Options", "nosniff").header("Content-Length", file.byteSize); return reply.send(file.bytes); });
+    app.get<{ Params: { id: string } }>("/api/admin/media/:id/content", { schema: { params: idParamsSchema }, preHandler: requireAdmin }, async (request, reply) => { const file = await data.mediaForAdmin(request.params.id); noStore(reply); reply.type(file.mimeType).header("X-Content-Type-Options", "nosniff").header("Content-Length", Number(file.byteSize)); return reply.send(file.bytes); });
   }
 
   if (options.customerAuth && options.persistentData) {
@@ -396,7 +396,7 @@ export function buildApp(service: SalonService, options: {
     app.get<{ Params: { id: string; slot: "before" | "after" } }>("/api/customer/history/:id/media/:slot", { schema: { params: { type: "object", additionalProperties: false, required: ["id", "slot"], properties: { id: { type: "string", minLength: 1, maxLength: 100 }, slot: { type: "string", enum: ["before", "after"] } } } }, preHandler: requireCustomer }, async (request, reply) => {
       const mediaId = await data.customerHistoryMediaId(request.customer!.id, request.params.id, request.params.slot);
       if (!mediaId) throw new ApiError(404, "MEDIA_NOT_FOUND", "Media was not found");
-      const file = await data.mediaForCustomer(mediaId, request.customer!.id); noStore(reply); reply.type(file.mimeType).header("X-Content-Type-Options", "nosniff").header("Content-Length", file.byteSize); return reply.send(file.bytes);
+      const file = await data.mediaForCustomer(mediaId, request.customer!.id); noStore(reply); reply.type(file.mimeType).header("X-Content-Type-Options", "nosniff").header("Content-Length", Number(file.byteSize)); return reply.send(file.bytes);
     });
   }
 
@@ -406,7 +406,7 @@ export function buildApp(service: SalonService, options: {
     app.get("/api/cms/sections", { schema: { querystring: pageQuerySchema } }, async (request, reply) => { const q = request.query as any; reply.header("Cache-Control", "public, max-age=60"); return await data.listSections(true, q.page ?? 1, q.pageSize ?? 50); });
     app.get("/api/cms/hero", async (_request, reply) => { reply.header("Cache-Control", "public, max-age=60"); return { data: await data.getHero() }; });
     app.get("/api/lookbook", { schema: { querystring: pageQuerySchema } }, async (request, reply) => { const q = request.query as any; reply.header("Cache-Control", "public, max-age=60"); return await data.listLookbook(true, q.page ?? 1, q.pageSize ?? 24, q.categoryId); });
-    app.get<{ Params: { id: string } }>("/api/media/:id", { schema: { params: idParamsSchema } }, async (request, reply) => { const file = await data.mediaForPublic(request.params.id); reply.header("Cache-Control", "public, max-age=31536000, immutable").header("X-Content-Type-Options", "nosniff").header("Content-Length", file.byteSize).type(file.mimeType); return reply.send(file.bytes); });
+    app.get<{ Params: { id: string } }>("/api/media/:id", { schema: { params: idParamsSchema } }, async (request, reply) => { const file = await data.mediaForPublic(request.params.id); reply.header("Cache-Control", "public, max-age=31536000, immutable").header("X-Content-Type-Options", "nosniff").header("Content-Length", Number(file.byteSize)).type(file.mimeType); return reply.send(file.bytes); });
   }
 
   app.get("/api/categories", async () => ({ data: await service.listCategories() }));
