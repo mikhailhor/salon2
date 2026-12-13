@@ -9,6 +9,10 @@ import { AdminSpecialistService, type SpecialistProfileInput } from "./services/
 import { AdminSettingsService } from "./services/adminSettingsService.js";
 import { AdminBookingService } from "./services/adminBookingService.js";
 import { AdminReportService } from "./services/adminReportService.js";
+import { CustomerAuthService, CUSTOMER_SESSION_COOKIE } from "./services/customerAuthService.js";
+import { createCustomerGuard } from "./services/customerAuthGuard.js";
+import { PersistentDataService } from "./services/persistentDataService.js";
+import { MAX_MEDIA_BYTES } from "./services/mediaStorageService.js";
 
 const availabilityQuerySchema = {
   type: "object",
@@ -99,6 +103,14 @@ const holidayUpdateSchema = { type: "object", additionalProperties: false, minPr
 const bookingListSchema = { type: "object", additionalProperties: false, properties: { page: { type: "integer", minimum: 1, maximum: 1000000 }, pageSize: { type: "integer", minimum: 1, maximum: 100 }, date: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" }, status: { type: "string", enum: ["pending", "awaiting_payment", "confirmed", "completed", "cancelled", "rejected", "no_show"] }, specialistId: { type: "string", minLength: 1, maxLength: 100 }, customerId: { type: "string", minLength: 1, maxLength: 100 } } } as const;
 const bookingStatusSchema = { type: "object", additionalProperties: false, required: ["status", "expectedStatus"], properties: { status: { type: "string", enum: ["pending", "awaiting_payment", "confirmed", "completed", "cancelled", "rejected", "no_show"] }, expectedStatus: { type: "string", enum: ["pending", "awaiting_payment", "confirmed", "completed", "cancelled", "rejected", "no_show"] } } } as const;
 
+const pageQuerySchema = { type: "object", additionalProperties: false, properties: { page: { type: "integer", minimum: 1, maximum: 1000000 }, pageSize: { type: "integer", minimum: 1, maximum: 100 }, q: { type: "string", maxLength: 200 }, categoryId: { type: "string", maxLength: 100 } } } as const;
+const customerRegisterSchema = { type: "object", additionalProperties: false, required: ["fullName", "phone", "password"], properties: { fullName: { type: "string", minLength: 2, maxLength: 200 }, phone: { type: "string", minLength: 6, maxLength: 40 }, email: { type: "string", format: "email", maxLength: 254 }, password: { type: "string", minLength: 12, maxLength: 1024 } } } as const;
+const customerLoginSchema = { type: "object", additionalProperties: false, required: ["identifier", "password"], properties: { identifier: { type: "string", minLength: 3, maxLength: 254 }, password: { type: "string", minLength: 1, maxLength: 1024 } } } as const;
+const customerPasswordSchema = { type: "object", additionalProperties: false, required: ["currentPassword", "newPassword", "confirmPassword"], properties: { currentPassword: { type: "string", minLength: 1, maxLength: 1024 }, newPassword: { type: "string", minLength: 12, maxLength: 1024 }, confirmPassword: { type: "string", minLength: 12, maxLength: 1024 } } } as const;
+const objectBodySchema = { type: "object", additionalProperties: true } as const;
+const reorderSchema = { type: "object", additionalProperties: false, required: ["orderedIds"], properties: { orderedIds: { type: "array", maxItems: 500, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 100 } } } } as const;
+const preferenceSchema = { type: "object", additionalProperties: false, required: ["value"], properties: { value: { type: "string", minLength: 1, maxLength: 20 } } } as const;
+const mediaUploadSchema = { type: "object", additionalProperties: false, required: ["filename", "mimeType", "contentBase64", "isPublic"], properties: { filename: { type: "string", minLength: 1, maxLength: 500 }, mimeType: { type: "string", maxLength: 100 }, contentBase64: { type: "string", minLength: 1, maxLength: Math.ceil(MAX_MEDIA_BYTES * 4 / 3) + 8 }, altText: { type: "string", maxLength: 500 }, isPublic: { type: "boolean" } } } as const;
 const adminLoginSchema = {
   type: "object",
   additionalProperties: false,
@@ -125,6 +137,9 @@ export function buildApp(service: SalonService, options: {
   adminSettings?: AdminSettingsService;
   adminBookings?: AdminBookingService;
   adminReports?: AdminReportService;
+  customerAuth?: CustomerAuthService;
+  persistentData?: PersistentDataService;
+  allowedCustomerOrigins?: string[];
   allowedAdminOrigins?: string[];
   production?: boolean;
 } = {}): FastifyInstance {
@@ -134,6 +149,8 @@ export function buildApp(service: SalonService, options: {
     ajv: { customOptions: { removeAdditional: false } },
   });
   app.decorateRequest("admin", null);
+  app.decorateRequest("customer", null);
+  app.decorateRequest("customerSessionToken", null);
   app.addHook("onRequest", async (request, reply) => {
     if (request.url.startsWith("/api/admin/")) reply.header("Cache-Control", "no-store");
   });
@@ -236,7 +253,7 @@ export function buildApp(service: SalonService, options: {
     if (options.adminBookings) {
       app.get("/api/admin/bookings", { schema: { querystring: bookingListSchema }, preHandler: requireAdmin }, async (request, reply) => { reply.header("Cache-Control", "no-store"); return { data: await options.adminBookings!.list(request.query as Record<string, unknown>) }; });
       app.get<{ Params: { id: string } }>("/api/admin/bookings/:id", { schema: { params: idParamsSchema }, preHandler: requireAdmin }, async (request, reply) => { reply.header("Cache-Control", "no-store"); return { data: await options.adminBookings!.get(request.params.id) }; });
-      app.patch<{ Params: { id: string } }>("/api/admin/bookings/:id/status", { schema: { params: idParamsSchema, body: bookingStatusSchema }, preHandler: requireCsrf }, async (request, reply) => { const data = await options.adminBookings!.changeStatus(request.params.id, request.body); reply.header("Cache-Control", "no-store"); return { data }; });
+      app.patch<{ Params: { id: string } }>("/api/admin/bookings/:id/status", { schema: { params: idParamsSchema, body: bookingStatusSchema }, preHandler: requireCsrf }, async (request, reply) => { const data = await options.adminBookings!.changeStatus(request.params.id, request.body, request.admin!.id); reply.header("Cache-Control", "no-store"); return { data }; });
     }
 
     app.get("/api/admin/account", { preHandler: requireAdmin }, async (request, reply) => {
@@ -293,6 +310,103 @@ export function buildApp(service: SalonService, options: {
       reply.header("Cache-Control", "no-store");
       return { data: { ok: true } };
     });
+  }
+
+  if (options.persistentData && options.adminAuth) {
+    const data = options.persistentData;
+    const adminOrigins = normalizeAllowedOrigins(options.allowedAdminOrigins ?? []);
+    const requireAdmin = createAdminGuard(options.adminAuth, adminOrigins);
+    const requireAdminCsrf = createAdminGuard(options.adminAuth, adminOrigins, { requireCsrf: true });
+    const noStore = (reply: import("fastify").FastifyReply) => reply.header("Cache-Control", "no-store");
+    app.get("/api/admin/site-configuration", { preHandler: requireAdmin }, async (_request, reply) => { noStore(reply); return { data: await data.getPublicCms() }; });
+    app.put("/api/admin/site-configuration", { schema: { body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { const result = await data.updateSiteConfiguration(request.body, request.admin!.id); noStore(reply); return { data: result }; });
+    app.get("/api/admin/cms/sections", { schema: { querystring: pageQuerySchema }, preHandler: requireAdmin }, async (request, reply) => { noStore(reply); const { page = 1, pageSize = 50 } = request.query as any; return await data.listSections(false, page, pageSize); });
+    app.post("/api/admin/cms/sections", { schema: { body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { const result = await data.createSection(request.body, request.admin!.id); noStore(reply); return reply.code(201).send({ data: result }); });
+    app.patch<{ Params: { id: string } }>("/api/admin/cms/sections/:id", { schema: { params: idParamsSchema, body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { const result = await data.updateSection(request.params.id, request.body, request.admin!.id); noStore(reply); return { data: result }; });
+    app.delete<{ Params: { id: string } }>("/api/admin/cms/sections/:id", { schema: { params: idParamsSchema }, preHandler: requireAdminCsrf }, async (request, reply) => { const result = await data.deleteSection(request.params.id, request.admin!.id); noStore(reply); return { data: result }; });
+    app.put("/api/admin/cms/sections/order", { schema: { body: reorderSchema }, preHandler: requireAdminCsrf }, async (request, reply) => { const result = await data.reorderSections((request.body as any).orderedIds, request.admin!.id); noStore(reply); return { data: result }; });
+    app.get("/api/admin/cms/hero", { preHandler: requireAdmin }, async (_request, reply) => { noStore(reply); return { data: await data.getHero() }; });
+    app.put("/api/admin/cms/hero", { schema: { body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return { data: await data.updateHero(request.body, request.admin!.id) }; });
+    app.get("/api/admin/lookbook", { schema: { querystring: pageQuerySchema }, preHandler: requireAdmin }, async (request, reply) => { noStore(reply); const query = request.query as any; return await data.listLookbook(false, query.page ?? 1, query.pageSize ?? 24, query.categoryId); });
+    app.post("/api/admin/lookbook", { schema: { body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { const result = await data.createLookbook(request.body, request.admin!.id); noStore(reply); return reply.code(201).send({ data: result }); });
+    app.patch<{ Params: { id: string } }>("/api/admin/lookbook/:id", { schema: { params: idParamsSchema, body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return { data: await data.updateLookbook(request.params.id, request.body, request.admin!.id) }; });
+    app.delete<{ Params: { id: string } }>("/api/admin/lookbook/:id", { schema: { params: idParamsSchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return { data: await data.deleteLookbook(request.params.id, request.admin!.id) }; });
+    app.get("/api/admin/customers", { schema: { querystring: pageQuerySchema }, preHandler: requireAdmin }, async (request, reply) => { noStore(reply); const query = request.query as any; return await data.listCustomers(query.page ?? 1, query.pageSize ?? 20, query.q); });
+    app.patch<{ Params: { id: string } }>("/api/admin/customers/:id", { schema: { params: idParamsSchema, body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return { data: await data.updateCustomerAdmin(request.params.id, request.body, request.admin!.id) }; });
+    app.get<{ Params: { id: string } }>("/api/admin/customers/:id/bookings", { schema: { params: idParamsSchema, querystring: pageQuerySchema }, preHandler: requireAdmin }, async (request, reply) => { noStore(reply); const q = request.query as any; return await data.adminBookingsByCustomer(request.params.id, q.page ?? 1, q.pageSize ?? 20); });
+    app.get<{ Params: { id: string } }>("/api/admin/customers/:id/history", { schema: { params: idParamsSchema, querystring: pageQuerySchema }, preHandler: requireAdmin }, async (request, reply) => { noStore(reply); const q = request.query as any; return await data.adminCustomerHistory(request.params.id, q.page ?? 1, q.pageSize ?? 20); });
+    app.post<{ Params: { id: string } }>("/api/admin/customers/:id/history", { schema: { params: idParamsSchema, body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return reply.code(201).send({ data: await data.createHistory(request.params.id, request.body, request.admin!.id) }); });
+    app.get("/api/admin/notifications", { schema: { querystring: pageQuerySchema }, preHandler: requireAdmin }, async (request, reply) => { noStore(reply); const q = request.query as any; return await data.listAdminNotifications(q.page ?? 1, q.pageSize ?? 20); });
+    app.post("/api/admin/notifications", { schema: { body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return reply.code(201).send({ data: await data.createNotification(request.body, request.admin!.id) }); });
+    app.get("/api/admin/activity", { schema: { querystring: pageQuerySchema }, preHandler: requireAdmin }, async (request, reply) => { noStore(reply); const q = request.query as any; return await data.listActivity(q.page ?? 1, q.pageSize ?? 50); });
+    app.get("/api/admin/media", { schema: { querystring: pageQuerySchema }, preHandler: requireAdmin }, async (request, reply) => { noStore(reply); const q = request.query as any; return await data.listMedia(q.page ?? 1, q.pageSize ?? 50); });
+    app.post("/api/admin/media", { bodyLimit: 35 * 1024 * 1024, schema: { body: mediaUploadSchema }, preHandler: requireAdminCsrf }, async (request, reply) => {
+      const body = request.body as any;
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(body.contentBase64)) throw new ApiError(400, "INVALID_MEDIA_ENCODING", "contentBase64 must be canonical base64");
+      const bytes = Buffer.from(body.contentBase64, "base64");
+      if (!bytes.length || bytes.length > MAX_MEDIA_BYTES || bytes.toString("base64") !== body.contentBase64) throw new ApiError(bytes.length > MAX_MEDIA_BYTES ? 413 : 400, "INVALID_MEDIA_ENCODING", "Media data is empty, too large, or invalid");
+      noStore(reply); return reply.code(201).send({ data: await data.uploadMedia({ bytes, mimeType: body.mimeType, filename: body.filename, altText: body.altText, isPublic: body.isPublic }, request.admin!.id) });
+    });
+    app.patch<{ Params: { id: string } }>("/api/admin/media/:id", { schema: { params: idParamsSchema, body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return { data: await data.updateMedia(request.params.id, request.body, request.admin!.id) }; });
+    app.delete<{ Params: { id: string } }>("/api/admin/media/:id", { schema: { params: idParamsSchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return { data: await data.deleteMedia(request.params.id, request.admin!.id) }; });
+    app.get<{ Params: { id: string } }>("/api/admin/media/:id/content", { schema: { params: idParamsSchema }, preHandler: requireAdmin }, async (request, reply) => { const file = await data.mediaForAdmin(request.params.id); noStore(reply); reply.type(file.mimeType).header("X-Content-Type-Options", "nosniff").header("Content-Length", file.byteSize); return reply.send(file.bytes); });
+  }
+
+  if (options.customerAuth && options.persistentData) {
+    const auth = options.customerAuth, data = options.persistentData;
+    const allowedOrigins = normalizeAllowedOrigins(options.allowedCustomerOrigins ?? []);
+    const cookieSecure = options.production ?? process.env.NODE_ENV === "production";
+    const customerCookie = (token: string) => `${CUSTOMER_SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800${cookieSecure ? "; Secure" : ""}`;
+    const clearCustomerCookie = `${CUSTOMER_SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${cookieSecure ? "; Secure" : ""}`;
+    const requireOrigin = async (request: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) => {
+      if (!request.headers.origin || !allowedOrigins.has(request.headers.origin)) return reply.code(403).send({ error: { code: "ORIGIN_FORBIDDEN", message: "Request origin is not allowed" } });
+    };
+    const requireCustomer = createCustomerGuard(auth, allowedOrigins);
+    const requireCustomerCsrf = createCustomerGuard(auth, allowedOrigins, { requireCsrf: true });
+    const noStore = (reply: import("fastify").FastifyReply) => reply.header("Cache-Control", "no-store");
+    app.post<{ Body: { fullName: string; phone: string; email?: string; password: string } }>("/api/customer/auth/register", { schema: { body: customerRegisterSchema }, preHandler: requireOrigin }, async (request, reply) => {
+      const previous = parseCookie(request.headers.cookie, CUSTOMER_SESSION_COOKIE);
+      const result = await auth.register(request.body, previous, request.ip);
+      noStore(reply); reply.header("Set-Cookie", customerCookie(result.rawToken)); return reply.code(201).send({ data: result.session });
+    });
+    app.post<{ Body: { identifier: string; password: string } }>("/api/customer/auth/login", { schema: { body: customerLoginSchema }, preHandler: requireOrigin }, async (request, reply) => {
+      const previous = parseCookie(request.headers.cookie, CUSTOMER_SESSION_COOKIE);
+      const result = await auth.login(request.body.identifier, request.body.password, request.ip, previous);
+      noStore(reply); reply.header("Set-Cookie", customerCookie(result.rawToken)); return { data: result.session };
+    });
+    app.get("/api/customer/auth/session", async (request, reply) => {
+      const token = parseCookie(request.headers.cookie, CUSTOMER_SESSION_COOKIE), session = await auth.current(token);
+      noStore(reply); if (!session) return reply.header("Set-Cookie", clearCustomerCookie).code(401).send({ error: { code: "CUSTOMER_AUTH_REQUIRED", message: "Customer session is not valid" } });
+      return { data: session };
+    });
+    app.post("/api/customer/auth/logout", { preHandler: requireCustomerCsrf }, async (request, reply) => {
+      await auth.logout(request.customerSessionToken ?? undefined); noStore(reply); return reply.header("Set-Cookie", clearCustomerCookie).send({ data: { ok: true } });
+    });
+    app.post<{ Body: { currentPassword: string; newPassword: string; confirmPassword: string } }>("/api/customer/auth/password", { schema: { body: customerPasswordSchema }, preHandler: requireCustomerCsrf }, async (request, reply) => {
+      await auth.changePassword(request.customer!.id, request.body.currentPassword, request.body.newPassword, request.body.confirmPassword, request.customerSessionToken!); noStore(reply); return { data: { ok: true } };
+    });
+    app.get("/api/customer/profile", { preHandler: requireCustomer }, async (request, reply) => { noStore(reply); return { data: request.customer }; });
+    app.patch("/api/customer/profile", { schema: { body: objectBodySchema }, preHandler: requireCustomerCsrf }, async (request, reply) => { noStore(reply); return { data: await data.updateOwnProfile(request.customer!.id, request.body) }; });
+    app.get("/api/customer/bookings", { schema: { querystring: pageQuerySchema }, preHandler: requireCustomer }, async (request, reply) => { const q = request.query as any; noStore(reply); return await data.customerBookings(request.customer!.id, q.page ?? 1, q.pageSize ?? 20); });
+    app.get("/api/customer/history", { schema: { querystring: pageQuerySchema }, preHandler: requireCustomer }, async (request, reply) => { const q = request.query as any; noStore(reply); return await data.customerHistory(request.customer!.id, q.page ?? 1, q.pageSize ?? 20); });
+    app.get("/api/customer/notifications", { schema: { querystring: pageQuerySchema }, preHandler: requireCustomer }, async (request, reply) => { const q = request.query as any; noStore(reply); return await data.customerNotifications(request.customer!.id, q.page ?? 1, q.pageSize ?? 20); });
+    app.patch<{ Params: { id: string } }>("/api/customer/notifications/:id/read", { schema: { params: idParamsSchema }, preHandler: requireCustomerCsrf }, async (request, reply) => { noStore(reply); return { data: await data.markNotificationRead(request.customer!.id, request.params.id) }; });
+    app.get("/api/customer/preferences", { preHandler: requireCustomer }, async (request, reply) => { noStore(reply); return { data: await data.getPreferences(request.customer!.id) }; });
+    app.put<{ Params: { key: string }; Body: { value: string } }>("/api/customer/preferences/:key", { schema: { params: { type: "object", additionalProperties: false, required: ["key"], properties: { key: { type: "string", minLength: 1, maxLength: 40 } } }, body: preferenceSchema }, preHandler: requireCustomerCsrf }, async (request, reply) => { noStore(reply); return { data: await data.setPreference(request.customer!.id, request.params.key, request.body.value) }; });
+    app.get<{ Params: { id: string; slot: "before" | "after" } }>("/api/customer/history/:id/media/:slot", { schema: { params: { type: "object", additionalProperties: false, required: ["id", "slot"], properties: { id: { type: "string", minLength: 1, maxLength: 100 }, slot: { type: "string", enum: ["before", "after"] } } } }, preHandler: requireCustomer }, async (request, reply) => {
+      const mediaId = await data.customerHistoryMediaId(request.customer!.id, request.params.id, request.params.slot);
+      if (!mediaId) throw new ApiError(404, "MEDIA_NOT_FOUND", "Media was not found");
+      const file = await data.mediaForCustomer(mediaId, request.customer!.id); noStore(reply); reply.type(file.mimeType).header("X-Content-Type-Options", "nosniff").header("Content-Length", file.byteSize); return reply.send(file.bytes);
+    });
+  }
+
+  if (options.persistentData) {
+    const data = options.persistentData;
+    app.get("/api/site-configuration", async (_request, reply) => { reply.header("Cache-Control", "public, max-age=60"); return { data: await data.getPublicCms() }; });
+    app.get("/api/cms/sections", { schema: { querystring: pageQuerySchema } }, async (request, reply) => { const q = request.query as any; reply.header("Cache-Control", "public, max-age=60"); return await data.listSections(true, q.page ?? 1, q.pageSize ?? 50); });
+    app.get("/api/cms/hero", async (_request, reply) => { reply.header("Cache-Control", "public, max-age=60"); return { data: await data.getHero() }; });
+    app.get("/api/lookbook", { schema: { querystring: pageQuerySchema } }, async (request, reply) => { const q = request.query as any; reply.header("Cache-Control", "public, max-age=60"); return await data.listLookbook(true, q.page ?? 1, q.pageSize ?? 24, q.categoryId); });
+    app.get<{ Params: { id: string } }>("/api/media/:id", { schema: { params: idParamsSchema } }, async (request, reply) => { const file = await data.mediaForPublic(request.params.id); reply.header("Cache-Control", "public, max-age=31536000, immutable").header("X-Content-Type-Options", "nosniff").header("Content-Length", file.byteSize).type(file.mimeType); return reply.send(file.bytes); });
   }
 
   app.get("/api/categories", async () => ({ data: await service.listCategories() }));

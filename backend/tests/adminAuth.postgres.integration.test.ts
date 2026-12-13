@@ -227,14 +227,27 @@ test("PostgreSQL additive migration adds only admin tables and leaves pre-existi
   assert.deepEqual(referencedTables, ["AdminAccount"]);
   assert.doesNotMatch(additiveSql, /^\s*(?:ALTER TABLE|DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
 
+  const contentSql = await readFile(new URL("../prisma/migrations/20261214000000_customer_content_data/migration.sql", import.meta.url), "utf8");
+  const contentTables = [...contentSql.matchAll(/CREATE TABLE \"([^\"]+)\"/g)].map((match) => match[1]).sort();
+  assert.deepEqual(contentTables, [
+    "ActivityLog", "CmsHero", "CmsSection", "CustomerCredential", "CustomerNotification", "CustomerPreference",
+    "CustomerProfile", "CustomerServiceHistory", "CustomerSession", "LookbookEntry", "MediaAsset", "MediaUsage",
+    "SiteConfiguration", "SitePhone", "SiteSocialLink",
+  ]);
+  assert.match(contentSql, /ALTER TABLE \"Booking\" ADD COLUMN \"customerProfileId\" TEXT/);
+  assert.doesNotMatch(contentSql, /^\s*(?:DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
+
   const initialTables = await prisma.$queryRaw`
     SELECT table_name::text AS table_name FROM information_schema.tables
     WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name <> '_prisma_migrations'
     ORDER BY table_name
   ` as Array<{ table_name: string }>;
   assert.deepEqual(initialTables.map((row) => row.table_name), [
-    "AdminAccount", "AdminSession", "Booking", "Holiday", "SalonSettings", "ServiceCategory",
-    "Specialist", "SpecialistCategory", "SpecialistDayOff", "WorkingBreak", "WorkingHour",
+    "ActivityLog", "AdminAccount", "AdminSession", "Booking", "CmsHero", "CmsSection", "CustomerCredential",
+    "CustomerNotification", "CustomerPreference", "CustomerProfile", "CustomerServiceHistory", "CustomerSession",
+    "Holiday", "LookbookEntry", "MediaAsset", "MediaUsage", "SalonSettings", "ServiceCategory",
+    "SiteConfiguration", "SitePhone", "SiteSocialLink", "Specialist", "SpecialistCategory", "SpecialistDayOff",
+    "WorkingBreak", "WorkingHour",
   ]);
 
   const root = await prisma.serviceCategory.findUnique({ where: { id: fixtureIds.root } });
@@ -285,10 +298,11 @@ test("PostgreSQL additive migration adds only admin tables and leaves pre-existi
     serviceId: booking.serviceId, specialistId: booking.specialistId, totalPriceToman: booking.totalPriceToman,
     depositAmountToman: booking.depositAmountToman, remainingToman: booking.remainingToman,
     status: booking.status, paymentStatus: booking.paymentStatus, notes: booking.notes,
+    customerProfileId: booking.customerProfileId,
   }, {
     id: fixtureIds.booking, categoryId: fixtureIds.root, subCategoryId: fixtureIds.service,
     serviceId: fixtureIds.service, specialistId: fixtureIds.specialist, totalPriceToman: 345_000,
     depositAmountToman: 51_750, remainingToman: 293_250, status: "confirmed",
-    paymentStatus: "deposit_paid", notes: "CI migration preservation fixture",
+    paymentStatus: "deposit_paid", notes: "CI migration preservation fixture", customerProfileId: null,
   });
 });

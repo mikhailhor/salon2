@@ -9,7 +9,7 @@ export type AdminBooking = {
 export interface AdminBookingRepository {
   listBookings(query: { page: number; pageSize: number; date?: string; status?: BookingStatus; specialistId?: string; customerId?: string }): Promise<{ data: AdminBooking[]; total: number }>;
   findBooking(id: string): Promise<AdminBooking | null>;
-  updateStatus(id: string, from: BookingStatus, status: BookingStatus): Promise<AdminBooking | null>;
+  updateStatus(id: string, from: BookingStatus, status: BookingStatus, actorAdminId?: string): Promise<AdminBooking | null>;
 }
 export const ADMIN_BOOKING_STATUS_TRANSITIONS: Readonly<Record<BookingStatus, readonly BookingStatus[]>> = {
   pending: ["awaiting_payment", "confirmed", "cancelled", "rejected"],
@@ -38,7 +38,7 @@ export class AdminBookingService {
     if (!row) throw new ApiError(404, "BOOKING_NOT_FOUND", "Booking was not found");
     return row;
   }
-  async changeStatus(id: string, input: unknown) {
+  async changeStatus(id: string, input: unknown, actorAdminId?: string) {
     if (!id || id.length > 100) throw new ApiError(400, "INVALID_BOOKING_ID", "Booking id is invalid");
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new ApiError(400, "INVALID_BOOKING_UPDATE", "Booking update must be an object");
     const obj = input as Record<string, unknown>;
@@ -51,7 +51,7 @@ export class AdminBookingService {
     if (typeof expectedStatus !== "string" || !Object.hasOwn(ADMIN_BOOKING_STATUS_TRANSITIONS, expectedStatus)) throw new ApiError(400, "INVALID_EXPECTED_BOOKING_STATUS", "expectedStatus is invalid");
     if (current.status !== expectedStatus) throw new ApiError(409, "BOOKING_STATUS_CHANGED", "Booking status changed concurrently; reload and retry");
     if (!ADMIN_BOOKING_STATUS_TRANSITIONS[current.status].includes(next)) throw new ApiError(409, "INVALID_STATUS_TRANSITION", `Cannot move booking from ${current.status} to ${next}`);
-    const updated = await this.repository.updateStatus(id, expectedStatus, next);
+    const updated = await this.repository.updateStatus(id, expectedStatus, next, actorAdminId);
     if (!updated) throw new ApiError(409, "BOOKING_STATUS_CHANGED", "Booking status changed concurrently; reload and retry");
     return updated;
   }

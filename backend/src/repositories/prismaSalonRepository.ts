@@ -282,6 +282,7 @@ export class PrismaSalonRepository implements SalonRepository {
               customerEmail: booking.customerEmail ?? null,
             },
           });
+          await tx.activityLog.create({ data: { actorType: "guest", action: "create", entity: "booking", entityId: row.id } });
           return mapBooking(row);
         },
       };

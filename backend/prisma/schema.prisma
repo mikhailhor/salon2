@@ -29,6 +29,41 @@ enum PaymentStatus {
   refunded
 }
 
+enum LookbookMediaType {
+  single
+  beforeAfter
+  video
+}
+
+enum CmsDisplayMode {
+  both
+  cinematic
+  standard
+}
+
+enum CustomerHistoryStatus {
+  completed
+  in_progress
+}
+
+enum NotificationType {
+  booking
+  system
+  promotion
+}
+
+enum MediaEntityType {
+  lookbook
+  cmsSection
+  cmsHero
+  customerHistory
+}
+
+enum CustomerPreferenceKey {
+  cinematic
+  performance
+}
+
 model ServiceCategory {
   id               String   @id @default(cuid())
   slug             String   @unique
@@ -57,6 +92,9 @@ model ServiceCategory {
   mainBookings      Booking[] @relation("BookingMainCategory")
   subBookings       Booking[] @relation("BookingSubCategory")
   serviceBookings   Booking[] @relation("BookingService")
+  lookbookEntries   LookbookEntry[] @relation("LookbookCategory")
+  lookbookSubEntries LookbookEntry[] @relation("LookbookSubCategory")
+  customerHistory   CustomerServiceHistory[]
 
   @@index([parentId, isActive, sortOrder])
   @@index([isActive, sortOrder])
@@ -79,6 +117,7 @@ model Specialist {
   workingHours WorkingHour[]
   daysOff      SpecialistDayOff[]
   bookings     Booking[]
+  customerHistory CustomerServiceHistory[]
 }
 
 model SpecialistCategory {
@@ -149,6 +188,8 @@ model AdminAccount {
   passwordHash String
   createdAt    DateTime       @default(now()) @db.Timestamptz(3)
   sessions     AdminSession[]
+  uploadedMedia MediaAsset[]
+  activityLogs  ActivityLog[]
 }
 
 model AdminSession {
@@ -166,6 +207,7 @@ model AdminSession {
 model Booking {
   id                 String        @id @default(cuid())
   customerId         String?
+  customerProfileId  String?
   categoryId         String
   subCategoryId      String?
   serviceId          String
@@ -191,8 +233,305 @@ model Booking {
   subCategory  ServiceCategory? @relation("BookingSubCategory", fields: [subCategoryId], references: [id], onDelete: Restrict)
   service      ServiceCategory @relation("BookingService", fields: [serviceId], references: [id], onDelete: Restrict)
   specialist   Specialist      @relation(fields: [specialistId], references: [id], onDelete: Restrict)
+  customerProfile CustomerProfile? @relation(fields: [customerProfileId], references: [id], onDelete: SetNull)
+  history         CustomerServiceHistory?
 
+  @@index([customerProfileId, createdAt])
   @@index([specialistId, date, status])
   @@index([serviceId, date])
   @@index([customerId, createdAt])
+}
+
+model CustomerProfile {
+  id          String   @id @default(cuid())
+  fullName    String
+  name        String
+  familyName  String   @default("")
+  phone       String   @unique
+  email       String?  @unique
+  avatarUrl   String?
+  notes       String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  credential  CustomerCredential?
+  sessions    CustomerSession[]
+  bookings    Booking[]
+  history     CustomerServiceHistory[]
+  notifications CustomerNotification[]
+  preferences CustomerPreference[]
+  activityLogs ActivityLog[]
+
+  @@index([createdAt])
+  @@index([isActive, fullName])
+}
+
+model CustomerCredential {
+  customerId  String   @id
+  passwordHash String
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  customer CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+}
+
+model CustomerSession {
+  id         String   @id @default(cuid())
+  customerId String
+  tokenHash  String   @unique
+  expiresAt  DateTime @db.Timestamptz(3)
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  customer CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId, expiresAt])
+  @@index([expiresAt])
+}
+
+model CustomerPreference {
+  customerId String
+  key        CustomerPreferenceKey
+  value      String
+  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
+
+  customer CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@id([customerId, key])
+}
+
+model CustomerServiceHistory {
+  id                   String                @id @default(cuid())
+  customerId           String
+  bookingId            String?               @unique
+  categoryId           String
+  specialistId         String?
+  date                 DateTime              @db.Date
+  jalaliDate           String
+  specialistName       String
+  serviceName          String
+  description          String?
+  pricePaidToman       Int                   @default(0)
+  status               CustomerHistoryStatus @default(completed)
+  beforeImageUrl       String?
+  afterImageUrl        String?
+  beforeMediaId        String?
+  afterMediaId         String?
+  createdAt            DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime              @updatedAt @db.Timestamptz(3)
+
+  customer     CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  booking      Booking?        @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  category     ServiceCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  specialist   Specialist?     @relation(fields: [specialistId], references: [id], onDelete: SetNull)
+  beforeMedia  MediaAsset?     @relation("HistoryBeforeMedia", fields: [beforeMediaId], references: [id], onDelete: Restrict)
+  afterMedia   MediaAsset?     @relation("HistoryAfterMedia", fields: [afterMediaId], references: [id], onDelete: Restrict)
+
+  @@index([customerId, date(sort: Desc)])
+  @@index([bookingId])
+}
+
+model CustomerNotification {
+  id         String           @id @default(cuid())
+  customerId String
+  title      String
+  message    String
+  read       Boolean          @default(false)
+  type       NotificationType @default(system)
+  createdAt  DateTime         @default(now()) @db.Timestamptz(3)
+
+  customer CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId, createdAt(sort: Desc)])
+  @@index([customerId, read, createdAt(sort: Desc)])
+}
+
+model SiteConfiguration {
+  id                String   @id @default("site")
+  brandName         String   @default("")
+  brandShort        String   @default("")
+  tagline           String   @default("")
+  statement         String   @default("")
+  city              String   @default("")
+  location          String   @default("")
+  locationShort     String   @default("")
+  whatsapp          String   @default("")
+  whatsappDisplay   String   @default("")
+  mapsQuery         String   @default("")
+  currency          String   @default("TOMAN")
+  workingHoursNote  String   @default("")
+  seoTitle          String   @default("")
+  seoDescription    String   @default("")
+  updatedAt         DateTime @updatedAt @db.Timestamptz(3)
+
+  phones     SitePhone[]
+  socialLinks SiteSocialLink[]
+}
+
+model SitePhone {
+  id                String @id @default(cuid())
+  siteConfigurationId String
+  label             String
+  value             String
+  telephone         String
+  whatsapp          String?
+  sortOrder         Int    @default(0)
+
+  siteConfiguration SiteConfiguration @relation(fields: [siteConfigurationId], references: [id], onDelete: Cascade)
+
+  @@index([siteConfigurationId, sortOrder])
+}
+
+model SiteSocialLink {
+  id                  String @id @default(cuid())
+  siteConfigurationId String
+  platform            String
+  url                 String
+  icon                String @default("")
+  sortOrder           Int    @default(0)
+
+  siteConfiguration SiteConfiguration @relation(fields: [siteConfigurationId], references: [id], onDelete: Cascade)
+
+  @@index([siteConfigurationId, sortOrder])
+}
+
+model CmsSection {
+  id             String         @id @default(cuid())
+  key            String         @unique
+  titleFa        String
+  titleEn        String?
+  subtitle       String?
+  description    String?
+  imageUrl       String?
+  videoUrl       String?
+  imageMediaId   String?
+  videoMediaId   String?
+  buttonText     String?
+  buttonLink     String?
+  sortOrder      Int            @default(0)
+  isActive       Boolean        @default(true)
+  mode           CmsDisplayMode @default(both)
+  bgColor        String?
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @db.Timestamptz(3)
+
+  imageMedia MediaAsset? @relation("CmsSectionImage", fields: [imageMediaId], references: [id], onDelete: Restrict)
+  videoMedia MediaAsset? @relation("CmsSectionVideo", fields: [videoMediaId], references: [id], onDelete: Restrict)
+
+  @@index([isActive, sortOrder])
+}
+
+model CmsHero {
+  id             String   @id @default("hero")
+  titleFa        String   @default("")
+  titleEn        String?
+  subtitle       String   @default("")
+  description    String   @default("")
+  imageUrl       String   @default("")
+  videoUrl       String   @default("")
+  imageMediaId   String?
+  videoMediaId   String?
+  ctaPrimary     String   @default("")
+  ctaSecondary   String   @default("")
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+
+  imageMedia MediaAsset? @relation("CmsHeroImage", fields: [imageMediaId], references: [id], onDelete: Restrict)
+  videoMedia MediaAsset? @relation("CmsHeroVideo", fields: [videoMediaId], references: [id], onDelete: Restrict)
+}
+
+model LookbookEntry {
+  id              String           @id @default(cuid())
+  titleFa         String
+  titleEn         String?
+  description     String           @default("")
+  categoryId      String
+  subCategoryId   String?
+  mediaType       LookbookMediaType @default(single)
+  imageUrl        String?
+  beforeImageUrl  String?
+  afterImageUrl   String?
+  videoUrl        String?
+  videoThumbnailUrl String?
+  imageMediaId    String?
+  beforeMediaId   String?
+  afterMediaId    String?
+  thumbnailMediaId String?
+  featured        Boolean          @default(false)
+  isActive        Boolean          @default(true)
+  sortOrder       Int              @default(0)
+  createdAt       DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @db.Timestamptz(3)
+
+  category       ServiceCategory @relation("LookbookCategory", fields: [categoryId], references: [id], onDelete: Restrict)
+  subCategory    ServiceCategory? @relation("LookbookSubCategory", fields: [subCategoryId], references: [id], onDelete: Restrict)
+  imageMedia     MediaAsset? @relation("LookbookImage", fields: [imageMediaId], references: [id], onDelete: Restrict)
+  beforeMedia    MediaAsset? @relation("LookbookBeforeMedia", fields: [beforeMediaId], references: [id], onDelete: Restrict)
+  afterMedia     MediaAsset? @relation("LookbookAfterMedia", fields: [afterMediaId], references: [id], onDelete: Restrict)
+  thumbnailMedia MediaAsset? @relation("LookbookThumbnail", fields: [thumbnailMediaId], references: [id], onDelete: Restrict)
+
+  @@index([isActive, sortOrder, createdAt])
+  @@index([categoryId, subCategoryId, isActive])
+}
+
+model MediaAsset {
+  id               String   @id @default(cuid())
+  storageKey       String   @unique
+  originalName     String
+  mimeType         String
+  byteSize         BigInt
+  sha256           String
+  altText          String   @default("")
+  isPublic         Boolean  @default(false)
+  uploadedByAdminId String?
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+
+  uploadedByAdmin AdminAccount? @relation(fields: [uploadedByAdminId], references: [id], onDelete: SetNull)
+  usages          MediaUsage[]
+  cmsSectionImages CmsSection[] @relation("CmsSectionImage")
+  cmsSectionVideos CmsSection[] @relation("CmsSectionVideo")
+  cmsHeroImages    CmsHero[] @relation("CmsHeroImage")
+  cmsHeroVideos    CmsHero[] @relation("CmsHeroVideo")
+  lookbookImages   LookbookEntry[] @relation("LookbookImage")
+  lookbookBefore   LookbookEntry[] @relation("LookbookBeforeMedia")
+  lookbookAfter    LookbookEntry[] @relation("LookbookAfterMedia")
+  lookbookThumbnails LookbookEntry[] @relation("LookbookThumbnail")
+  historyBefore    CustomerServiceHistory[] @relation("HistoryBeforeMedia")
+  historyAfter     CustomerServiceHistory[] @relation("HistoryAfterMedia")
+
+  @@index([createdAt(sort: Desc)])
+  @@index([mimeType, createdAt(sort: Desc)])
+}
+
+model MediaUsage {
+  id         String          @id @default(cuid())
+  mediaId    String
+  entityType MediaEntityType
+  entityId   String
+  field      String
+  createdAt  DateTime        @default(now()) @db.Timestamptz(3)
+
+  media MediaAsset @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+
+  @@unique([mediaId, entityType, entityId, field])
+  @@index([entityType, entityId])
+}
+
+model ActivityLog {
+  id              String   @id @default(cuid())
+  actorType       String   @default("system")
+  actorAdminId    String?
+  actorCustomerId String?
+  action          String
+  entity          String
+  entityId        String
+  detail          String?
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+
+  actorAdmin    AdminAccount? @relation(fields: [actorAdminId], references: [id], onDelete: SetNull)
+  actorCustomer CustomerProfile? @relation(fields: [actorCustomerId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([entity, entityId, createdAt(sort: Desc)])
+  @@index([actorAdminId, createdAt(sort: Desc)])
+  @@index([actorCustomerId, createdAt(sort: Desc)])
 }
