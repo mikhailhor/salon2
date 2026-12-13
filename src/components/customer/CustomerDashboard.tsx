@@ -1,59 +1,127 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useData } from "@/context/DataContext";
 import { SectionLabel } from "@/components/primitives";
 import { formatToman, BOOKING_STATUSES } from "@/lib/format";
 import { formatJalaliDateTime, isoToJalaliDisplay } from "@/lib/jalali";
 import { canAccessCustomerDashboard, PAYMENT_STATUS_LABELS } from "@/lib/bookingStatus";
+import { getCustomerDossier } from "@/lib/customerDossier";
+import { listAdminCustomerBookings, listAdminCategories, listAdminSpecialists } from "@/lib/adminManagementApi";
+import type { Booking, ServiceCategory, Specialist } from "@/types";
 import { cn } from "@/utils/cn";
 
-export default function CustomerDashboard({ onClose }: { onClose?: () => void }) {
-  const { user, logout } = useAuth();
-  const { bookings, history, getCategoryById, specialists, notifications, updateCustomer } = useData();
-  const [tab, setTab] = useState<"overview" | "bookings" | "history" | "profile" | "payments">("overview");
-  const [fullName, setFullName] = useState(user?.fullName || "");
-  const [phone, setPhone] = useState(user?.phone || "");
-  const [email, setEmail] = useState(user?.email || "");
-  const [avatar, setAvatar] = useState(user?.avatar || "");
+type DashboardTab = "overview" | "bookings" | "history" | "profile" | "payments";
+type ManagerDashboardData = { customerId: string; bookings: Booking[]; categories: ServiceCategory[]; specialists: Specialist[]; loading: boolean; error: string | null };
 
-  const myBookings = useMemo(() => bookings.filter((b) => b.customerId === user?.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)), [bookings, user]);
-  const upcoming = myBookings.filter((b) => ["pending", "awaiting_payment", "confirmed"].includes(b.status));
-  const myHistory = useMemo(() => history.filter((h) => h.customerId === user?.id), [history, user]);
-  const myNotifications = useMemo(() => notifications.filter((n) => n.customerId === user?.id).slice(0, 10), [notifications, user]);
-  const itemNameOf = (b: { categoryId: string; subCategoryId?: string | null }) =>
-    getCategoryById(b.subCategoryId || b.categoryId)?.nameFa || getCategoryById(b.categoryId)?.nameFa || "—";
+export default function CustomerDashboard({ onClose, managerCustomerId }: { onClose?: () => void; managerCustomerId?: string }) {
+  const { user: authUser, isAdmin, logout } = useAuth();
+  const { customers, bookings: localBookings, history, getCategoryById, specialists: localSpecialists, notifications, updateCustomer } = useData();
+  const managerMode = managerCustomerId !== undefined;
+  const selectedCustomer = managerMode ? customers.find((item) => item.id === managerCustomerId && item.role === "customer") || null : null;
+  const [tab, setTab] = useState<DashboardTab>("overview");
+  const [fullName, setFullName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [avatar, setAvatar] = useState("");
+  const [managerData, setManagerData] = useState<ManagerDashboardData | null>(null);
+  const [managerReloadKey, setManagerReloadKey] = useState(0);
 
-  if (!canAccessCustomerDashboard(user)) return <div className="p-8 text-center text-ivory">لطفاً با حساب مشتری وارد شوید.</div>;
+  useEffect(() => {
+    if (!managerMode || !managerCustomerId) {
+      setManagerData(null);
+      return;
+    }
+    if (!isAdmin || !selectedCustomer) {
+      setManagerData(null);
+      return;
+    }
+
+    let active = true;
+    setManagerData({ customerId: managerCustomerId, bookings: [], categories: [], specialists: [], loading: true, error: null });
+    void Promise.all([listAdminCustomerBookings(managerCustomerId), listAdminCategories(), listAdminSpecialists()])
+      .then(([bookings, categories, specialists]) => {
+        if (active) setManagerData({ customerId: managerCustomerId, bookings, categories, specialists, loading: false, error: null });
+      })
+      .catch((error) => {
+        if (active) setManagerData({ customerId: managerCustomerId, bookings: [], categories: [], specialists: [], loading: false, error: error instanceof Error ? error.message : "دریافت اطلاعات رزروها انجام نشد." });
+      });
+    return () => { active = false; };
+  }, [managerMode, managerCustomerId, isAdmin, selectedCustomer?.id, managerReloadKey]);
+
+  const managerDataMatches = managerMode && managerData?.customerId === managerCustomerId;
+  const managerLoading = managerMode && (!managerDataMatches || managerData?.loading === true);
+  const managerError = managerDataMatches ? managerData?.error || null : null;
+  const managerBookings = managerDataMatches ? managerData?.bookings || [] : [];
+  const managerCategories = managerDataMatches ? managerData?.categories || [] : [];
+  const managerSpecialists = managerDataMatches ? managerData?.specialists || [] : [];
+  const managerDossier = managerMode && isAdmin && managerCustomerId
+    ? getCustomerDossier(managerCustomerId, customers, managerBookings, history, notifications)
+    : null;
+  const customer = managerMode
+    ? managerDossier?.customer || null
+    : canAccessCustomerDashboard(authUser) ? authUser : null;
+  const customerId = customer?.id || null;
+
+  useEffect(() => {
+    setFullName(customer?.fullName || "");
+    setPhone(customer?.phone || "");
+    setEmail(customer?.email || "");
+    setAvatar(customer?.avatar || "");
+  }, [customer?.id, customer?.fullName, customer?.phone, customer?.email, customer?.avatar]);
+
+  const myBookings = useMemo(() => {
+    if (!customerId) return [];
+    const rows = managerMode ? managerDossier?.bookings || [] : localBookings.filter((booking) => booking.customerId === customerId);
+    return [...rows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [customerId, managerMode, managerDossier, localBookings]);
+  const upcoming = myBookings.filter((booking) => ["pending", "awaiting_payment", "confirmed"].includes(booking.status));
+  const myHistory = useMemo(() => history.filter((entry) => entry.customerId === customerId), [history, customerId]);
+  const myNotifications = useMemo(() => notifications.filter((notification) => notification.customerId === customerId).slice(0, 10), [notifications, customerId]);
+  const itemNameOf = (booking: Booking) => managerMode
+    ? managerCategories.find((category) => category.id === booking.serviceId)?.nameFa || "—"
+    : getCategoryById(booking.subCategoryId || booking.categoryId)?.nameFa || getCategoryById(booking.categoryId)?.nameFa || "—";
+  const specialistNameOf = (booking: Booking) => (managerMode ? managerSpecialists : localSpecialists).find((specialist) => specialist.id === booking.specialistId)?.name || "";
+  const retryManagerData = () => setManagerReloadKey((key) => key + 1);
+
+  if (managerMode && !isAdmin) return <div role="alert" className="p-8 text-center text-ivory">دسترسی پنل مشتری در حالت مدیریت فقط برای مدیر مجاز است.</div>;
+  if (!customer) return <div className="p-8 text-center text-ivory">{managerMode ? "مشتری انتخاب‌شده در دسترس نیست." : "لطفاً با حساب مشتری وارد شوید."}</div>;
+  if (!managerMode && !canAccessCustomerDashboard(authUser)) return <div className="p-8 text-center text-ivory">لطفاً با حساب مشتری وارد شوید.</div>;
 
   const tabs = [
     { id: "overview", label: "داشبورد" },
-    { id: "bookings", label: `نوبت‌ها (${myBookings.length})` },
+    { id: "bookings", label: `نوبت‌ها (${managerLoading ? "…" : myBookings.length})` },
     { id: "history", label: `تاریخچه (${myHistory.length})` },
     { id: "payments", label: "پرداخت‌ها" },
     { id: "profile", label: "پروفایل" },
   ] as const;
 
   return (
-    <div className="min-h-screen bg-ink pb-[env(safe-area-inset-bottom)]">
-      {/* هدر چسبان — کوتاه و تمیز روی موبایل */}
-      <div className="sticky top-0 z-20 border-b border-white/10 bg-ink/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-3 sm:px-5 sm:py-4 md:px-8 lg:px-12">
+    <div className={cn(managerMode ? "space-y-4" : "min-h-screen bg-ink pb-[env(safe-area-inset-bottom)]")}>
+      {managerMode ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-ink-2 px-4 py-3 sm:px-5 sm:py-4">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-champagne font-serif text-sm font-bold text-ink sm:h-11 sm:w-11">{user.fullName.slice(0, 1)}</div>
-            <div className="min-w-0">
-              <p className="truncate text-sm font-bold text-ivory sm:text-base">{user.fullName}</p>
-              <p className="truncate text-xs text-mist">{user.phone}</p>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-champagne font-serif text-sm font-bold text-ink sm:h-11 sm:w-11">{customer.fullName.slice(0, 1)}</div>
+            <div className="min-w-0"><p className="truncate text-sm font-bold text-ivory sm:text-base">پنل کاربری · {customer.fullName}</p><p className="truncate text-xs text-mist">{customer.phone}</p></div>
+          </div>
+          {onClose && <button type="button" onClick={onClose} className="rounded-full border border-white/10 px-4 py-2 text-xs font-medium text-ivory transition-colors hover:bg-white/5">بازگشت به فهرست مشتریان</button>}
+        </div>
+      ) : (
+        <div className="sticky top-0 z-20 border-b border-white/10 bg-ink/95 backdrop-blur-md">
+          <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-3 sm:px-5 sm:py-4 md:px-8 lg:px-12">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-champagne font-serif text-sm font-bold text-ink sm:h-11 sm:w-11">{customer.fullName.slice(0, 1)}</div>
+              <div className="min-w-0"><p className="truncate text-sm font-bold text-ivory sm:text-base">{customer.fullName}</p><p className="truncate text-xs text-mist">{customer.phone}</p></div>
+            </div>
+            <div className="flex shrink-0 gap-2">
+              {onClose && <button onClick={onClose} className="hidden rounded-full border border-white/10 px-4 py-2 text-xs font-medium text-ivory hover:bg-white/5 sm:inline-flex">بازگشت</button>}
+              {onClose && <button onClick={onClose} className="rounded-full border border-white/10 px-3 py-2 text-xs text-ivory sm:hidden">خانه</button>}
+              <button onClick={logout} className="rounded-full bg-white/5 px-4 py-2 text-xs font-medium text-ivory hover:bg-white/10">خروج</button>
             </div>
           </div>
-          <div className="flex shrink-0 gap-2">
-            {onClose && <button onClick={onClose} className="hidden rounded-full border border-white/10 px-4 py-2 text-xs font-medium text-ivory hover:bg-white/5 sm:inline-flex">بازگشت</button>}
-            {onClose && <button onClick={onClose} className="rounded-full border border-white/10 px-3 py-2 text-xs text-ivory sm:hidden">خانه</button>}
-            <button onClick={logout} className="rounded-full bg-white/5 px-4 py-2 text-xs font-medium text-ivory hover:bg-white/10">خروج</button>
-          </div>
         </div>
-      </div>
+      )}
 
-      <div className="mx-auto max-w-[1440px] px-4 py-4 sm:px-5 sm:py-6 md:px-8 lg:px-12">
+      <div className={cn("mx-auto max-w-[1440px]", managerMode ? "" : "px-4 py-4 sm:px-5 sm:py-6 md:px-8 lg:px-12")}>
         {/* تب‌ها — اسکرول افقی روی موبایل */}
         <div className="relative -mx-4 sm:mx-0">
           <div className="flex gap-2 overflow-x-auto px-4 pb-2 sm:flex-wrap sm:overflow-visible sm:px-0 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
@@ -69,17 +137,19 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
           <div className="mt-6 grid gap-4 sm:mt-8 sm:gap-6 md:grid-cols-3">
             <div className="rounded-2xl border border-white/10 bg-ink-2 p-5 sm:p-6">
               <SectionLabel className="mb-3 text-xs">پروفایل</SectionLabel>
-              <p className="font-serif text-xl text-ivory">{user.fullName}</p>
-              <p className="mt-1 text-xs text-mist">عضویت: {formatJalaliDateTime(user.createdAt)}</p>
+              <p className="font-serif text-xl text-ivory">{customer.fullName}</p>
+              <p className="mt-1 text-xs text-mist">عضویت: {formatJalaliDateTime(customer.createdAt)}</p>
+              {managerMode && <p className="mt-1 text-xs text-mist">شناسه مشتری: <span dir="ltr">{customer.id}</span></p>}
+              {managerMode && customer.notes && <p className="mt-3 rounded-xl bg-amber-300/10 p-3 text-xs leading-6 text-amber-200">یادداشت مدیر: {customer.notes}</p>}
               <div className="mt-5 grid grid-cols-2 gap-3 text-center">
-                <div className="rounded-2xl bg-ink-3 p-4"><p className="text-xl font-bold text-champagne sm:text-2xl">{myBookings.length}</p><p className="mt-1 text-xs text-mist">کل نوبت‌ها</p></div>
-                <div className="rounded-2xl bg-ink-3 p-4"><p className="text-xl font-bold text-emerald-300 sm:text-2xl">{upcoming.length}</p><p className="mt-1 text-xs text-mist">نوبت آینده</p></div>
+                <div className="rounded-2xl bg-ink-3 p-4"><p className="text-xl font-bold text-champagne sm:text-2xl">{managerMode && managerLoading ? "…" : myBookings.length}</p><p className="mt-1 text-xs text-mist">کل نوبت‌ها</p></div>
+                <div className="rounded-2xl bg-ink-3 p-4"><p className="text-xl font-bold text-emerald-300 sm:text-2xl">{managerMode && managerLoading ? "…" : upcoming.length}</p><p className="mt-1 text-xs text-mist">نوبت آینده</p></div>
               </div>
             </div>
 
             <div className="rounded-2xl border border-white/10 bg-ink-2 p-5 sm:p-6">
               <h4 className="font-bold text-ivory">نوبت‌های آینده</h4>
-              {upcoming.length === 0 ? <p className="mt-3 rounded-xl border border-dashed border-white/10 p-4 text-center text-xs text-mist">نوبتی ثبت نشده — از آتلیه رزرو کنید</p> : (
+              {managerMode && managerLoading ? <p role="status" className="mt-3 rounded-xl border border-dashed border-white/10 p-4 text-center text-xs text-mist">در حال دریافت رزروهای مشتری…</p> : managerMode && managerError ? <div role="alert" className="mt-3 rounded-xl border border-red-300/20 bg-red-300/5 p-3 text-xs text-red-200"><p>دریافت رزروها انجام نشد.</p><button type="button" onClick={retryManagerData} className="mt-2 rounded-full border border-red-200/20 px-3 py-1.5">تلاش دوباره</button></div> : upcoming.length === 0 ? <p className="mt-3 rounded-xl border border-dashed border-white/10 p-4 text-center text-xs text-mist">نوبتی ثبت نشده — از آتلیه رزرو کنید</p> : (
                 <ul className="mt-4 space-y-2">
                   {upcoming.slice(0, 3).map((b) => {
                     const svcName = itemNameOf(b);
@@ -127,17 +197,18 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
 
         {tab === "bookings" && (
           <div className="mt-6 space-y-3 sm:mt-8">
+            {managerMode && managerLoading ? <p role="status" className="rounded-2xl border border-dashed border-white/10 py-12 text-center text-sm text-mist">در حال دریافت همه صفحه‌های رزرو از سامانه مدیریت…</p> : managerMode && managerError ? <div role="alert" className="rounded-2xl border border-red-300/20 bg-red-300/5 p-5 text-center text-sm text-red-200"><p>رزروهای PostgreSQL دریافت نشدند.</p><button type="button" onClick={retryManagerData} className="mt-3 rounded-full border border-red-200/20 px-4 py-2 text-xs font-bold">تلاش دوباره</button></div> : <>
             {myBookings.map((b) => {
-              const cat = getCategoryById(b.subCategoryId || b.categoryId);
-              const sp = specialists.find((s) => s.id === b.specialistId);
+              const serviceName = itemNameOf(b);
+              const specialistName = specialistNameOf(b);
               return (
                 <div key={b.id} className="overflow-hidden rounded-2xl border border-white/10 bg-ink-2">
                   <div className="p-4 sm:p-5">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 flex-1">
-                        <p className="font-serif text-base font-bold text-ivory sm:text-lg">{cat?.nameFa}</p>
-                        <p className="mt-1.5 text-xs leading-6 text-ivory-2/80">{isoToJalaliDisplay(b.date)} · ساعت {b.timeSlot} · {sp?.name}</p>
-                        <p className="mt-1 text-xs text-mist">{formatToman(b.totalPrice)} · بیعانه {formatToman(b.depositAmount)} · {b.durationMinutes ?? 0} دقیقه</p>
+                        <p className="font-serif text-base font-bold text-ivory sm:text-lg">{serviceName}</p>
+                        <p className="mt-1.5 text-xs leading-6 text-ivory-2/80">{isoToJalaliDisplay(b.date)} · ساعت {b.timeSlot} · {specialistName}</p>
+                        <p className="mt-1 text-xs text-mist">{formatToman(b.totalPrice)} · بیعانه {formatToman(b.depositAmount)} · {b.durationMinutes ?? 0} دقیقه{managerMode ? ` · باقی‌مانده ${formatToman(b.remainingAmount)}` : ""}</p>
                         {b.notes && <p className="mt-2 rounded-xl bg-ink-3 p-2.5 text-xs leading-6 text-ivory-2/80">یادداشت: {b.notes}</p>}
                       </div>
                       <span className={cn("inline-flex w-fit shrink-0 rounded-full border px-3 py-1.5 text-xs font-bold", BOOKING_STATUSES[b.status].color)}>{BOOKING_STATUSES[b.status].label}</span>
@@ -151,6 +222,7 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
               );
             })}
             {myBookings.length === 0 && <div className="rounded-2xl border border-dashed border-white/10 py-16 text-center"><p className="text-sm text-mist">هنوز نوبتی ثبت نکرده‌اید.</p><p className="mt-2 text-xs text-mist">از آتلیه خدمات، رزرو خود را شروع کنید</p></div>}
+            </>}
           </div>
         )}
 
@@ -182,19 +254,23 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
 
         {tab === "payments" && (
           <div className="mt-6 grid gap-3 sm:mt-8">
-            {myBookings.map((b) => (
-              <div key={b.id} className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-ink-2 p-4">
-                <div>
-                  <p className="text-sm font-bold text-ivory">{getCategoryById(b.subCategoryId || b.categoryId)?.nameFa || getCategoryById(b.categoryId)?.nameFa}</p>
-                  <p className="mt-1 text-xs text-mist">{isoToJalaliDisplay(b.date)} · {b.timeSlot}</p>
+            {managerMode && managerLoading ? <p role="status" className="py-12 text-center text-sm text-mist">در حال دریافت وضعیت پرداخت‌ها…</p> : managerMode && managerError ? <div role="alert" className="rounded-2xl border border-red-300/20 bg-red-300/5 p-5 text-center text-sm text-red-200"><p>اطلاعات پرداخت از سامانه مدیریت دریافت نشد.</p><button type="button" onClick={retryManagerData} className="mt-3 rounded-full border border-red-200/20 px-4 py-2 text-xs font-bold">تلاش دوباره</button></div> : <>
+              {myBookings.map((b) => (
+                <div key={b.id} className="flex flex-col justify-between gap-3 rounded-2xl border border-white/10 bg-ink-2 p-4 sm:flex-row sm:items-center">
+                  <div>
+                    <p className="text-sm font-bold text-ivory">{itemNameOf(b)}</p>
+                    <p className="mt-1 text-xs text-mist">{isoToJalaliDisplay(b.date)} · {b.timeSlot}</p>
+                    {managerMode && <p className="mt-1 text-xs text-mist">{BOOKING_STATUSES[b.status]?.label} · {PAYMENT_STATUS_LABELS[b.paymentStatus]}</p>}
+                  </div>
+                  <div className="text-left sm:text-right">
+                    <p className="text-sm font-bold text-champagne">{formatToman(b.totalPrice)}</p>
+                    <p className="mt-1 text-xs text-mist">بیعانه {formatToman(b.depositAmount)}</p>
+                    {managerMode && <p className="mt-1 text-xs text-mist">باقی‌مانده {formatToman(b.remainingAmount)}</p>}
+                  </div>
                 </div>
-                <div className="text-right">
-                  <p className="text-sm font-bold text-champagne">{formatToman(b.totalPrice)}</p>
-                  <p className="mt-1 text-xs text-mist">بیعانه {formatToman(b.depositAmount)}</p>
-                </div>
-              </div>
-            ))}
-            {myBookings.length === 0 && <p className="py-12 text-center text-sm text-mist">تراکنشی یافت نشد.</p>}
+              ))}
+              {myBookings.length === 0 && <p className="py-12 text-center text-sm text-mist">تراکنشی یافت نشد.</p>}
+            </>}
           </div>
         )}
 
@@ -202,6 +278,7 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
           <div className="mt-6 max-w-lg rounded-2xl border border-white/10 bg-ink-2 p-5 sm:mt-8 sm:p-6">
             <h4 className="font-serif text-lg font-bold text-ivory">ویرایش پروفایل</h4>
             <p className="mt-1 text-xs text-mist">اطلاعات شما محرمانه است</p>
+            {managerMode && <div className="mt-3 space-y-2 rounded-xl bg-ink-3 p-3 text-xs text-mist"><p>شناسه مشتری: <span dir="ltr">{customer.id}</span></p>{customer.notes && <p className="leading-6 text-amber-200">یادداشت مدیر: {customer.notes}</p>}</div>}
             <div className="mt-6 grid gap-4">
               <label className="block"><span className="text-xs font-medium text-mist">نام کامل</span><input value={fullName} onChange={(e) => setFullName(e.target.value)} className="mt-2 w-full rounded-xl border border-white/10 bg-ink-3 p-3.5 text-sm text-ivory outline-none transition-colors focus:border-champagne focus:bg-ink" /></label>
               <label className="block"><span className="text-xs font-medium text-mist">موبایل</span><input value={phone} onChange={(e) => setPhone(e.target.value)} dir="ltr" className="mt-2 w-full rounded-xl border border-white/10 bg-ink-3 p-3.5 text-sm text-ivory outline-none transition-colors focus:border-champagne" /></label>
@@ -209,7 +286,7 @@ export default function CustomerDashboard({ onClose }: { onClose?: () => void })
               <label className="block"><span className="text-xs font-medium text-mist">آواتار URL</span><input value={avatar} onChange={(e) => setAvatar(e.target.value)} placeholder="https://..." dir="ltr" className="mt-2 w-full rounded-xl border border-white/10 bg-ink-3 p-3.5 text-sm text-ivory outline-none transition-colors placeholder:text-mist/50 focus:border-champagne" /></label>
               {avatar && <img src={avatar} alt="avatar" className="mx-auto h-24 w-24 rounded-full object-cover ring-2 ring-champagne/20" />}
               <button
-                onClick={() => { updateCustomer(user.id, { fullName, phone, email, avatar, name: fullName.split(" ")[0] }); alert("پروفایل به‌روزرسانی شد"); }}
+                onClick={() => { if (customer.role !== "customer") return; updateCustomer(customer.id, { fullName, phone, email, avatar, name: fullName.split(" ")[0] }); alert("پروفایل به‌روزرسانی شد"); }}
                 className="mt-2 rounded-full bg-champagne py-3.5 text-sm font-bold text-ink shadow-[0_4px_16px_rgba(198,165,106,0.25)] transition-all hover:bg-champagne-2 active:scale-[0.98]"
               >
                 ذخیره تغییرات
