@@ -4,6 +4,7 @@ import type { CreateBookingCommand } from "./domain/models.js";
 import { SalonService } from "./services/salonService.js";
 import { AdminAuthService, normalizeAllowedOrigins, parseCookie } from "./services/adminAuthService.js";
 import { ADMIN_SESSION_COOKIE, createAdminGuard } from "./services/adminAuthGuard.js";
+import { AdminCategoryService, type AdminCategoryCreateInput, type AdminCategoryUpdateInput } from "./services/adminCategoryService.js";
 
 const availabilityQuerySchema = {
   type: "object",
@@ -33,6 +34,47 @@ const bookingBodySchema = {
   },
 } as const;
 
+const categoryProperties = {
+  slug: { type: "string", minLength: 2, maxLength: 80, pattern: "^[a-z0-9][a-z0-9_-]{1,79}$" },
+  nameFa: { type: "string", minLength: 1, maxLength: 120 },
+  nameEn: { type: "string", minLength: 1, maxLength: 120 },
+  descriptionFa: { type: "string", maxLength: 2000 },
+  descriptionEn: { type: "string", maxLength: 2000 },
+  image: { type: "string", nullable: true, maxLength: 2048 },
+  icon: { type: "string", nullable: true, maxLength: 120 },
+  parentId: { type: "string", nullable: true, maxLength: 100 },
+  order: { type: "integer", minimum: 0, maximum: 100000 },
+  isActive: { type: "boolean" },
+  color: { type: "string", nullable: true, maxLength: 80 },
+  priceToman: { type: "integer", nullable: true, minimum: 0 },
+  priceMaxToman: { type: "integer", nullable: true, minimum: 0 },
+  durationMinutes: { type: "integer", nullable: true, minimum: 1, maximum: 1440 },
+  depositEnabled: { type: "boolean" },
+  depositType: { type: "string", enum: ["fixed", "percent"] },
+  depositValue: { type: "integer", minimum: 0 },
+} as const;
+
+const adminCategoryCreateSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["slug", "nameFa", "nameEn"],
+  properties: categoryProperties,
+} as const;
+
+const adminCategoryUpdateSchema = {
+  type: "object",
+  additionalProperties: false,
+  minProperties: 1,
+  properties: categoryProperties,
+} as const;
+
+const adminCategoryParamsSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["id"],
+  properties: { id: { type: "string", minLength: 1, maxLength: 100 } },
+} as const;
+
 const adminLoginSchema = {
   type: "object",
   additionalProperties: false,
@@ -46,6 +88,7 @@ const adminLoginSchema = {
 export function buildApp(service: SalonService, options: {
   logger?: boolean | (FastifyLoggerOptions & { redact?: string[] });
   adminAuth?: AdminAuthService;
+  adminCategories?: AdminCategoryService;
   allowedAdminOrigins?: string[];
   production?: boolean;
 } = {}): FastifyInstance {
@@ -91,6 +134,32 @@ export function buildApp(service: SalonService, options: {
       }
     };
     const requireCsrf = createAdminGuard(options.adminAuth, allowedOrigins, { requireCsrf: true });
+    const requireAdmin = createAdminGuard(options.adminAuth, allowedOrigins);
+
+    if (options.adminCategories) {
+      app.get("/api/admin/categories", { preHandler: requireAdmin }, async (_request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        return { data: await options.adminCategories!.listAll() };
+      });
+
+      app.post<{ Body: AdminCategoryCreateInput }>("/api/admin/categories", {
+        schema: { body: adminCategoryCreateSchema },
+        preHandler: requireCsrf,
+      }, async (request, reply) => {
+        const category = await options.adminCategories!.create(request.body);
+        reply.header("Cache-Control", "no-store");
+        return reply.status(201).send({ data: category });
+      });
+
+      app.patch<{ Params: { id: string }; Body: AdminCategoryUpdateInput }>("/api/admin/categories/:id", {
+        schema: { params: adminCategoryParamsSchema, body: adminCategoryUpdateSchema },
+        preHandler: requireCsrf,
+      }, async (request, reply) => {
+        const category = await options.adminCategories!.update(request.params.id, request.body);
+        reply.header("Cache-Control", "no-store");
+        return { data: category };
+      });
+    }
 
     app.post<{ Body: { username: string; password: string } }>("/api/admin/auth/login", {
       schema: { body: adminLoginSchema },

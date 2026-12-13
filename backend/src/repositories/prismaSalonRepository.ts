@@ -15,7 +15,7 @@ function isoDate(value: Date): string {
   return value.toISOString().slice(0, 10);
 }
 
-function mapCategory(row: {
+export function mapCategory(row: {
   id: string;
   slug: string;
   nameFa: string;

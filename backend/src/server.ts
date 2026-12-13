@@ -2,7 +2,9 @@ import { buildApp } from "./app.js";
 import { createPrismaClient } from "./db.js";
 import { PrismaSalonRepository } from "./repositories/prismaSalonRepository.js";
 import { PrismaAdminAuthRepository } from "./repositories/prismaAdminAuthRepository.js";
+import { PrismaAdminCategoryRepository } from "./repositories/prismaAdminCategoryRepository.js";
 import { AdminAuthService } from "./services/adminAuthService.js";
+import { AdminCategoryService } from "./services/adminCategoryService.js";
 import { SalonService } from "./services/salonService.js";
 
 const port = Number(process.env.PORT ?? 4000);
@@ -13,6 +15,7 @@ const prisma = await createPrismaClient();
 const repository = new PrismaSalonRepository(prisma);
 const salonService = new SalonService(repository);
 const adminAuth = new AdminAuthService(new PrismaAdminAuthRepository(prisma));
+const adminCategories = new AdminCategoryService(new PrismaAdminCategoryRepository(prisma));
 let bootstrapUsername = process.env.ADMIN_BOOTSTRAP_USERNAME;
 let bootstrapPassword = process.env.ADMIN_BOOTSTRAP_PASSWORD;
 if (Boolean(bootstrapUsername) !== Boolean(bootstrapPassword)) {
@@ -32,6 +35,7 @@ const allowedAdminOrigins = (process.env.ADMIN_ALLOWED_ORIGINS ?? "").split(",")
 const app = buildApp(salonService, {
   logger: { redact: ["req.headers.cookie", "req.headers.authorization", "req.headers.x-csrf-token", "req.body.password", "req.body", "res.headers.set-cookie"] },
   adminAuth,
+  adminCategories,
   allowedAdminOrigins,
 });
 
