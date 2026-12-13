@@ -13,7 +13,7 @@ import { itemBelongsToCategory, subCategoriesOf, sortCategories } from "@/lib/ca
 import { adminAuthRequest } from "@/lib/adminAuthApi";
 import { fromApiCategory, fromApiBooking, listAdminCategories, listAdminSpecialists, listAdminBookings, saveGlobalDeposit, listGlobalHolidays, fromApiSpecialist, toApiCategory, toApiHours } from "@/lib/adminManagementApi";
 
-type Tab = "dashboard" | "categories" | "lookbook" | "bookings" | "customers" | "specialists" | "media" | "cms" | "finance" | "settings" | "audit";
+type Tab = "dashboard" | "categories" | "lookbook" | "bookings" | "customers" | "account" | "specialists" | "media" | "cms" | "finance" | "settings" | "audit";
 
 export default function AdminPanel({ onClose }: { onClose?: () => void }) {
   const [tab, setTab] = useState<Tab>("dashboard");
@@ -27,6 +27,7 @@ export default function AdminPanel({ onClose }: { onClose?: () => void }) {
     { id: "lookbook", label: "لُک‌بوک" },
     { id: "bookings", label: "رزروها" },
     { id: "customers", label: "پنل کاربری" },
+    { id: "account", label: "حساب کاربری من" },
     { id: "specialists", label: "متخصصان" },
     { id: "media", label: "رسانه" },
     { id: "cms", label: "محتوای سایت" },
@@ -80,6 +81,7 @@ export default function AdminPanel({ onClose }: { onClose?: () => void }) {
             {tab === "lookbook" && <LookbookTab />}
             {tab === "bookings" && <BookingsTab />}
             {tab === "customers" && <CustomersTab />}
+            {tab === "account" && <AdminAccountTab />}
             {tab === "specialists" && <SpecialistsTab />}
             {tab === "media" && <MediaTab />}
             {tab === "cms" && <CmsTab />}
@@ -101,6 +103,102 @@ export default function AdminPanel({ onClose }: { onClose?: () => void }) {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+type AdminAccountView = { id: string; username: string };
+
+function AdminAccountTab() {
+  const { refreshAdminSession } = useAuth();
+  const [account, setAccount] = useState<AdminAccountView | null>(null);
+  const [username, setUsername] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [passwordCurrent, setPasswordCurrent] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void adminAuthRequest<AdminAccountView>("/api/admin/account")
+      .then((row) => { if (active) { setAccount(row); setUsername(row.username); } })
+      .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : "دریافت اطلاعات حساب مدیر انجام نشد."); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  const saveUsername = async (event: import("react").FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError(null); setSuccess(null); setSavingProfile(true);
+    try {
+      const updated = await adminAuthRequest<AdminAccountView>("/api/admin/account", {
+        method: "PATCH", body: JSON.stringify({ username, currentPassword }),
+      });
+      setAccount(updated); setUsername(updated.username); setCurrentPassword("");
+      await refreshAdminSession();
+      setSuccess("نام کاربری حساب مدیر ذخیره شد.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "ذخیره اطلاعات حساب انجام نشد.");
+    } finally { setSavingProfile(false); }
+  };
+
+  const changePassword = async (event: import("react").FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError(null); setSuccess(null);
+    if (newPassword !== confirmPassword) { setError("تکرار رمز جدید با رمز واردشده مطابقت ندارد."); return; }
+    setSavingPassword(true);
+    try {
+      await adminAuthRequest<{ ok: true }>("/api/admin/account/password", {
+        method: "POST", body: JSON.stringify({ currentPassword: passwordCurrent, newPassword, confirmPassword }),
+      });
+      setPasswordCurrent(""); setNewPassword(""); setConfirmPassword("");
+      setSuccess("رمز عبور با موفقیت تغییر کرد. نشست‌های دیگر حساب خارج شدند.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تغییر رمز عبور انجام نشد.");
+    } finally { setSavingPassword(false); }
+  };
+
+  if (loading) return <p role="status" className="rounded-xl border border-white/10 bg-ink-2 p-6 text-center text-sm text-mist">در حال دریافت اطلاعات حساب مدیر…</p>;
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-5">
+      <div>
+        <h2 className="font-serif text-2xl text-ivory">حساب کاربری من</h2>
+        <p className="mt-1 text-sm text-mist">اطلاعات حساب مدیر فعلی، برگرفته از نشست احرازشده.</p>
+      </div>
+      {error && <div role="alert" className="rounded-xl border border-red-300/20 bg-red-300/5 p-3 text-sm text-red-200">{error}</div>}
+      {success && <div role="status" className="rounded-xl border border-emerald-300/20 bg-emerald-300/5 p-3 text-sm text-emerald-200">{success}</div>}
+
+      <section className="rounded-xl border border-white/10 bg-ink-2 p-4 sm:p-6">
+        <h3 className="font-bold text-ivory">اطلاعات حساب مدیر</h3>
+        {account && <p className="mt-2 text-xs text-mist">شناسهٔ حساب احرازشده: <span dir="ltr">{account.id}</span></p>}
+        <p className="mt-3 rounded-lg bg-ink-3 p-3 text-xs leading-6 text-mist">در مدل فعلی حساب مدیر، فقط نام کاربری و رمز عبور ذخیره می‌شوند؛ فیلد نام نمایشی، موبایل و ایمیل برای مدیر تعریف نشده است و در این فرم جعل یا در دادهٔ مشتریان ذخیره نمی‌شود.</p>
+        <form onSubmit={saveUsername} className="mt-5 grid gap-4">
+          <label className="grid gap-2 text-xs font-medium text-mist">نام کاربری ورود
+            <input required minLength={3} maxLength={64} pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,63}" autoComplete="username" dir="ltr" value={username} onChange={(event) => setUsername(event.target.value)} className="w-full rounded-xl border border-white/10 bg-ink-3 p-3 text-sm text-ivory outline-none focus:border-champagne" />
+          </label>
+          <label className="grid gap-2 text-xs font-medium text-mist">برای تغییر نام کاربری، رمز فعلی را تأیید کنید
+            <input required type="password" maxLength={1024} autoComplete="current-password" dir="ltr" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} className="w-full rounded-xl border border-white/10 bg-ink-3 p-3 text-sm text-ivory outline-none focus:border-champagne" />
+          </label>
+          <button disabled={savingProfile || !account} className="w-full rounded-full bg-champagne px-5 py-3 text-sm font-bold text-ink disabled:opacity-50 sm:w-fit">{savingProfile ? "در حال ذخیره…" : "ذخیره اطلاعات حساب"}</button>
+        </form>
+      </section>
+
+      <section className="rounded-xl border border-white/10 bg-ink-2 p-4 sm:p-6">
+        <h3 className="font-bold text-ivory">تغییر رمز عبور</h3>
+        <p className="mt-1 text-xs leading-6 text-mist">رمز فعلی برای تأیید لازم است. رمز جدید باید حداقل ۱۶ نویسه و شامل دست‌کم ۸ نویسهٔ متفاوت باشد؛ فقط hash رمز روی سرور نگهداری می‌شود.</p>
+        <form onSubmit={changePassword} className="mt-5 grid gap-4">
+          <label className="grid gap-2 text-xs font-medium text-mist">رمز فعلی<input required type="password" maxLength={1024} autoComplete="current-password" dir="ltr" value={passwordCurrent} onChange={(event) => setPasswordCurrent(event.target.value)} className="w-full rounded-xl border border-white/10 bg-ink-3 p-3 text-sm text-ivory outline-none focus:border-champagne" /></label>
+          <label className="grid gap-2 text-xs font-medium text-mist">رمز جدید<input required type="password" minLength={16} maxLength={1024} autoComplete="new-password" dir="ltr" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} className="w-full rounded-xl border border-white/10 bg-ink-3 p-3 text-sm text-ivory outline-none focus:border-champagne" /></label>
+          <label className="grid gap-2 text-xs font-medium text-mist">تکرار رمز جدید<input required type="password" minLength={16} maxLength={1024} autoComplete="new-password" dir="ltr" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} className="w-full rounded-xl border border-white/10 bg-ink-3 p-3 text-sm text-ivory outline-none focus:border-champagne" /></label>
+          <button disabled={savingPassword} className="w-full rounded-full border border-champagne/40 px-5 py-3 text-sm font-bold text-champagne disabled:opacity-50 sm:w-fit">{savingPassword ? "در حال تغییر…" : "تغییر رمز عبور"}</button>
+        </form>
+      </section>
     </div>
   );
 }

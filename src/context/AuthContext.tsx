@@ -15,6 +15,7 @@ interface AuthContextValue {
   register: (data: { fullName: string; phone: string; email?: string; password: string }) => { ok: boolean; message?: string };
   logout: () => void;
   updateProfile: (patch: Partial<Customer>) => void;
+  refreshAdminSession: () => Promise<AdminSessionData>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -119,6 +120,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     updateCustomer(customerUser.id, patch);
   }, [customerUser, updateCustomer]);
 
+  const refreshAdminSession = useCallback(async () => {
+    const session = await getAdminSession();
+    setAdminSession(session);
+    setAdminCsrfToken(session.csrfToken);
+    return session;
+  }, []);
+
   const user: AuthUser | null = adminSession
     ? { id: adminSession.admin.id, fullName: adminSession.admin.username, name: adminSession.admin.username, phone: "", avatar: "", createdAt: adminSession.sessionExpiresAt, role: "admin" }
     : customerUser;
@@ -131,7 +139,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     register,
     logout,
     updateProfile,
-  }), [user, adminSession, customerUser, authLoading, login, register, logout, updateProfile]);
+    refreshAdminSession,
+  }), [user, adminSession, customerUser, authLoading, login, register, logout, updateProfile, refreshAdminSession]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

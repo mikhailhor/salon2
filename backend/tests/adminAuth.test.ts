@@ -12,6 +12,17 @@ class MemoryAdminRepository implements AdminAuthRepository {
   private sequence = 0;
 
   async findAdminByUsername(username: string) { return this.account?.username === username ? this.account : null; }
+  async findAdminById(id: string) { return this.account?.id === id ? this.account : null; }
+  async updateAdminUsername(id: string, username: string) {
+    if (!this.account || this.account.id !== id) throw new Error("missing account");
+    this.account.username = username;
+    return { id, username };
+  }
+  async updateAdminPasswordAndRevokeOtherSessions(id: string, passwordHash: string, exceptTokenHash: string) {
+    if (!this.account || this.account.id !== id) throw new Error("missing account");
+    this.account.passwordHash = passwordHash;
+    for (const [key, session] of this.sessions) if (session.adminId === id && key !== exceptTokenHash) this.sessions.delete(key);
+  }
   async createAdminIfEmpty(username: string, passwordHash: string) {
     if (this.account) return false;
     this.account = { id: "admin-1", username, passwordHash };
@@ -109,6 +120,54 @@ test("first tab can still logout with its CSRF token after a second tab loads it
   assert.match(logout.headers["set-cookie"] as string, /Max-Age=0/);
   const current = await app.inject({ method: "GET", url: "/api/admin/auth/session", headers: { cookie } });
   assert.equal(current.statusCode, 401);
+});
+
+test("administrator account endpoints are self-scoped, CSRF protected, persistent, and support reauthenticated password changes", async (t) => {
+  const { app, repository } = await setup(t);
+  const anonymous = await app.inject({ method: "GET", url: "/api/admin/account" });
+  assert.equal(anonymous.statusCode, 401);
+
+  const login = await app.inject({ method: "POST", url: "/api/admin/auth/login", headers: { origin }, payload: { username: "owner.login", password } });
+  const cookie = (login.headers["set-cookie"] as string).split(";")[0];
+  const csrf = login.json().data.csrfToken as string;
+  const account = await app.inject({ method: "GET", url: "/api/admin/account", headers: { cookie } });
+  assert.equal(account.statusCode, 200);
+  assert.deepEqual(account.json().data, { id: "admin-1", username: "owner.login" });
+  assert.equal(JSON.stringify(account.json()).includes(repository.account!.passwordHash), false);
+
+  const noCsrf = await app.inject({ method: "PATCH", url: "/api/admin/account", headers: { origin, cookie }, payload: { username: "new.owner", currentPassword: password } });
+  assert.equal(noCsrf.statusCode, 403);
+  const triesOtherId = await app.inject({ method: "PATCH", url: "/api/admin/account", headers: { origin, cookie, "x-csrf-token": csrf }, payload: { adminId: "another-admin", username: "new.owner", currentPassword: password } });
+  assert.equal(triesOtherId.statusCode, 400);
+  const wrongCurrentPassword = await app.inject({ method: "PATCH", url: "/api/admin/account", headers: { origin, cookie, "x-csrf-token": csrf }, payload: { username: "new.owner", currentPassword: "incorrect" } });
+  assert.equal(wrongCurrentPassword.statusCode, 401);
+  const updated = await app.inject({ method: "PATCH", url: "/api/admin/account", headers: { origin, cookie, "x-csrf-token": csrf }, payload: { username: " New.Owner ", currentPassword: password } });
+  assert.equal(updated.statusCode, 200);
+  assert.deepEqual(updated.json().data, { id: "admin-1", username: "new.owner" });
+  const refreshedSession = await app.inject({ method: "GET", url: "/api/admin/auth/session", headers: { cookie } });
+  assert.equal(refreshedSession.json().data.admin.username, "new.owner");
+  const otherSessionLogin = await app.inject({ method: "POST", url: "/api/admin/auth/login", headers: { origin }, payload: { username: "new.owner", password } });
+  assert.equal(otherSessionLogin.statusCode, 200);
+  const otherCookie = (otherSessionLogin.headers["set-cookie"] as string).split(";")[0];
+  assert.equal(repository.sessions.size, 2);
+
+  const newPassword = "Another!NewAdminPassword#2030";
+  const mismatch = await app.inject({ method: "POST", url: "/api/admin/account/password", headers: { origin, cookie, "x-csrf-token": csrf }, payload: { currentPassword: password, newPassword, confirmPassword: "different" } });
+  assert.equal(mismatch.statusCode, 400);
+  const wrongPassword = await app.inject({ method: "POST", url: "/api/admin/account/password", headers: { origin, cookie, "x-csrf-token": csrf }, payload: { currentPassword: "incorrect", newPassword, confirmPassword: newPassword } });
+  assert.equal(wrongPassword.statusCode, 401);
+  const weakPassword = await app.inject({ method: "POST", url: "/api/admin/account/password", headers: { origin, cookie, "x-csrf-token": csrf }, payload: { currentPassword: password, newPassword: "weak", confirmPassword: "weak" } });
+  assert.equal(weakPassword.statusCode, 400);
+  const changed = await app.inject({ method: "POST", url: "/api/admin/account/password", headers: { origin, cookie, "x-csrf-token": csrf }, payload: { currentPassword: password, newPassword, confirmPassword: newPassword } });
+  assert.equal(changed.statusCode, 200);
+  assert.equal(repository.account!.passwordHash.includes(newPassword), false);
+  assert.equal(repository.sessions.size, 1);
+  const revokedSession = await app.inject({ method: "GET", url: "/api/admin/auth/session", headers: { cookie: otherCookie } });
+  assert.equal(revokedSession.statusCode, 401);
+  const oldLogin = await app.inject({ method: "POST", url: "/api/admin/auth/login", headers: { origin }, payload: { username: "new.owner", password } });
+  assert.equal(oldLogin.statusCode, 401);
+  const newLogin = await app.inject({ method: "POST", url: "/api/admin/auth/login", headers: { origin }, payload: { username: "new.owner", password: newPassword } });
+  assert.equal(newLogin.statusCode, 200);
 });
 
 test("successful re-login rotates and revokes the previous session token", async () => {
