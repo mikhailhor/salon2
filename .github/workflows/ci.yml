@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-build:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci_runner
+          POSTGRES_PASSWORD: ci_ephemeral_only
+          POSTGRES_DB: salon_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci_runner -d salon_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      # These URLs always point to the disposable PostgreSQL service created above.
+      # Do not replace them with repository secrets or developer database URLs.
+      DATABASE_URL: postgresql://ci_runner:ci_ephemeral_only@localhost:5432/salon_ci?schema=public
+      TEST_DATABASE_URL: postgresql://ci_runner:ci_ephemeral_only@localhost:5432/salon_ci?schema=public
+      PGPASSWORD: ci_ephemeral_only
+      DOTENV_CONFIG_PATH: /dev/null
+    steps:
+      - name: Checkout PR
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            backend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Install backend dependencies
+        run: npm ci
+        working-directory: backend
+
+      - name: Generate Prisma Client
+        run: npm run db:generate
+        working-directory: backend
+
+      - name: Apply initial migration to disposable CI database
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p backend/prisma/ci-initial-migrations
+          cp backend/prisma/migrations/migration_lock.toml backend/prisma/ci-initial-migrations/
+          cp -a backend/prisma/migrations/20261212000000_initial_backend backend/prisma/ci-initial-migrations/
+          cat > backend/prisma/ci-initial.config.ts <<EOF
+          import { defineConfig } from "prisma/config";
+          export default defineConfig({
+            schema: "${GITHUB_WORKSPACE}/backend/prisma/schema.prisma",
+            migrations: { path: "${GITHUB_WORKSPACE}/backend/prisma/ci-initial-migrations" },
+            datasource: { url: process.env.DATABASE_URL },
+          });
+          EOF
+          (cd backend && npx prisma migrate deploy --config prisma/ci-initial.config.ts)
+          rm -rf backend/prisma/ci-initial-migrations backend/prisma/ci-initial.config.ts
+
+      - name: Insert disposable migration-preservation fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -h localhost -U ci_runner -d salon_ci <<'SQL'
+          INSERT INTO "ServiceCategory" ("id", "slug", "nameFa", "nameEn", "descriptionFa", "descriptionEn", "image", "parentId", "sortOrder", "isActive", "priceToman", "priceMaxToman", "durationMinutes", "depositEnabled", "depositType", "depositValue", "updatedAt") VALUES
+            ('ci-preserve-root', 'ci-preserve-root', 'CI preserve root', 'CI preserve root', 'root fixture', 'root fixture', '/ci/root.jpg', NULL, 17, true, NULL, NULL, NULL, false, 'percent', 0, CURRENT_TIMESTAMP),
+            ('ci-preserve-service', 'ci-preserve-service', 'CI preserve service', 'CI preserve service', 'migration fixture', 'migration fixture', '/ci/service.jpg', 'ci-preserve-root', 29, true, 345000, 400000, 90, true, 'percent', 15, CURRENT_TIMESTAMP);
+          INSERT INTO "Specialist" ("id", "name", "nameEn", "role", "bio", "image", "phone", "isActive", "capacityPerSlot", "updatedAt") VALUES
+            ('ci-preserve-specialist', 'CI preserve specialist', 'CI preserve specialist', 'stylist', 'migration fixture', '/ci/specialist.jpg', NULL, true, 2, CURRENT_TIMESTAMP);
+          INSERT INTO "SpecialistCategory" ("specialistId", "categoryId") VALUES ('ci-preserve-specialist', 'ci-preserve-root');
+          INSERT INTO "WorkingHour" ("id", "specialistId", "dayOfWeek", "isWorking", "startMinute", "endMinute") VALUES
+            ('ci-preserve-hours-0', 'ci-preserve-specialist', 0, true, 540, 1140);
+          INSERT INTO "WorkingBreak" ("id", "workingHourId", "startMinute", "endMinute") VALUES
+            ('ci-preserve-break-0', 'ci-preserve-hours-0', 780, 810);
+          INSERT INTO "SpecialistDayOff" ("id", "specialistId", "date") VALUES
+            ('ci-preserve-dayoff-0', 'ci-preserve-specialist', DATE '2035-01-08');
+          INSERT INTO "Holiday" ("date", "label") VALUES (DATE '2035-01-09', 'CI migration fixture holiday');
+          INSERT INTO "SalonSettings" ("id", "depositGlobalEnabled", "depositGlobalType", "depositGlobalValue", "updatedAt") VALUES
+            ('salon', true, 'percent', 20, CURRENT_TIMESTAMP);
+          INSERT INTO "Booking" ("id", "categoryId", "subCategoryId", "serviceId", "specialistId", "date", "jalaliDate", "timeSlot", "startMinute", "durationMinutes", "status", "totalPriceToman", "depositAmountToman", "remainingToman", "paymentStatus", "notes", "customerName", "customerPhone", "updatedAt") VALUES
+            ('ci-preserve-booking', 'ci-preserve-root', 'ci-preserve-service', 'ci-preserve-service', 'ci-preserve-specialist', DATE '2035-01-07', '1413/10/18', '09:00', 540, 90, 'confirmed', 345000, 51750, 293250, 'deposit_paid', 'CI migration preservation fixture', 'CI Customer', '5550100', CURRENT_TIMESTAMP);
+          SQL
+
+      - name: Deploy remaining checked-in migrations to disposable CI database
+        run: npm run db:deploy
+        working-directory: backend
+
+      - name: Frontend tests
+        run: npm test
+
+      - name: Backend tests including PostgreSQL integration
+        run: npm test
+        working-directory: backend
+
+      - name: Root TypeScript check
+        run: npx tsc --noEmit -p tsconfig.json
+
+      - name: Backend TypeScript check
+        run: npx tsc --noEmit -p tsconfig.json
+        working-directory: backend
+
+      - name: Frontend production build
+        run: npm run build
+
+      - name: Backend Prisma Client generation
+        run: npm run db:generate
+        working-directory: backend
+
+      - name: Backend production build
+        run: npm run build
+        working-directory: backend
+
+      - name: Check PR diff whitespace
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: git diff --check "$PR_BASE_SHA...$PR_HEAD_SHA"

@@ -96,14 +96,18 @@ npm test
 npm run build
 ```
 
-The API tests use an in-memory repository with clearly test-only fixtures so they run without credentials or a database. They cover route contracts, price/deposit calculation, unpaid/awaiting-payment state, invalid request rejection, interval overlap, and simultaneous conflicting requests. A real PostgreSQL advisory-lock integration test runs when `TEST_DATABASE_URL` is set; it creates and removes uniquely named test records, so use only a disposable test database. Apply migrations to it before running that test, for example:
+The API tests include in-memory repositories and PostgreSQL integration tests. The PostgreSQL tests require `TEST_DATABASE_URL` and perform writes, so run them only against a disposable test database created for that test run. They cover advisory-lock booking concurrency, the real Prisma admin repository/session lifecycle, and preservation of pre-existing catalog/specialist/schedule/holiday/settings/booking fixtures across the additive admin migration.
+
+The pull-request workflow in `.github/workflows/ci.yml` creates an isolated PostgreSQL 16 service with explicit CI-only `DATABASE_URL` and `TEST_DATABASE_URL`, disables dotenv file loading, deploys the initial checked-in migration with `prisma migrate deploy`, writes temporary preservation fixtures, then deploys the remaining checked-in migrations with `prisma migrate deploy`. It does not run any seed. The integration test asserts the final schema contains only the two additive admin tables beyond the initial application schema and that the pre-migration business fixtures are unchanged.
+
+For a separately-created disposable local test database only, the manual sequence is:
 
 ```sh
 DATABASE_URL="$TEST_DATABASE_URL" npm run db:deploy
 npm test
 ```
 
-No PostgreSQL server or Docker executable was available in the implementation environment, so the real-PostgreSQL integration test was skipped here.
+The local implementation environment has no configured disposable PostgreSQL URL, so PostgreSQL integration tests are skipped locally; the pull-request workflow runs them against its isolated service.
 
 ## Phase A scope / deployment cautions
 
@@ -111,5 +115,4 @@ No PostgreSQL server or Docker executable was available in the implementation en
 - This phase implements authentication only. The existing management UI still uses its current local data until the dependent Phase B API is implemented; do not treat this frontend gate as authorization for any future endpoint. Every new management route must use the reusable server guard and CSRF policy.
 - The unauthenticated guest booking endpoint remains public by design and still has no distributed abuse limiter. Add shared rate limiting before public, high-volume deployment.
 - Do not mark a booking paid or integrate a payment callback without a separately verified payment-provider design. No payment endpoint or gateway is included.
-- The PostgreSQL integration test was not run because no disposable `TEST_DATABASE_URL` was configured. Migration SQL/schema compatibility therefore still needs validation on a confirmed disposable PostgreSQL database before integration.
-- The backend production build depends on Prisma engine download. In this environment that download failed with a TLS connection error; TypeScript checks and backend API tests ran successfully, but a complete Prisma generation/build was not verified.
+- Local PostgreSQL integration and Prisma generation/build have not run in this sandbox because no disposable database is configured and the Prisma engine download failed with TLS. The PR workflow is configured to validate migrations, real PostgreSQL persistence, Prisma generation, and backend build using its isolated service; rely on its actual run result before integration.
