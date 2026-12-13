@@ -56,12 +56,14 @@ export default function AuthModal({ open, onClose, initialMode = "login" }: { op
           )}
           <label className="block">
             <span className="text-xs text-mist">{mode === "login" ? "موبایل یا ایمیل" : "شماره موبایل *"}</span>
-            <input value={phone} onChange={(e) => setPhone(e.target.value)} className="mt-1 w-full rounded-lg border border-white/10 bg-ink-3 p-3 text-sm text-ivory outline-none focus:border-champagne" placeholder="0912..." dir="ltr" />
+            <input value={phone} onChange={(e) => setPhone(e.target.value)} className="mt-1 w-full rounded-lg border border-white/10 bg-ink-3 p-3 text-sm text-ivory outline-none focus:border-champagne" placeholder={mode === "login" ? "0912... یا email@example.com" : "0912..."} dir="ltr" />
           </label>
-          <label className="block">
-            <span className="text-xs text-mist">ایمیل {mode === "register" ? "(اختیاری)" : ""}</span>
-            <input value={email} onChange={(e) => setEmail(e.target.value)} className="mt-1 w-full rounded-lg border border-white/10 bg-ink-3 p-3 text-sm text-ivory outline-none focus:border-champagne" placeholder="email@example.com" dir="ltr" />
-          </label>
+          {mode === "register" && (
+            <label className="block">
+              <span className="text-xs text-mist">ایمیل (اختیاری)</span>
+              <input value={email} onChange={(e) => setEmail(e.target.value)} className="mt-1 w-full rounded-lg border border-white/10 bg-ink-3 p-3 text-sm text-ivory outline-none focus:border-champagne" placeholder="email@example.com" dir="ltr" />
+            </label>
+          )}
           <label className="block">
             <span className="text-xs text-mist">رمز عبور *</span>
             <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="mt-1 w-full rounded-lg border border-white/10 bg-ink-3 p-3 text-sm text-ivory outline-none focus:border-champagne" placeholder="••••••" />
