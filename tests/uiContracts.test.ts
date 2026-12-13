@@ -34,8 +34,17 @@ test("admin and customer panels stay distinct while customer account records are
   assert.match(app, /user\.role !== "customer" \|\| isAdmin/);
   assert.match(dashboard, /canAccessCustomerDashboard\(user\)/);
   assert.match(admin, /const customerRows = customers\.filter\(\(customer\) => customer\.role === "customer"\)/);
+  assert.match(admin, /getCustomerDossier\(selectedId, customers, bookings, history, notifications\)/);
   assert.match(admin, /رزروها و پرداخت‌ها/);
-  assert.match(admin, /موبایل: \{sel\.phone/);
+  assert.match(admin, /موبایل: \{customer\.phone/);
+  assert.match(admin, /بازگشت به فهرست مشتریان/);
+  assert.doesNotMatch(admin, /<CustomerDashboard/);
+  const dossier = read("src/lib/customerDossier.ts");
+  assert.match(dossier, /item\.id === customerId && item\.role === "customer"/);
+  assert.match(dossier, /booking\.customerId === customer\.id/);
+  assert.match(dossier, /entry\.customerId === customer\.id/);
+  assert.match(dossier, /notification\.customerId === customer\.id/);
+  assert.match(dossier, /delete safeCustomer\.password/);
 });
 
 test("all component date selectors use shared Jalali UI, retain ISO values for requests, and render Jalali dates", () => {

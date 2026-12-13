@@ -3,6 +3,7 @@ import { useData } from "@/context/DataContext";
 import { useAuth } from "@/context/AuthContext";
 import { formatToman, formatDuration, toFaDigits, BOOKING_STATUSES } from "@/lib/format";
 import { BOOKING_STATUS_TRANSITIONS, PAYMENT_STATUS_LABELS } from "@/lib/bookingStatus";
+import { getCustomerDossier } from "@/lib/customerDossier";
 import { JalaliDatePicker } from "@/components/ui/JalaliDatePicker";
 import type { ServiceCategory, Specialist, WorkingHour } from "@/types";
 import { formatJalaliDateTime, isoToJalaliDisplay } from "@/lib/jalali";
@@ -659,50 +660,115 @@ function BookingsTab() {
 }
 
 function CustomersTab() {
-  const { customers, bookings, history, addCustomerNote } = useData();
+  const { customers, bookings, history, notifications, categories, specialists, addCustomerNote } = useData();
   const customerRows = customers.filter((customer) => customer.role === "customer");
-  const [selected, setSelected] = useState<string | null>(null);
-  const sel = customerRows.find((customer) => customer.id === selected);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const dossier = selectedId ? getCustomerDossier(selectedId, customers, bookings, history, notifications) : null;
+
+  if (dossier) {
+    const { customer, bookings: customerBookings, history: customerHistory, notifications: customerNotifications } = dossier;
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div><h2 className="font-serif text-xl text-ivory">پرونده مشتری</h2><p className="mt-1 text-xs text-mist">اطلاعات مرتبط با {customer.fullName}</p></div>
+          <button type="button" onClick={() => setSelectedId(null)} className="rounded-full border border-white/10 px-4 py-2 text-xs font-bold text-ivory transition-colors hover:bg-white/5">بازگشت به فهرست مشتریان</button>
+        </div>
+
+        <section aria-labelledby="customer-profile-heading" className="rounded-xl border border-white/10 bg-ink-2 p-4 sm:p-5">
+          <h3 id="customer-profile-heading" className="font-bold text-ivory">اطلاعات و پروفایل</h3>
+          <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-start">
+            {customer.avatar && <img src={customer.avatar} alt={`آواتار ${customer.fullName}`} className="h-16 w-16 rounded-full border border-white/10 object-cover" />}
+            <div className="grid flex-1 gap-2 text-xs text-ivory-2/80 sm:grid-cols-2">
+              <p className="text-base font-bold text-ivory sm:col-span-2">{customer.fullName || `${customer.name} ${customer.familyName || ""}`}</p>
+              <p>موبایل: {customer.phone || "ثبت نشده"}</p>
+              <p>ایمیل: {customer.email || "ثبت نشده"}</p>
+              <p>شناسه مشتری: <span dir="ltr">{customer.id}</span></p>
+              <p>عضویت: {formatJalaliDateTime(customer.createdAt)}</p>
+              {customer.notes && <p className="rounded-lg bg-amber-300/10 p-2 text-amber-200 sm:col-span-2">یادداشت پرونده: {customer.notes}</p>}
+            </div>
+          </div>
+        </section>
+
+        <section aria-labelledby="customer-bookings-heading" className="rounded-xl border border-white/10 bg-ink-2 p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-2"><h3 id="customer-bookings-heading" className="font-bold text-ivory">رزروها و پرداخت‌ها</h3><span className="text-xs text-mist">{customerBookings.length} رزرو</span></div>
+          <div className="mt-3 grid gap-3">
+            {customerBookings.map((booking) => {
+              const serviceId = booking.serviceId || booking.subCategoryId || booking.categoryId;
+              const service = categories.find((category) => category.id === serviceId);
+              const specialist = specialists.find((item) => item.id === booking.specialistId);
+              return (
+                <article key={booking.id} className="rounded-lg border border-white/5 bg-ink-3 p-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div><p className="font-bold text-ivory">{service?.nameFa || "خدمت ثبت‌شده"}</p><p className="mt-1 text-xs text-mist">{isoToJalaliDisplay(booking.date)} · ساعت {booking.timeSlot || "ثبت نشده"} · {specialist?.name || "متخصص ثبت نشده"}</p></div>
+                    <span className={cn("rounded-full border px-2 py-1 text-xs", BOOKING_STATUSES[booking.status]?.color)}>{BOOKING_STATUSES[booking.status]?.label || "ثبت نشده"}</span>
+                  </div>
+                  <div className="mt-3 grid gap-1 text-xs text-ivory-2/80 sm:grid-cols-2">
+                    <p>مدت: {booking.durationMinutes ? formatDuration(booking.durationMinutes) : service?.durationMinutes ? formatDuration(service.durationMinutes) : "ثبت نشده"}</p>
+                    <p>شناسه رزرو: <span dir="ltr">{booking.id}</span></p>
+                    <p>مبلغ کل: {formatToman(booking.totalPrice)}</p>
+                    <p>بیعانه: {formatToman(booking.depositAmount)}</p>
+                    <p>باقی‌مانده: {formatToman(booking.remainingAmount)}</p>
+                    <p>وضعیت پرداخت: {PAYMENT_STATUS_LABELS[booking.paymentStatus]}</p>
+                    {booking.notes && <p className="rounded bg-ink-2 p-2 sm:col-span-2">یادداشت رزرو: {booking.notes}</p>}
+                  </div>
+                </article>
+              );
+            })}
+            {customerBookings.length === 0 && <p className="rounded-lg border border-dashed border-white/10 p-5 text-center text-xs text-mist">رزروی برای این مشتری ثبت نشده است.</p>}
+          </div>
+        </section>
+
+        <section aria-labelledby="customer-history-heading" className="rounded-xl border border-white/10 bg-ink-2 p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-2"><h3 id="customer-history-heading" className="font-bold text-ivory">تاریخچه خدمات</h3><span className="text-xs text-mist">{customerHistory.length} مورد</span></div>
+          <div className="mt-3 grid gap-3">
+            {customerHistory.map((entry) => {
+              const category = categories.find((item) => item.id === entry.categoryId);
+              return <article key={entry.id} className="rounded-lg border border-white/5 bg-ink-3 p-3">
+                <div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-bold text-ivory">{entry.serviceName || category?.nameFa || "خدمت ثبت‌شده"}</p><p className="mt-1 text-xs text-mist">{category?.nameFa ? `${category.nameFa} · ` : ""}{isoToJalaliDisplay(entry.date)} · {entry.specialistName || "متخصص ثبت نشده"}</p></div><span className="rounded-full border border-white/10 px-2 py-1 text-xs text-mist">{entry.status === "completed" ? "تکمیل‌شده" : "در جریان"}</span></div>
+                <p className="mt-2 text-xs text-ivory-2/80">مبلغ پرداخت‌شده: {formatToman(entry.pricePaid)}</p>
+                {entry.description && <p className="mt-2 text-xs leading-6 text-ivory-2/80">{entry.description}</p>}
+                {(entry.beforeImage || entry.afterImage) && <div className="mt-3 grid grid-cols-2 gap-2">
+                  {entry.beforeImage && <div><p className="mb-1 text-[11px] text-mist">قبل</p><img src={entry.beforeImage} alt={`تصویر قبل از خدمت ${entry.serviceName}`} className="aspect-[4/3] w-full rounded-lg object-cover" /></div>}
+                  {entry.afterImage && <div><p className="mb-1 text-[11px] text-mist">بعد</p><img src={entry.afterImage} alt={`تصویر بعد از خدمت ${entry.serviceName}`} className="aspect-[4/3] w-full rounded-lg object-cover" /></div>}
+                </div>}
+              </article>;
+            })}
+            {customerHistory.length === 0 && <p className="rounded-lg border border-dashed border-white/10 p-5 text-center text-xs text-mist">تاریخچه‌ای برای این مشتری ثبت نشده است.</p>}
+          </div>
+        </section>
+
+        <section aria-labelledby="customer-notifications-heading" className="rounded-xl border border-white/10 bg-ink-2 p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-2"><h3 id="customer-notifications-heading" className="font-bold text-ivory">اعلان‌های مشتری</h3><span className="text-xs text-mist">{customerNotifications.length} اعلان</span></div>
+          <div className="mt-3 grid gap-2">
+            {customerNotifications.map((notification) => <article key={notification.id} className="rounded-lg border border-white/5 bg-ink-3 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2"><p className="font-bold text-ivory">{notification.title}</p><span className="text-[11px] text-mist">{notification.read ? "خوانده‌شده" : "خوانده‌نشده"} · {formatJalaliDateTime(notification.createdAt)}</span></div>
+              <p className="mt-1 text-xs leading-6 text-ivory-2/80">{notification.message}</p>
+            </article>)}
+            {customerNotifications.length === 0 && <p className="rounded-lg border border-dashed border-white/10 p-5 text-center text-xs text-mist">اعلانی برای این مشتری ثبت نشده است.</p>}
+          </div>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <h2 className="font-serif text-xl text-ivory">مدیریت مشتریان</h2>
-      <div className="grid gap-2 md:grid-cols-2">
-        {customerRows.map((c) => {
-          const bks = bookings.filter((b) => b.customerId === c.id);
-          return (
-            <div key={c.id} className="rounded-xl border border-white/10 bg-ink-2 p-3">
-              <p className="font-bold text-ivory">{c.fullName} <span className="text-xs text-mist">({c.role})</span></p>
-              <p className="text-xs text-ivory-2/80">{c.phone} {c.email ? `· ${c.email}` : ""}</p>
-              <p className="text-xs text-mist">{bks.length} رزرو · {history.filter((h) => h.customerId === c.id).length} تاریخچه</p>
-              <div className="mt-2 flex gap-1">
-                <button onClick={() => setSelected(c.id)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">پرونده</button>
-                <button onClick={() => { const note = prompt("یادداشت:", c.notes || ""); if (note !== null) addCustomerNote(c.id, note); }} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">یادداشت</button>
-              </div>
+      {customerRows.length === 0 ? <p className="rounded-xl border border-dashed border-white/10 p-8 text-center text-sm text-mist">مشتری‌ای ثبت نشده است.</p> : <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {customerRows.map((customer) => {
+          const bookingCount = bookings.filter((booking) => booking.customerId === customer.id).length;
+          const historyCount = history.filter((entry) => entry.customerId === customer.id).length;
+          return <article key={customer.id} className="rounded-xl border border-white/10 bg-ink-2 p-4">
+            <div className="flex items-center gap-3">
+              {customer.avatar ? <img src={customer.avatar} alt="" className="h-11 w-11 rounded-full object-cover" /> : <span className="flex h-11 w-11 items-center justify-center rounded-full bg-ink-3 font-bold text-champagne">{customer.fullName.slice(0, 1)}</span>}
+              <div className="min-w-0"><p className="truncate font-bold text-ivory">{customer.fullName}</p><p className="truncate text-xs text-mist">{customer.phone || "شماره ثبت نشده"}</p></div>
             </div>
-          );
+            <p className="mt-3 text-xs text-mist">{bookingCount} رزرو · {historyCount} تاریخچه · {notifications.filter((item) => item.customerId === customer.id).length} اعلان</p>
+            <button type="button" onClick={() => setSelectedId(customer.id)} className="mt-3 w-full rounded-full border border-white/10 px-3 py-2 text-xs font-bold text-ivory transition-colors hover:bg-white/5">مشاهده پرونده</button>
+            <button type="button" onClick={() => { const note = prompt("یادداشت:", customer.notes || ""); if (note !== null) addCustomerNote(customer.id, note); }} className="mt-2 w-full rounded-full bg-white/5 px-3 py-2 text-xs text-mist hover:text-ivory">افزودن یادداشت مدیر</button>
+          </article>;
         })}
-      </div>
-      {sel && (
-        <div className="rounded-xl border border-champagne/20 bg-ink-2 p-4">
-          <div className="flex justify-between">
-            <h4 className="font-bold text-ivory">پرونده {sel.fullName}</h4>
-            <button onClick={() => setSelected(null)} className="text-xs text-mist">بستن</button>
-          </div>
-          <div className="mt-2 grid gap-1 text-xs text-mist"><p>موبایل: {sel.phone || "ثبت نشده"}</p><p>ایمیل: {sel.email || "ثبت نشده"}</p><p>عضویت: {formatJalaliDateTime(sel.createdAt)}</p></div>
-          <div className="mt-3 grid gap-2">
-            <p className="text-xs text-ivory">رزروها و پرداخت‌ها:</p>
-            {bookings.filter((b) => b.customerId === sel.id).map((b) => (
-              <div key={b.id} className="rounded bg-ink-3 p-2 text-xs text-ivory"><p>{isoToJalaliDisplay(b.date)} · ساعت {b.timeSlot} · {BOOKING_STATUSES[b.status]?.label || "ثبت نشده"}</p><p className="mt-1 text-mist">مبلغ {formatToman(b.totalPrice)} · بیعانه {formatToman(b.depositAmount)} · باقی‌مانده {formatToman(b.remainingAmount)} · پرداخت: {PAYMENT_STATUS_LABELS[b.paymentStatus]}</p></div>
-            ))}
-            {bookings.every((b) => b.customerId !== sel.id) && <p className="text-xs text-mist">رزروی ثبت نشده</p>}
-            <p className="text-xs text-ivory">تاریخچه:</p>
-            {history.filter((h) => h.customerId === sel.id).map((h) => (
-              <div key={h.id} className="rounded bg-ink-3 p-2 text-xs text-ivory">{h.serviceName} · {isoToJalaliDisplay(h.date)} · {formatToman(h.pricePaid)}</div>
-            ))}
-            {sel.notes && <p className="rounded bg-amber-300/10 p-2 text-xs text-amber-200">یادداشت مدیر: {sel.notes}</p>}
-          </div>
-        </div>
-      )}
+      </div>}
     </div>
   );
 }
