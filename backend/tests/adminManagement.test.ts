@@ -33,7 +33,7 @@ class Settings implements AdminSettingsRepository {
 const booking: AdminBooking = { id: "book-1", customerId: null, categoryId: "cat", subCategoryId: null, serviceId: "service", specialistId: "sp-1", date: "2035-01-02", jalaliDate: "1413/10/12", timeSlot: "09:00", startMinute: 540, durationMinutes: 60, status: "pending", totalPriceToman: 300000, depositAmountToman: 50000, remainingToman: 250000, paymentStatus: "unpaid", notes: null, customerName: "Test customer", customerPhone: "5550100", customerEmail: null, createdAt: "2035-01-01T00:00:00.000Z", updatedAt: "2035-01-01T00:00:00.000Z" };
 class Bookings implements AdminBookingRepository {
   row = { ...booking };
-  async listBookings(query: any) { const rows = [this.row].filter((row) => (!query.status || row.status === query.status) && (!query.date || row.date === query.date) && (!query.specialistId || row.specialistId === query.specialistId)); return { data: rows.slice((query.page - 1) * query.pageSize, query.page * query.pageSize), total: rows.length }; }
+  async listBookings(query: any) { const rows = [this.row].filter((row) => (!query.status || row.status === query.status) && (!query.date || row.date === query.date) && (!query.specialistId || row.specialistId === query.specialistId) && (!query.customerId || row.customerId === query.customerId)); return { data: rows.slice((query.page - 1) * query.pageSize, query.page * query.pageSize), total: rows.length }; }
   async findBooking(id: string) { return id === this.row.id ? { ...this.row } : null; }
   async updateStatus(_id: string, from: any, status: any) { if (this.row.status !== from) return null; this.row = { ...this.row, status }; return { ...this.row }; }
 }
@@ -101,6 +101,29 @@ test("specialist day-off add/remove and settings/holiday APIs validate dates and
   const settings = await app.inject({ method: "PUT", url: "/api/admin/booking-settings", headers, payload: { enabled: true, type: "percent", value: 25 } }); assert.equal(settings.statusCode, 200);
   const invalid = await app.inject({ method: "PUT", url: "/api/admin/booking-settings", headers, payload: { enabled: true, type: "percent", value: 101 } }); assert.equal(invalid.statusCode, 400);
   const read = await app.inject({ method: "GET", url: "/api/admin/holidays", headers }); assert.equal(read.statusCode, 200); assert.equal(read.headers["cache-control"], "no-store");
+});
+
+test("admin booking list scopes results by validated customerId through service and authenticated API", async (t) => {
+  const { app, headers, bookings } = setup(); t.after(() => app.close());
+  bookings.row = { ...booking, customerId: "customer-one" };
+
+  const service = new AdminBookingService(bookings);
+  const serviceResult = await service.list({ customerId: "customer-one", page: 1, pageSize: 10 });
+  assert.deepEqual(serviceResult.data.map((row) => row.id), [booking.id]);
+  await assert.rejects(() => service.list({ customerId: "" }), (error: any) => error.code === "INVALID_CUSTOMER_ID");
+  await assert.rejects(() => service.list({ customerId: "c".repeat(101) }), (error: any) => error.code === "INVALID_CUSTOMER_ID");
+  await assert.rejects(() => service.list({ customerId: "customer-one", unexpected: true }), (error: any) => error.code === "INVALID_BOOKING_FILTER");
+
+  const scoped = await app.inject({ method: "GET", url: "/api/admin/bookings?customerId=customer-one&page=1&pageSize=1", headers });
+  assert.equal(scoped.statusCode, 200);
+  assert.equal(scoped.json().data.total, 1);
+  assert.equal(scoped.json().data.data[0].customerId, "customer-one");
+  const other = await app.inject({ method: "GET", url: "/api/admin/bookings?customerId=customer-two", headers });
+  assert.equal(other.statusCode, 200);
+  assert.equal(other.json().data.total, 0);
+  assert.equal(other.json().data.data.length, 0);
+  assert.equal((await app.inject({ method: "GET", url: "/api/admin/bookings?customerId=", headers })).statusCode, 400);
+  assert.equal((await app.inject({ method: "GET", url: `/api/admin/bookings?customerId=${"c".repeat(101)}`, headers })).statusCode, 400);
 });
 
 test("admin booking list filters/paginates and only permits valid status changes, never payment or amount edits", async (t) => {

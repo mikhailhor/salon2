@@ -5,13 +5,13 @@ import { formatToman, formatDuration, toFaDigits, BOOKING_STATUSES } from "@/lib
 import { BOOKING_STATUS_TRANSITIONS, PAYMENT_STATUS_LABELS } from "@/lib/bookingStatus";
 import { getCustomerDossier } from "@/lib/customerDossier";
 import { JalaliDatePicker } from "@/components/ui/JalaliDatePicker";
-import type { ServiceCategory, Specialist, WorkingHour } from "@/types";
+import type { Booking, ServiceCategory, Specialist, WorkingHour } from "@/types";
 import { formatJalaliDateTime, isoToJalaliDisplay } from "@/lib/jalali";
 import { cn } from "@/utils/cn";
 import { uid } from "@/lib/storage";
 import { itemBelongsToCategory, subCategoriesOf, sortCategories } from "@/lib/categories";
 import { adminAuthRequest } from "@/lib/adminAuthApi";
-import { fromApiCategory, fromApiBooking, listAdminCategories, listAdminSpecialists, listAdminBookings, saveGlobalDeposit, listGlobalHolidays, fromApiSpecialist, toApiCategory, toApiHours } from "@/lib/adminManagementApi";
+import { fromApiCategory, fromApiBooking, listAdminCategories, listAdminSpecialists, listAdminBookings, listAdminCustomerBookings, saveGlobalDeposit, listGlobalHolidays, fromApiSpecialist, toApiCategory, toApiHours } from "@/lib/adminManagementApi";
 
 type Tab = "dashboard" | "categories" | "lookbook" | "bookings" | "customers" | "specialists" | "media" | "cms" | "finance" | "settings" | "audit";
 
@@ -660,10 +660,29 @@ function BookingsTab() {
 }
 
 function CustomersTab() {
-  const { customers, bookings, history, notifications, categories, specialists, addCustomerNote } = useData();
+  const { customers, history, notifications, categories, addCustomerNote } = useData();
   const customerRows = customers.filter((customer) => customer.role === "customer");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const dossier = selectedId ? getCustomerDossier(selectedId, customers, bookings, history, notifications) : null;
+  const [bookingRequest, setBookingRequest] = useState<{ customerId: string | null; data: Booking[]; categories: ServiceCategory[]; specialists: Specialist[]; loading: boolean; error: string | null }>({ customerId: null, data: [], categories: [], specialists: [], loading: false, error: null });
+  const [bookingReloadKey, setBookingReloadKey] = useState(0);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    let active = true;
+    setBookingRequest({ customerId: selectedId, data: [], categories: [], specialists: [], loading: true, error: null });
+    void Promise.all([listAdminCustomerBookings(selectedId), listAdminCategories(), listAdminSpecialists()])
+      .then(([data, postgresCategories, postgresSpecialists]) => { if (active) setBookingRequest({ customerId: selectedId, data, categories: postgresCategories, specialists: postgresSpecialists, loading: false, error: null }); })
+      .catch((error) => { if (active) setBookingRequest({ customerId: selectedId, data: [], categories: [], specialists: [], loading: false, error: error instanceof Error ? error.message : "دریافت پرونده رزروها انجام نشد." }); });
+    return () => { active = false; };
+  }, [selectedId, bookingReloadKey]);
+
+  const bookingRequestMatches = bookingRequest.customerId === selectedId;
+  const isBookingListLoading = Boolean(selectedId && (!bookingRequestMatches || bookingRequest.loading));
+  const bookingListError = bookingRequestMatches ? bookingRequest.error : null;
+  const apiBookings = bookingRequestMatches ? bookingRequest.data : [];
+  const postgresCategories = bookingRequestMatches ? bookingRequest.categories : [];
+  const postgresSpecialists = bookingRequestMatches ? bookingRequest.specialists : [];
+  const dossier = selectedId ? getCustomerDossier(selectedId, customers, apiBookings, history, notifications) : null;
 
   if (dossier) {
     const { customer, bookings: customerBookings, history: customerHistory, notifications: customerNotifications } = dossier;
@@ -690,12 +709,12 @@ function CustomersTab() {
         </section>
 
         <section aria-labelledby="customer-bookings-heading" className="rounded-xl border border-white/10 bg-ink-2 p-4 sm:p-5">
-          <div className="flex items-center justify-between gap-2"><h3 id="customer-bookings-heading" className="font-bold text-ivory">رزروها و پرداخت‌ها</h3><span className="text-xs text-mist">{customerBookings.length} رزرو</span></div>
+          <div className="flex items-center justify-between gap-2"><h3 id="customer-bookings-heading" className="font-bold text-ivory">رزروها و پرداخت‌ها</h3><span className="text-xs text-mist">{isBookingListLoading ? "در حال دریافت…" : bookingListError ? "خطا در دریافت" : `${customerBookings.length} رزرو`}</span></div>
           <div className="mt-3 grid gap-3">
+            {isBookingListLoading ? <p role="status" className="rounded-lg border border-dashed border-white/10 p-5 text-center text-xs text-mist">در حال دریافت رزروها از سامانه مدیریت…</p> : bookingListError ? <div role="alert" className="rounded-lg border border-red-300/20 bg-red-300/5 p-4 text-xs text-red-200"><p>رزروهای این مشتری از سامانه مدیریت دریافت نشدند.</p><button type="button" onClick={() => { setBookingRequest({ customerId: customer.id, data: [], categories: [], specialists: [], loading: true, error: null }); setBookingReloadKey((key) => key + 1); }} className="mt-3 rounded-full border border-red-200/20 px-3 py-1.5 font-bold hover:bg-red-200/5">تلاش دوباره</button></div> : <>
             {customerBookings.map((booking) => {
-              const serviceId = booking.serviceId || booking.subCategoryId || booking.categoryId;
-              const service = categories.find((category) => category.id === serviceId);
-              const specialist = specialists.find((item) => item.id === booking.specialistId);
+              const service = postgresCategories.find((category) => category.id === booking.serviceId);
+              const specialist = postgresSpecialists.find((item) => item.id === booking.specialistId);
               return (
                 <article key={booking.id} className="rounded-lg border border-white/5 bg-ink-3 p-3">
                   <div className="flex flex-wrap items-start justify-between gap-2">
@@ -715,6 +734,7 @@ function CustomersTab() {
               );
             })}
             {customerBookings.length === 0 && <p className="rounded-lg border border-dashed border-white/10 p-5 text-center text-xs text-mist">رزروی برای این مشتری ثبت نشده است.</p>}
+            </>}
           </div>
         </section>
 
@@ -756,14 +776,14 @@ function CustomersTab() {
       <h2 className="font-serif text-xl text-ivory">مدیریت مشتریان</h2>
       {customerRows.length === 0 ? <p className="rounded-xl border border-dashed border-white/10 p-8 text-center text-sm text-mist">مشتری‌ای ثبت نشده است.</p> : <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {customerRows.map((customer) => {
-          const bookingCount = bookings.filter((booking) => booking.customerId === customer.id).length;
           const historyCount = history.filter((entry) => entry.customerId === customer.id).length;
           return <article key={customer.id} className="rounded-xl border border-white/10 bg-ink-2 p-4">
             <div className="flex items-center gap-3">
               {customer.avatar ? <img src={customer.avatar} alt="" className="h-11 w-11 rounded-full object-cover" /> : <span className="flex h-11 w-11 items-center justify-center rounded-full bg-ink-3 font-bold text-champagne">{customer.fullName.slice(0, 1)}</span>}
               <div className="min-w-0"><p className="truncate font-bold text-ivory">{customer.fullName}</p><p className="truncate text-xs text-mist">{customer.phone || "شماره ثبت نشده"}</p></div>
             </div>
-            <p className="mt-3 text-xs text-mist">{bookingCount} رزرو · {historyCount} تاریخچه · {notifications.filter((item) => item.customerId === customer.id).length} اعلان</p>
+            <p className="mt-3 text-xs text-mist">{historyCount} تاریخچه · {notifications.filter((item) => item.customerId === customer.id).length} اعلان</p>
+            <p className="mt-1 text-[11px] text-mist/70">رزروهای PostgreSQL پس از بازکردن پرونده دریافت می‌شوند.</p>
             <button type="button" onClick={() => setSelectedId(customer.id)} className="mt-3 w-full rounded-full border border-white/10 px-3 py-2 text-xs font-bold text-ivory transition-colors hover:bg-white/5">مشاهده پرونده</button>
             <button type="button" onClick={() => { const note = prompt("یادداشت:", customer.notes || ""); if (note !== null) addCustomerNote(customer.id, note); }} className="mt-2 w-full rounded-full bg-white/5 px-3 py-2 text-xs text-mist hover:text-ivory">افزودن یادداشت مدیر</button>
           </article>;

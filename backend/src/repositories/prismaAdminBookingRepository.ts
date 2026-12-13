@@ -11,11 +11,12 @@ function map(row: any): AdminBooking {
 }
 export class PrismaAdminBookingRepository implements AdminBookingRepository {
   constructor(private readonly prisma: PrismaClientLike) {}
-  async listBookings(query: { page: number; pageSize: number; date?: string; status?: BookingStatus; specialistId?: string }) {
+  async listBookings(query: { page: number; pageSize: number; date?: string; status?: BookingStatus; specialistId?: string; customerId?: string }) {
     const where: Record<string, unknown> = {};
     if (query.date) where.date = new Date(`${query.date}T00:00:00.000Z`);
     if (query.status) where.status = query.status;
     if (query.specialistId) where.specialistId = query.specialistId;
+    if (query.customerId) where.customerId = query.customerId;
     const [rows, total] = await Promise.all([
       this.prisma.booking.findMany({ where, orderBy: [{ date: "desc" }, { timeSlot: "asc" }, { id: "asc" }], skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
       this.prisma.booking.count({ where }),
