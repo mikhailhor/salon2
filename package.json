@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently --kill-others --names frontend,backend --prefix-colors cyan,green \"npm:dev:frontend\" \"npm:dev:backend\"",
-    "dev:frontend": "vite --host 0.0.0.0 --port 5173 --strictPort",
+    "dev:frontend": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "dev:backend": "npm --prefix backend run dev",
     "build": "vite build",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
