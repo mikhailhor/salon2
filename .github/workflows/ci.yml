@@ -106,8 +106,24 @@ jobs:
         run: npm test
 
       - name: Backend tests including PostgreSQL integration
-        run: npm test
+        shell: bash
         working-directory: backend
+        run: |
+          set +e
+          npm test > "$RUNNER_TEMP/backend-test-output.log" 2>&1
+          result=$?
+          set -e
+          if [ "$result" -ne 0 ]; then
+            # Publish only test names/locations as annotations; assertion output may
+            # contain generated session/CSRF test values and is kept out of CI logs.
+            awk '
+              /^not ok / { print "::error title=Backend test failure::" substr($0, 8) }
+              /^  location:/ { print "::error title=Backend test location::" $0 }
+              /^  failureType:/ { print "::error title=Backend test failure type::" $0 }
+            ' "$RUNNER_TEMP/backend-test-output.log"
+            exit "$result"
+          fi
+          cat "$RUNNER_TEMP/backend-test-output.log"
 
       - name: Root TypeScript check
         run: npx tsc --noEmit -p tsconfig.json
