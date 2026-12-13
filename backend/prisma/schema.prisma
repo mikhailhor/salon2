@@ -143,6 +143,26 @@ model SalonSettings {
   updatedAt             DateTime    @updatedAt @db.Timestamptz(3)
 }
 
+model AdminAccount {
+  id           String         @id @default(cuid())
+  username     String         @unique
+  passwordHash String
+  createdAt    DateTime       @default(now()) @db.Timestamptz(3)
+  sessions     AdminSession[]
+}
+
+model AdminSession {
+  id        String       @id @default(cuid())
+  adminId   String
+  tokenHash String       @unique
+  expiresAt DateTime     @db.Timestamptz(3)
+  createdAt DateTime     @default(now()) @db.Timestamptz(3)
+  admin     AdminAccount @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId, expiresAt])
+  @@index([expiresAt])
+}
+
 model Booking {
   id                 String        @id @default(cuid())
   customerId         String?
