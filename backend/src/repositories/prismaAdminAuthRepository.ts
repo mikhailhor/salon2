@@ -13,7 +13,7 @@ export class PrismaAdminAuthRepository implements AdminAuthRepository {
     return this.prisma.$transaction(async (tx) => {
       // Serialize bootstrap attempts across processes. The unique username constraint
       // remains an independent last line of defense.
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(728341922)`;
+      await tx.$queryRaw`WITH lock AS MATERIALIZED (SELECT pg_advisory_xact_lock(728341922)) SELECT 1::integer FROM lock`;
       const existing = await tx.adminAccount.findFirst({ select: { id: true } });
       if (existing) return false;
       await tx.adminAccount.create({ data: { username, passwordHash } });

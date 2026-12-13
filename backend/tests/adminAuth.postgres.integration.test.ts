@@ -77,7 +77,7 @@ test("PostgreSQL Prisma admin repository persists bootstrap/session lifecycle an
   assert.equal("csrfHash" in storedSession, false);
   assert.equal(JSON.stringify(storedSession).includes(rawToken), false);
   const persistedCsrfColumn = await prisma.$queryRaw`
-    SELECT column_name FROM information_schema.columns
+    SELECT column_name::text AS column_name FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'AdminSession' AND column_name ILIKE '%csrf%'
   ` as Array<{ column_name: string }>;
   assert.deepEqual(persistedCsrfColumn, []);
@@ -131,7 +131,7 @@ test("PostgreSQL additive migration adds only admin tables and leaves pre-existi
   assert.doesNotMatch(additiveSql, /\b(?:ALTER TABLE|DROP TABLE|TRUNCATE|UPDATE|DELETE FROM)\b/i);
 
   const initialTables = await prisma.$queryRaw`
-    SELECT table_name FROM information_schema.tables
+    SELECT table_name::text AS table_name FROM information_schema.tables
     WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name <> '_prisma_migrations'
     ORDER BY table_name
   ` as Array<{ table_name: string }>;
