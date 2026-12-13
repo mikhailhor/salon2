@@ -79,7 +79,7 @@ test("PostgreSQL admin management persists specialists, schedules, holidays, set
   await prisma.booking.create({ data: { id: secondBookingId, customerId, categoryId: root.id, subCategoryId: service.id, serviceId: service.id, specialistId: specialist.id, date: new Date("2098-11-19T00:00:00.000Z"), jalaliDate: "1477/08/28", timeSlot: "10:00", startMinute: 600, durationMinutes: 90, status: "completed", totalPriceToman: 480_000, depositAmountToman: 80_000, remainingToman: 400_000, paymentStatus: "paid", customerName: `CI Customer ${suffix}`, customerPhone: "5550100" } });
   await prisma.booking.create({ data: { id: otherBookingId, customerId: otherCustomerId, categoryId: root.id, serviceId: service.id, specialistId: specialist.id, date: new Date("2098-11-20T00:00:00.000Z"), jalaliDate: "1477/08/29", timeSlot: "11:00", startMinute: 660, durationMinutes: 60, status: "pending", totalPriceToman: 999_000, depositAmountToman: 99_000, remainingToman: 900_000, paymentStatus: "unpaid", customerName: `Other CI Customer ${suffix}`, customerPhone: "5550101" } });
   const listed = await bookings.list({ page: 1, pageSize: 1, status: "pending", specialistId: specialist.id, customerId });
-  assert.equal(listed.total, 2); assert.equal(listed.data[0].id, bookingId);
+  assert.equal(listed.total, 1); assert.equal(listed.data[0].id, bookingId);
   assert.equal((await bookings.get(bookingId)).customerPhone, "5550100");
   const customerPageOne = await bookings.list({ page: 1, pageSize: 1, customerId });
   const customerPageTwo = await bookings.list({ page: 2, pageSize: 1, customerId });
