@@ -24,10 +24,14 @@ export class PrismaAdminBookingRepository implements AdminBookingRepository {
     return { data: rows.map(map), total };
   }
   async findBooking(id: string) { const row = await this.prisma.booking.findUnique({ where: { id } }); return row ? map(row) : null; }
-  async updateStatus(id: string, from: BookingStatus, status: BookingStatus) {
-    const result = await this.prisma.booking.updateMany({ where: { id, status: from }, data: { status } });
-    if (result.count !== 1) return null;
-    const row = await this.prisma.booking.findUnique({ where: { id } });
-    return row ? map(row) : null;
+  async updateStatus(id: string, from: BookingStatus, status: BookingStatus, actorAdminId?: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const result = await tx.booking.updateMany({ where: { id, status: from }, data: { status } });
+      if (result.count !== 1) return null;
+      const row = await tx.booking.findUnique({ where: { id } });
+      if (!row) return null;
+      await tx.activityLog.create({ data: { actorType: actorAdminId ? "admin" : "system", actorAdminId: actorAdminId ?? null, action: "status_change", entity: "booking", entityId: id, detail: `${from}->${status}` } });
+      return map(row);
+    });
   }
 }

@@ -6,6 +6,7 @@ export interface PrismaDelegate {
   findFirst(args: any): Promise<any | null>;
   create(args: any): Promise<any>;
   update(args: any): Promise<any>;
+  delete(args: any): Promise<any>;
   updateMany(args: any): Promise<{ count: number }>;
   createMany(args: any): Promise<{ count: number }>;
   deleteMany(args: any): Promise<{ count: number }>;
@@ -27,6 +28,21 @@ export interface PrismaClientLike {
   booking: PrismaDelegate;
   adminAccount: PrismaDelegate;
   adminSession: PrismaDelegate;
+  customerProfile: PrismaDelegate;
+  customerCredential: PrismaDelegate;
+  customerSession: PrismaDelegate;
+  customerPreference: PrismaDelegate;
+  customerServiceHistory: PrismaDelegate;
+  customerNotification: PrismaDelegate;
+  siteConfiguration: PrismaDelegate;
+  sitePhone: PrismaDelegate;
+  siteSocialLink: PrismaDelegate;
+  cmsSection: PrismaDelegate;
+  cmsHero: PrismaDelegate;
+  lookbookEntry: PrismaDelegate;
+  mediaAsset: PrismaDelegate;
+  mediaUsage: PrismaDelegate;
+  activityLog: PrismaDelegate;
   $queryRaw(strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown>;
   $executeRaw(strings: TemplateStringsArray, ...values: unknown[]): Promise<number>;
   $transaction<T>(

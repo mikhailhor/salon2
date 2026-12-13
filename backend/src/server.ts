@@ -14,6 +14,9 @@ import { AdminSettingsService } from "./services/adminSettingsService.js";
 import { AdminBookingService } from "./services/adminBookingService.js";
 import { AdminReportService } from "./services/adminReportService.js";
 import { SalonService } from "./services/salonService.js";
+import { CustomerAuthService } from "./services/customerAuthService.js";
+import { LocalMediaStorageService } from "./services/mediaStorageService.js";
+import { PersistentDataService } from "./services/persistentDataService.js";
 
 const port = Number(process.env.PORT ?? 4000);
 const host = process.env.HOST ?? "127.0.0.1";
@@ -28,6 +31,8 @@ const adminSpecialists = new AdminSpecialistService(new PrismaAdminSpecialistRep
 const adminSettings = new AdminSettingsService(new PrismaAdminSettingsRepository(prisma));
 const adminBookings = new AdminBookingService(new PrismaAdminBookingRepository(prisma));
 const adminReports = new AdminReportService(new PrismaAdminReportRepository(prisma));
+const customerAuth = new CustomerAuthService(prisma);
+const persistentData = new PersistentDataService(prisma, new LocalMediaStorageService());
 let bootstrapUsername = process.env.ADMIN_BOOTSTRAP_USERNAME;
 let bootstrapPassword = process.env.ADMIN_BOOTSTRAP_PASSWORD;
 if (Boolean(bootstrapUsername) !== Boolean(bootstrapPassword)) {
@@ -44,6 +49,7 @@ if (bootstrapUsername && bootstrapPassword) {
   }
 }
 const allowedAdminOrigins = (process.env.ADMIN_ALLOWED_ORIGINS ?? "").split(",").map((origin) => origin.trim()).filter(Boolean);
+const allowedCustomerOrigins = (process.env.CUSTOMER_ALLOWED_ORIGINS ?? process.env.ADMIN_ALLOWED_ORIGINS ?? "").split(",").map((origin) => origin.trim()).filter(Boolean);
 const app = buildApp(salonService, {
   logger: { redact: ["req.headers.cookie", "req.headers.authorization", "req.headers.x-csrf-token", "req.body.password", "req.body", "res.headers.set-cookie"] },
   adminAuth,
@@ -52,7 +58,10 @@ const app = buildApp(salonService, {
   adminSettings,
   adminBookings,
   adminReports,
+  customerAuth,
+  persistentData,
   allowedAdminOrigins,
+  allowedCustomerOrigins,
 });
 
 async function shutdown(signal: string) {
