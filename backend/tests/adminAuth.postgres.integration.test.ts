@@ -114,6 +114,103 @@ test("PostgreSQL Prisma admin repository persists bootstrap/session lifecycle an
   assert.equal(await repository.findSessionByTokenHash(expiringHash), null);
 });
 
+test("PostgreSQL persists authenticated administrator profile/password changes and revokes only other sessions", { skip: !testDatabaseUrl }, async (t) => {
+  const prisma = await createPrismaClient(testDatabaseUrl!) as PrismaClientLike;
+  const repository = new PrismaAdminAuthRepository(prisma);
+  const auth = new AdminAuthService(repository);
+  let app: ReturnType<typeof buildApp> | undefined;
+  const suffix = randomUUID();
+  const initialUsername = `ci-profile-${suffix}`;
+  const updatedUsername = `ci-account-${suffix}`;
+  const oldPassword = `Ci-${randomBytes(24).toString("hex")}!`;
+  const newPassword = `Changed-${randomBytes(24).toString("hex")}!`;
+  let adminId: string | undefined;
+
+  t.after(async () => {
+    await app?.close();
+    if (adminId) await prisma.adminAccount.deleteMany({ where: { id: adminId } });
+    await prisma.$disconnect();
+  });
+
+  assert.equal(await auth.bootstrap(initialUsername, oldPassword), true);
+  const account = await repository.findAdminByUsername(initialUsername);
+  assert.ok(account);
+  adminId = account.id;
+  const originalPasswordHash = account.passwordHash;
+
+  app = buildApp(new SalonService({} as never), {
+    adminAuth: auth,
+    allowedAdminOrigins: [origin],
+    production: true,
+  });
+
+  const firstLogin = await app.inject({
+    method: "POST", url: "/api/admin/auth/login", headers: { origin },
+    payload: { username: initialUsername, password: oldPassword },
+  });
+  assert.equal(firstLogin.statusCode, 200);
+  const firstCookie = (firstLogin.headers["set-cookie"] as string).split(";")[0];
+  const firstToken = firstCookie.match(/linda_admin_session=([^;]+)/)?.[1];
+  assert.ok(firstToken);
+  const firstCsrf = firstLogin.json().data.csrfToken as string;
+
+  const otherLogin = await app.inject({
+    method: "POST", url: "/api/admin/auth/login", headers: { origin },
+    payload: { username: initialUsername, password: oldPassword },
+  });
+  assert.equal(otherLogin.statusCode, 200);
+  const otherCookie = (otherLogin.headers["set-cookie"] as string).split(";")[0];
+  const otherToken = otherCookie.match(/linda_admin_session=([^;]+)/)?.[1];
+  assert.ok(otherToken);
+  const otherTokenHash = hashSecret(otherToken);
+  const sessionsBefore = await prisma.adminSession.findMany({ where: { adminId }, select: { tokenHash: true } });
+  assert.equal(sessionsBefore.length, 2);
+
+  const accountResponse = await app.inject({ method: "GET", url: "/api/admin/account", headers: { cookie: firstCookie } });
+  assert.equal(accountResponse.statusCode, 200);
+  assert.deepEqual(accountResponse.json().data, { id: adminId, username: initialUsername });
+  assert.equal(JSON.stringify(accountResponse.json()).includes(originalPasswordHash), false);
+
+  const renamed = await app.inject({
+    method: "PATCH", url: "/api/admin/account", headers: { origin, cookie: firstCookie, "x-csrf-token": firstCsrf },
+    payload: { username: updatedUsername, currentPassword: oldPassword },
+  });
+  assert.equal(renamed.statusCode, 200);
+  assert.deepEqual(renamed.json().data, { id: adminId, username: updatedUsername });
+  const persistedAfterRename = await prisma.adminAccount.findUnique({ where: { id: adminId }, select: { id: true, username: true, passwordHash: true } });
+  assert.ok(persistedAfterRename);
+  assert.equal(persistedAfterRename.username, updatedUsername);
+  assert.equal(persistedAfterRename.passwordHash, originalPasswordHash);
+  assert.equal(await repository.findAdminByUsername(initialUsername), null);
+  assert.equal((await app.inject({ method: "GET", url: "/api/admin/account", headers: { cookie: firstCookie } })).json().data.username, updatedUsername);
+
+  const changedPassword = await app.inject({
+    method: "POST", url: "/api/admin/account/password", headers: { origin, cookie: firstCookie, "x-csrf-token": firstCsrf },
+    payload: { currentPassword: oldPassword, newPassword, confirmPassword: newPassword },
+  });
+  assert.equal(changedPassword.statusCode, 200);
+  const persistedAfterPasswordChange = await prisma.adminAccount.findUnique({ where: { id: adminId }, select: { id: true, username: true, passwordHash: true } });
+  assert.ok(persistedAfterPasswordChange);
+  assert.equal(persistedAfterPasswordChange.username, updatedUsername);
+  assert.notEqual(persistedAfterPasswordChange.passwordHash, originalPasswordHash);
+  assert.equal(persistedAfterPasswordChange.passwordHash.includes(oldPassword), false);
+  assert.equal(persistedAfterPasswordChange.passwordHash.includes(newPassword), false);
+
+  const currentSession = await prisma.adminSession.findUnique({ where: { tokenHash: hashSecret(firstToken) } });
+  assert.ok(currentSession, "the session that performed the password change remains active");
+  const remainingSessions = await prisma.adminSession.findMany({ where: { adminId }, select: { tokenHash: true } });
+  assert.deepEqual(remainingSessions.map((session) => session.tokenHash), [hashSecret(firstToken)]);
+  assert.equal(await prisma.adminSession.findUnique({ where: { tokenHash: otherTokenHash } }), null);
+  assert.equal((await app.inject({ method: "GET", url: "/api/admin/auth/session", headers: { cookie: firstCookie } })).statusCode, 200);
+  assert.equal((await app.inject({ method: "GET", url: "/api/admin/auth/session", headers: { cookie: otherCookie } })).statusCode, 401);
+
+  assert.equal(await auth.login(updatedUsername, oldPassword, "ci-profile-check"), null);
+  const validNewPasswordLogin = await auth.login(updatedUsername, newPassword, "ci-profile-check");
+  assert.ok(validNewPasswordLogin, "the new password authenticates against the persisted PostgreSQL hash");
+  assert.equal(validNewPasswordLogin.auth.admin.id, adminId);
+  assert.equal(validNewPasswordLogin.auth.admin.username, updatedUsername);
+});
+
 test("PostgreSQL additive migration adds only admin tables and leaves pre-existing business fixtures unchanged", { skip: !testDatabaseUrl }, async (t) => {
   const prisma = await createPrismaClient(testDatabaseUrl!) as PrismaClientLike;
   t.after(async () => {
