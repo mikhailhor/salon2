@@ -117,7 +117,7 @@ test("PostgreSQL customer accounts, history privacy, CMS/Lookbook media dependen
   assert.equal(secondHistory.statusCode, 200);
   assert.equal(secondHistory.json().data.length, 0);
   const ownerImage = await app.inject({ method: "GET", url: `/api/customer/history/${historyId}/media/before`, headers: { cookie: firstLoginCookie } });
-  assert.equal(ownerImage.statusCode, 200);
+  assert.equal(ownerImage.statusCode, 200, "history owner must be able to retrieve private media");
   assert.equal(ownerImage.rawPayload.equals(jpeg), true);
   assert.equal((await app.inject({ method: "GET", url: `/api/customer/history/${historyId}/media/before`, headers: { cookie: second.cookie } })).statusCode, 404);
   assert.equal((await app.inject({ method: "GET", url: `/api/media/${historyImage}` })).statusCode, 404);
