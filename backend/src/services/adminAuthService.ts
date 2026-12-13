@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 
 function deriveScrypt(password: string, salt: Buffer, length: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -14,13 +14,12 @@ const LOGIN_MAX_ATTEMPTS = 8;
 const SCRYPT_OPTIONS = { N: 32_768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 
 export interface AdminAccount { id: string; username: string; passwordHash: string }
-export interface AdminSession { id: string; adminId: string; tokenHash: string; csrfHash: string; expiresAt: Date }
+export interface AdminSession { id: string; adminId: string; tokenHash: string; expiresAt: Date }
 export interface AdminAuthRepository {
   findAdminByUsername(username: string): Promise<AdminAccount | null>;
   createAdminIfEmpty(username: string, passwordHash: string): Promise<boolean>;
   createSession(input: Omit<AdminSession, "id">): Promise<void>;
   findSessionByTokenHash(tokenHash: string): Promise<(AdminSession & { admin: Pick<AdminAccount, "id" | "username"> }) | null>;
-  updateSessionCsrf(sessionId: string, csrfHash: string): Promise<void>;
   deleteSessionByTokenHash(tokenHash: string): Promise<void>;
   deleteExpiredSessions(now: Date): Promise<void>;
 }
@@ -58,6 +57,10 @@ async function verifyPassword(password: string, encoded: string): Promise<boolea
 
 function newOpaqueToken(): string { return randomBytes(32).toString("base64url"); }
 
+function csrfForSession(rawToken: string): string {
+  return createHmac("sha256", rawToken).update("salon-admin-csrf-v1", "utf8").digest("base64url");
+}
+
 export class AdminAuthService {
   private readonly failedLogins = new Map<string, { count: number; expiresAt: number }>();
   private readonly dummyPasswordHash = hashPassword(randomBytes(32).toString("hex"));
@@ -73,26 +76,28 @@ export class AdminAuthService {
   }
 
   async login(username: string, password: string, remoteAddress: string, previousToken?: string): Promise<{ auth: AuthenticatedAdmin; rawToken: string } | null> {
+    const normalizedUsername = username.trim().toLowerCase();
+    const limiterKey = JSON.stringify([remoteAddress, normalizedUsername]);
     const nowMs = this.now().getTime();
-    const attempts = this.failedLogins.get(remoteAddress);
+    const attempts = this.failedLogins.get(limiterKey);
     if (attempts && attempts.expiresAt > nowMs && attempts.count >= LOGIN_MAX_ATTEMPTS) throw new Error("RATE_LIMITED");
-    if (attempts && attempts.expiresAt <= nowMs) this.failedLogins.delete(remoteAddress);
-    if (!this.failedLogins.has(remoteAddress) && this.failedLogins.size >= 10_000) {
+    if (attempts && attempts.expiresAt <= nowMs) this.failedLogins.delete(limiterKey);
+    if (!this.failedLogins.has(limiterKey) && this.failedLogins.size >= 10_000) {
       for (const [key, value] of this.failedLogins) if (value.expiresAt <= nowMs) this.failedLogins.delete(key);
       if (this.failedLogins.size >= 10_000) throw new Error("RATE_LIMITED");
     }
 
-    const account = await this.repository.findAdminByUsername(username.trim().toLowerCase());
+    const account = await this.repository.findAdminByUsername(normalizedUsername);
     const matches = await verifyPassword(password, account?.passwordHash ?? await this.dummyPasswordHash);
     if (!account || !matches) {
-      const current = this.failedLogins.get(remoteAddress);
-      this.failedLogins.set(remoteAddress, {
+      const current = this.failedLogins.get(limiterKey);
+      this.failedLogins.set(limiterKey, {
         count: (current?.expiresAt && current.expiresAt > nowMs ? current.count : 0) + 1,
         expiresAt: nowMs + LOGIN_WINDOW_MS,
       });
       return null;
     }
-    this.failedLogins.delete(remoteAddress);
+    this.failedLogins.delete(limiterKey);
 
     // Every successful login issues a fresh high-entropy credential. If the browser
     // supplied an older one, revoke it before creating the replacement.
@@ -100,12 +105,11 @@ export class AdminAuthService {
     const issuedAt = this.now();
     const expiresAt = new Date(issuedAt.getTime() + SESSION_TTL_MS);
     const rawToken = newOpaqueToken();
-    const csrfToken = newOpaqueToken();
+    const csrfToken = csrfForSession(rawToken);
     await this.repository.deleteExpiredSessions(issuedAt);
     await this.repository.createSession({
       adminId: account.id,
       tokenHash: hashSecret(rawToken),
-      csrfHash: hashSecret(csrfToken),
       expiresAt,
     });
     return {
@@ -131,8 +135,7 @@ export class AdminAuthService {
       if (session) await this.repository.deleteSessionByTokenHash(session.tokenHash);
       return null;
     }
-    const csrfToken = newOpaqueToken();
-    await this.repository.updateSessionCsrf(session.id, hashSecret(csrfToken));
+    const csrfToken = csrfForSession(rawToken);
     return {
       admin: session.admin,
       csrfToken,
@@ -144,9 +147,10 @@ export class AdminAuthService {
     if (!rawToken || !csrfToken || csrfToken.length > 200) return false;
     const session = await this.repository.findSessionByTokenHash(hashSecret(rawToken));
     if (!session || session.expiresAt <= this.now()) return false;
-    const expected = Buffer.from(session.csrfHash, "hex");
-    const actual = Buffer.from(hashSecret(csrfToken), "hex");
-    return expected.length === actual.length && timingSafeEqual(expected, actual);
+    if (!/^[A-Za-z0-9_-]{43}$/.test(csrfToken)) return false;
+    const expected = Buffer.from(csrfForSession(rawToken), "ascii");
+    const actual = Buffer.from(csrfToken, "ascii");
+    return timingSafeEqual(expected, actual);
   }
 
   async logout(rawToken?: string): Promise<void> {

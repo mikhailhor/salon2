@@ -32,10 +32,6 @@ export class PrismaAdminAuthRepository implements AdminAuthRepository {
     });
   }
 
-  async updateSessionCsrf(sessionId: string, csrfHash: string): Promise<void> {
-    await this.prisma.adminSession.update({ where: { id: sessionId }, data: { csrfHash } });
-  }
-
   async deleteSessionByTokenHash(tokenHash: string): Promise<void> {
     await this.prisma.adminSession.deleteMany({ where: { tokenHash } });
   }

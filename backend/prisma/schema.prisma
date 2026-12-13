@@ -155,7 +155,6 @@ model AdminSession {
   id        String       @id @default(cuid())
   adminId   String
   tokenHash String       @unique
-  csrfHash  String
   expiresAt DateTime     @db.Timestamptz(3)
   createdAt DateTime     @default(now()) @db.Timestamptz(3)
   admin     AdminAccount @relation(fields: [adminId], references: [id], onDelete: Cascade)

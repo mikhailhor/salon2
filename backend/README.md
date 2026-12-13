@@ -22,7 +22,7 @@ npm run db:seed
 npm run dev
 ```
 
-The API listens on port `4000`; the checked-in local example binds to `127.0.0.1`. `GET /health` checks the database connection. To stop PostgreSQL, run `docker compose down`; its named volume remains. To remove the local database volume deliberately, run `docker compose down -v` (this deletes local database data). Do not apply migrations to a database until its identity and disposable/production role are confirmed.
+The API listens on port `4000` and defaults to loopback (`HOST=127.0.0.1`). External network binding is available only when explicitly configured with `HOST=0.0.0.0`. `GET /health` checks the database connection. To stop PostgreSQL, run `docker compose down`; its named volume remains. To remove the local database volume deliberately, run `docker compose down -v` (this deletes local database data). Do not apply migrations to a database until its identity and disposable/production role are confirmed.
 
 Admin sign-in requires runtime-only `ADMIN_BOOTSTRAP_USERNAME`, `ADMIN_BOOTSTRAP_PASSWORD`, and `ADMIN_ALLOWED_ORIGINS` configuration. The bootstrap username must be 3–64 lowercase letters/digits/dot/underscore/hyphen after normalization; the password must be at least 16 characters with at least 8 distinct characters. Set `ADMIN_ALLOWED_ORIGINS` to a comma-separated list of exact origins (scheme + host + optional port; no paths or wildcards), e.g. the exact local frontend origin used by your browser. Never commit these values or put a bootstrap password in source control. On startup, the backend creates the initial account only if none exists; the password is hashed with Node scrypt before storage. The bootstrap variables are removed from the running process environment after the attempt. Remove them from the deployment environment after initial provisioning; subsequent starts do not change an existing account. A missing origin allowlist fails closed for login and admin mutations.
 
@@ -32,7 +32,7 @@ The checked-in `20261213000000_admin_auth` migration is additive: it creates onl
 
 ### Admin authentication
 
-Administrator passwords are hashed with Node’s memory-hard `scrypt` (N=32768, r=8, p=1, random per-password salt); no password or client-side role grants administrator access. Session credentials are 32-byte cryptographically random tokens delivered only in an HttpOnly cookie. PostgreSQL stores only SHA-256 hashes of session and CSRF tokens; sessions expire after eight hours, are rotated at login, and are revoked at logout. State-changing admin routes can use the reusable `createAdminGuard` with exact-Origin and CSRF checks. Login permits eight failed attempts per remote address per 15-minute window in this single process; use a shared limiter/store before multi-instance deployment. No CORS wildcard is enabled.
+Administrator passwords are hashed with Node’s memory-hard `scrypt` (N=32768, r=8, p=1, random per-password salt); no password or client-side role grants administrator access. Session credentials are 32-byte cryptographically random tokens delivered only in an HttpOnly cookie. PostgreSQL stores only SHA-256 hashes of session tokens. The stable CSRF token is HMAC-derived from its HttpOnly session token, bound to that session, and not stored in PostgreSQL; repeated session reads across tabs do not rotate or invalidate it. Sessions expire after eight hours, are rotated at login, and are revoked at logout. State-changing admin routes can use the reusable `createAdminGuard` with exact-Origin and CSRF checks. Login permits eight failed attempts per `(remote address, normalized username)` per 15-minute window in this single process; failed customer identifiers use separate buckets. Use a shared limiter/store before multi-instance deployment. No CORS wildcard is enabled.
 
 Customer registration/login remains a separate local browser flow and is not an administrator identity system. Existing localStorage data is not migrated or deleted. The demo admin credential was removed from the interface and new in-memory seed; pre-existing browser storage may still contain old records, but those cannot establish an admin session.
 
@@ -53,7 +53,7 @@ JSON responses use `{ "data": ... }` for collections and created records. Errors
 |---|---|
 | `GET /health` | API and PostgreSQL readiness; returns 503 when PostgreSQL is unavailable. |
 | `POST /api/admin/auth/login` | Exact-Origin-checked administrator login; rotates any presented session and sets an HttpOnly, SameSite=Strict cookie (Secure in production). |
-| `GET /api/admin/auth/session` | Validates the server-side session and returns the admin identity plus a rotated CSRF token; response is not cacheable. |
+| `GET /api/admin/auth/session` | Validates the server-side session and returns the admin identity plus the stable, session-bound CSRF token; response is not cacheable. |
 | `POST /api/admin/auth/logout` | Requires the allowlisted Origin and matching CSRF header, revokes the hashed session token, and clears the cookie. |
 | `GET /api/categories` | Active categories and subcategories, sorted by their stored order. |
 | `GET /api/services` | Active bookable units. A parent with active children is not bookable; its active children are. |

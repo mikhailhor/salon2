@@ -25,9 +25,6 @@ class MemoryAdminRepository implements AdminAuthRepository {
     const session = this.sessions.get(tokenHash);
     return session && this.account ? { ...session, admin: { id: this.account.id, username: this.account.username } } : null;
   }
-  async updateSessionCsrf(sessionId: string, csrfHash: string) {
-    for (const session of this.sessions.values()) if (session.id === sessionId) session.csrfHash = csrfHash;
-  }
   async deleteSessionByTokenHash(tokenHash: string) { this.sessions.delete(tokenHash); }
   async deleteExpiredSessions(now: Date) {
     for (const [key, session] of this.sessions) if (session.expiresAt <= now) this.sessions.delete(key);
@@ -80,22 +77,31 @@ test("login enforces exact Origin and issues a secure HttpOnly opaque session co
   assert.equal("csrfToken" in response.json().data, true);
   assert.equal(JSON.stringify(response.json()).includes(cookie.split(";")[0].split("=")[1]), false);
   const rawToken = cookie.match(/linda_admin_session=([^;]+)/)![1];
-  assert.equal([...repository.sessions.values()][0].tokenHash.includes(rawToken), false);
+  const storedSession = [...repository.sessions.values()][0];
+  assert.equal(storedSession.tokenHash.includes(rawToken), false);
+  assert.equal("csrfHash" in storedSession, false);
+  assert.equal(JSON.stringify(storedSession).includes(response.json().data.csrfToken), false);
   const protectedResponse = await app.inject({ method: "GET", url: "/test/protected", headers: { cookie: `linda_admin_session=${rawToken}` } });
   assert.equal(protectedResponse.statusCode, 200);
   assert.equal(protectedResponse.json().admin.username, "owner.login");
 
-  const sessionResponse = await app.inject({ method: "GET", url: "/api/admin/auth/session", headers: { cookie: `linda_admin_session=${rawToken}` } });
-  assert.equal(sessionResponse.statusCode, 200);
-  assert.equal(sessionResponse.json().data.admin.username, "owner.login");
-  assert.notEqual(sessionResponse.json().data.csrfToken, response.json().data.csrfToken);
+  const firstTabSession = await app.inject({ method: "GET", url: "/api/admin/auth/session", headers: { cookie: `linda_admin_session=${rawToken}` } });
+  const secondTabSession = await app.inject({ method: "GET", url: "/api/admin/auth/session", headers: { cookie: `linda_admin_session=${rawToken}` } });
+  assert.equal(firstTabSession.statusCode, 200);
+  assert.equal(firstTabSession.json().data.admin.username, "owner.login");
+  assert.equal(firstTabSession.json().data.csrfToken, response.json().data.csrfToken);
+  assert.equal(secondTabSession.json().data.csrfToken, firstTabSession.json().data.csrfToken);
+  assert.equal(await auth.verifyCsrf(rawToken, firstTabSession.json().data.csrfToken), true);
 });
 
-test("logout requires CSRF and revokes the persisted session", async (t) => {
+test("first tab can still logout with its CSRF token after a second tab loads its session", async (t) => {
   const { app } = await setup(t);
   const login = await app.inject({ method: "POST", url: "/api/admin/auth/login", headers: { origin }, payload: { username: "owner.login", password } });
   const cookie = (login.headers["set-cookie"] as string).split(";")[0];
   const csrf = login.json().data.csrfToken as string;
+  const secondTab = await app.inject({ method: "GET", url: "/api/admin/auth/session", headers: { cookie } });
+  assert.equal(secondTab.statusCode, 200);
+  assert.equal(secondTab.json().data.csrfToken, csrf);
   const blocked = await app.inject({ method: "POST", url: "/api/admin/auth/logout", headers: { origin, cookie } });
   assert.equal(blocked.statusCode, 403);
   const logout = await app.inject({ method: "POST", url: "/api/admin/auth/logout", headers: { origin, cookie, "x-csrf-token": csrf } });
@@ -121,10 +127,22 @@ test("successful re-login rotates and revokes the previous session token", async
   assert.equal(await auth.current(second.rawToken), null);
 });
 
-test("login failures are generic and rate limited by remote address", async (t) => {
+test("failed customer-identifier attempts do not consume the administrator's limit", async (t) => {
   const { app } = await setup(t);
   for (let attempt = 0; attempt < 8; attempt++) {
-    const response = await app.inject({ method: "POST", url: "/api/admin/auth/login", headers: { origin }, payload: { username: "owner.login", password: "incorrect" } });
+    const response = await app.inject({ method: "POST", url: "/api/admin/auth/login", headers: { origin }, payload: { username: "customer@example.test", password: "incorrect" } });
+    assert.equal(response.statusCode, 401);
+    assert.equal(response.json().error.code, "AUTH_FAILED");
+  }
+  const adminLogin = await app.inject({ method: "POST", url: "/api/admin/auth/login", headers: { origin }, payload: { username: "owner.login", password } });
+  assert.equal(adminLogin.statusCode, 200);
+});
+
+test("login failures are rate limited by remote address and normalized username", async (t) => {
+  const { app } = await setup(t);
+  const usernameVariants = ["OWNER.LOGIN", " Owner.Login ", "owner.login", "owner.login", "owner.login", "owner.login", "owner.login", "owner.login"];
+  for (const username of usernameVariants) {
+    const response = await app.inject({ method: "POST", url: "/api/admin/auth/login", headers: { origin }, payload: { username, password: "incorrect" } });
     assert.equal(response.statusCode, 401);
     assert.equal(response.json().error.code, "AUTH_FAILED");
   }

@@ -12,7 +12,6 @@ CREATE TABLE "AdminSession" (
   "id" TEXT NOT NULL,
   "adminId" TEXT NOT NULL,
   "tokenHash" TEXT NOT NULL,
-  "csrfHash" TEXT NOT NULL,
   "expiresAt" TIMESTAMPTZ(3) NOT NULL,
   "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT "AdminSession_pkey" PRIMARY KEY ("id"),
