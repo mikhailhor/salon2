@@ -51,8 +51,7 @@ export default function Footer() {
       </div>
       <div className="border-t border-white/8">
         <div className="mx-auto flex max-w-[1440px] flex-col gap-2 px-4 py-5 text-xs tracking-wide text-mist sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-6 sm:text-sm md:px-8 lg:px-12">
-          <p>© {new Date().getFullYear()} {settings.brandShort}. طراحی، توسعه و پیاده‌سازی توسط تیم <a href="https://aipik.ir" target="_blank" rel="noopener noreferrer">aipik.ir</a></p>
-          <p className="flex items-center gap-2 text-xs tracking-[0.15em]"><span className="h-px w-4 bg-mist/50 sm:w-6" />{settings.city} · فقط با تعیین وقت</p>
+          <p>طراحی، توسعه و پیاده‌سازی توسط تیم <a href="https://aipik.ir" target="_blank" rel="noopener noreferrer">aipik.ir</a></p>
         </div>
       </div>
     </footer>
