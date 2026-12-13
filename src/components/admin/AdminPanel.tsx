@@ -1,12 +1,14 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useData } from "@/context/DataContext";
 import { useAuth } from "@/context/AuthContext";
 import { formatToman, formatDuration, toFaDigits, BOOKING_STATUSES } from "@/lib/format";
-import type { ServiceCategory } from "@/types";
+import type { ServiceCategory, Specialist, WorkingHour } from "@/types";
 import { isoToJalaliDisplay } from "@/lib/jalali";
 import { cn } from "@/utils/cn";
 import { uid } from "@/lib/storage";
 import { itemBelongsToCategory, subCategoriesOf, sortCategories } from "@/lib/categories";
+import { adminAuthRequest } from "@/lib/adminAuthApi";
+import { fromApiCategory, fromApiBooking, listAdminCategories, listAdminSpecialists, listAdminBookings, saveGlobalDeposit, listGlobalHolidays, fromApiSpecialist, toApiCategory, toApiHours } from "@/lib/adminManagementApi";
 
 type Tab = "dashboard" | "categories" | "lookbook" | "bookings" | "customers" | "specialists" | "media" | "cms" | "finance" | "settings" | "audit";
 
@@ -148,7 +150,39 @@ function DashboardTab({ stats }: { stats: any }) {
 }
 
 function CategoriesTab() {
-  const { categories, addCategory, updateCategory, deleteCategory, moveCategoryOrder, lookbook } = useData();
+  const { lookbook } = useData();
+  const [categories, setCategories] = useState<ServiceCategory[]>([]);
+  const addCategoryInFlight = useRef(false);
+  useEffect(() => { let active = true; void listAdminCategories().then((rows) => { if (active) setCategories(rows); }).catch((error) => alert(error.message)); return () => { active = false; }; }, []);
+  const addCategory = async (input: Partial<ServiceCategory>) => {
+    if (addCategoryInFlight.current) return false;
+    addCategoryInFlight.current = true;
+    try {
+      const row = await adminAuthRequest<any>("/api/admin/categories", { method: "POST", body: JSON.stringify(toApiCategory(input)) });
+      const category = fromApiCategory(row); setCategories((prev) => [...prev, category]); return true;
+    } catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); return false; }
+    finally { addCategoryInFlight.current = false; }
+  };
+  const updateCategory = async (id: string, patch: Partial<ServiceCategory>) => {
+    try {
+      const row = await adminAuthRequest<any>(`/api/admin/categories/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(toApiCategory(patch)) });
+      const category = fromApiCategory(row); setCategories((prev) => prev.map((item) => item.id === id ? category : item)); return true;
+    } catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); return false; }
+  };
+  const deleteCategory = async (id: string) => {
+    const ok = await updateCategory(id, { isActive: false });
+    return { ok, message: ok ? undefined : "این دسته قابل غیرفعال‌سازی نیست." };
+  };
+  const moveCategoryOrder = async (id: string, direction: "up" | "down") => {
+    const sorted = [...categories].sort((a, b) => a.order - b.order); const index = sorted.findIndex((item) => item.id === id);
+    const other = sorted[index + (direction === "up" ? -1 : 1)]; if (!other) return;
+    const current = sorted[index];
+    try {
+      await adminAuthRequest(`/api/admin/categories/${encodeURIComponent(current.id)}`, { method: "PATCH", body: JSON.stringify({ order: other.order }) });
+      await adminAuthRequest(`/api/admin/categories/${encodeURIComponent(other.id)}`, { method: "PATCH", body: JSON.stringify({ order: current.order }) });
+      setCategories((prev) => prev.map((item) => item.id === current.id ? { ...item, order: other.order } : item.id === other.id ? { ...item, order: current.order } : item));
+    } catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); }
+  };
   const [editing, setEditing] = useState<string | null>(null);
   const [form, setForm] = useState<any>({});
   const [newMode, setNewMode] = useState(false);
@@ -192,7 +226,7 @@ function CategoriesTab() {
             </select>
           </div>
           <div className="mt-3 flex gap-2">
-            <button onClick={() => { addCategory({ nameFa: newForm.nameFa || (newForm.parentId ? "زیردسته جدید" : "دسته جدید"), nameEn: newForm.nameEn || "New", slug: newForm.slug || `cat-${Date.now()}`, descriptionFa: newForm.descriptionFa, image: newForm.parentId ? undefined : (newForm.image || "/images/services/color.jpg"), price: newForm.price || 0, durationMinutes: newForm.durationMinutes || 60, parentId: newForm.parentId }); setNewMode(false); setNewForm({ nameFa: "", nameEn: "", slug: "", descriptionFa: "", image: "", price: 0, durationMinutes: 60, parentId: null }); }} className="rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">ذخیره</button>
+            <button onClick={async () => { const saved = await addCategory({ nameFa: newForm.nameFa || (newForm.parentId ? "زیردسته جدید" : "دسته جدید"), nameEn: newForm.nameEn || "New", slug: newForm.slug || `cat-${Date.now()}`, descriptionFa: newForm.descriptionFa, image: newForm.parentId ? undefined : (newForm.image || "/images/services/color.jpg"), price: newForm.price || 0, durationMinutes: newForm.durationMinutes || 60, parentId: newForm.parentId }); if (saved) { setNewMode(false); setNewForm({ nameFa: "", nameEn: "", slug: "", descriptionFa: "", image: "", price: 0, durationMinutes: 60, parentId: null }); } }} className="rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">ذخیره</button>
             <button onClick={() => setNewMode(false)} className="rounded-full border border-white/10 px-4 py-2 text-xs text-ivory">انصراف</button>
           </div>
         </div>
@@ -223,7 +257,7 @@ function CategoriesTab() {
                     </>
                   )}
                   <div className="flex gap-2">
-                    <button onClick={() => { updateCategory(cat.id, form); setEditing(null); }} className="rounded-full bg-champagne px-4 py-1 text-xs font-bold text-ink">ذخیره</button>
+                    <button onClick={async () => { if (await updateCategory(cat.id, form)) setEditing(null); }} className="rounded-full bg-champagne px-4 py-1 text-xs font-bold text-ink">ذخیره</button>
                     <button onClick={() => setEditing(null)} className="rounded-full border border-white/10 px-4 py-1 text-xs text-ivory">انصراف</button>
                   </div>
                 </div>
@@ -249,7 +283,7 @@ function CategoriesTab() {
                     <button onClick={() => { setForm(cat); setEditing(cat.id); }} className="rounded-full border border-white/10 px-3 py-1 text-xs text-ivory">ویرایش</button>
                     <button onClick={() => moveCategoryOrder(cat.id, "up")} className="rounded-full border border-white/10 px-3 py-1 text-xs text-ivory">↑</button>
                     <button onClick={() => moveCategoryOrder(cat.id, "down")} className="rounded-full border border-white/10 px-3 py-1 text-xs text-ivory">↓</button>
-                    <button onClick={() => { const res = deleteCategory(cat.id); if (!res.ok) alert(res.message); }} className="rounded-full bg-red-500/10 px-3 py-1 text-xs text-red-300">حذف</button>
+                    <button onClick={async () => { const res = await deleteCategory(cat.id); if (!res.ok) alert(res.message); }} className="rounded-full bg-red-500/10 px-3 py-1 text-xs text-red-300">حذف</button>
                     <label className="flex items-center gap-1 text-xs text-mist"><input type="checkbox" checked={cat.isActive} onChange={(e) => updateCategory(cat.id, { isActive: e.target.checked })} /> فعال</label>
                   </div>
                 </div>
@@ -263,7 +297,7 @@ function CategoriesTab() {
                         {isSubEditing ? (
                           <div className="flex flex-1 gap-2">
                             <input value={form.nameFa} onChange={(e) => setForm({ ...form, nameFa: e.target.value })} className="flex-1 rounded border border-white/10 bg-ink p-1 text-xs text-ivory" />
-                            <button onClick={() => { updateCategory(sub.id, form); setEditing(null); }} className="rounded bg-champagne px-2 py-1 text-xs text-ink">ذخیره</button>
+                            <button onClick={async () => { if (await updateCategory(sub.id, form)) setEditing(null); }} className="rounded bg-champagne px-2 py-1 text-xs text-ink">ذخیره</button>
                             <button onClick={() => setEditing(null)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">✕</button>
                           </div>
                         ) : (
@@ -271,7 +305,7 @@ function CategoriesTab() {
                             <span className="text-xs text-ivory">↳ {sub.nameFa} <span className="text-mist">/ {sub.nameEn}</span></span>
                             <span className="flex gap-1">
                               <button onClick={() => { setForm(sub); setEditing(sub.id); }} className="text-xs text-champagne">ویرایش</button>
-                              <button onClick={() => { const r = deleteCategory(sub.id); if (!r.ok) alert(r.message); }} className="text-xs text-red-300">حذف</button>
+                              <button onClick={async () => { const r = await deleteCategory(sub.id); if (!r.ok) alert(r.message); }} className="text-xs text-red-300">حذف</button>
                             </span>
                           </>
                         )}
@@ -565,85 +599,38 @@ function LookbookTab() {
 }
 
 function BookingsTab() {
-  const { bookings, updateBookingStatus, updateBooking, deleteBooking, getCategoryById, customers, specialists, addHistory } = useData();
+  const { addHistory } = useData();
+  const [bookings, setBookings] = useState<import("@/types").Booking[]>([]);
+  const [specialists, setSpecialists] = useState<Specialist[]>([]);
+  const [categories, setCategories] = useState<ServiceCategory[]>([]);
   const [filterStatus, setFilterStatus] = useState<string>("all");
   const [filterDate, setFilterDate] = useState("");
+  const [filterSpecialist, setFilterSpecialist] = useState("all");
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
-
-  const filtered = bookings.filter((b) => {
-    if (filterStatus !== "all" && b.status !== filterStatus) return false;
-    if (filterDate && b.date !== filterDate) return false;
-    return true;
-  });
-
-  return (
-    <div className="space-y-4">
-      <h2 className="font-serif text-xl text-ivory">مدیریت رزروها</h2>
-      <div className="flex flex-wrap gap-2">
-        <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} className="rounded-full border border-white/10 bg-ink-3 px-3 py-1.5 text-xs text-ivory">
-          <option value="all">همه وضعیت‌ها</option>
-          {Object.entries(BOOKING_STATUSES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-        </select>
-        <input type="date" value={filterDate} onChange={(e) => setFilterDate(e.target.value)} className="rounded-full border border-white/10 bg-ink-3 px-3 py-1.5 text-xs text-ivory" />
-        <span className="px-2 py-1 text-xs text-mist">{filtered.length} رزرو</span>
-      </div>
-
-      <div className="grid gap-3">
-        {filtered.map((b) => {
-          const itemName = getCategoryById(b.subCategoryId || b.categoryId)?.nameFa || getCategoryById(b.categoryId)?.nameFa || "—";
-          const isSel = selected === b.id;
-          return (
-            <div key={b.id} className="rounded-xl border border-white/10 bg-ink-2 p-3">
-              <div className="flex flex-wrap justify-between gap-2">
-                <div>
-                  <p className="text-sm font-bold text-ivory">{b.customerName} · {itemName}</p>
-                  <p className="text-xs text-ivory-2/80">{isoToJalaliDisplay(b.date)} ساعت {b.timeSlot} · متخصص: {specialists.find((s) => s.id === b.specialistId)?.name}</p>
-                  <p className="text-xs text-champagne">{formatToman(b.totalPrice)} · بیعانه {formatToman(b.depositAmount)} · {b.paymentStatus}</p>
-                </div>
-                <span className={cn("h-fit rounded-full border px-2 py-1 text-xs", BOOKING_STATUSES[b.status].color)}>{BOOKING_STATUSES[b.status].label}</span>
-              </div>
-              <div className="mt-3 flex flex-wrap gap-1">
-                {Object.entries(BOOKING_STATUSES).map(([k, v]) => (
-                  <button key={k} onClick={() => updateBookingStatus(b.id, k as any)} className={cn("rounded-full px-2 py-1 text-[11px]", b.status === k ? "bg-champagne text-ink font-bold" : "border border-white/10 text-ivory")}>{v.label}</button>
-                ))}
-              </div>
-              <div className="mt-2 flex gap-2">
-                <button onClick={() => setSelected(isSel ? null : b.id)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">جزئیات</button>
-                <button onClick={() => {
-                  // mark completed and add to history
-                  if (confirm("آیا این رزرو به تاریخچه زیبایی مشتری اضافه شود؟")) {
-                    updateBookingStatus(b.id, "completed");
-                    addHistory({
-                      customerId: b.customerId,
-                      bookingId: b.id,
-                      categoryId: b.subCategoryId || b.categoryId,
-                      date: b.date,
-                      jalaliDate: b.jalaliDate,
-                      specialistId: b.specialistId,
-                      specialistName: specialists.find((s) => s.id === b.specialistId)?.name || "",
-                      serviceName: itemName,
-                      description: `انجام ${itemName}`,
-                      pricePaid: b.totalPrice,
-                      status: "completed",
-                    });
-                  }
-                }} className="rounded bg-emerald-500/20 px-2 py-1 text-xs text-emerald-300">ثبت انجام‌شده</button>
-                <button onClick={() => deleteBooking(b.id)} className="rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">حذف</button>
-              </div>
-              {isSel && (
-                <div className="mt-3 rounded-lg bg-ink-3 p-3 text-xs">
-                  <p className="text-ivory">تلفن: {b.customerPhone} · ایمیل: {b.customerEmail || "—"}</p>
-                  <p className="text-mist">یادداشت: {b.notes || "—"}</p>
-                  <p className="text-mist">شناسه: {b.id}</p>
-                </div>
-              )}
-            </div>
-          );
-        })}
-        {filtered.length === 0 && <p className="py-8 text-center text-sm text-mist">رزروی یافت نشد</p>}
-      </div>
+  const [saving, setSaving] = useState<string | null>(null);
+  useEffect(() => { let active = true; const params = new URLSearchParams({ page: String(page), pageSize: "50" }); if (filterStatus !== "all") params.set("status", filterStatus); if (filterDate) params.set("date", filterDate); if (filterSpecialist !== "all") params.set("specialistId", filterSpecialist); void Promise.all([listAdminBookings(params), listAdminSpecialists(), listAdminCategories()]).then(([result, staff, cats]) => { if (active) { setBookings(result.data); setTotal(result.total); setSpecialists(staff); setCategories(cats); } }).catch((error) => { if (active) alert(error.message); }); return () => { active = false; }; }, [page, filterStatus, filterDate, filterSpecialist]);
+  const updateStatus = async (id: string, status: string) => {
+    if (saving) return; setSaving(id);
+    try { const row = await adminAuthRequest<any>(`/api/admin/bookings/${encodeURIComponent(id)}/status`, { method: "PATCH", body: JSON.stringify({ status }) }); const saved = fromApiBooking(row); setBookings((prev) => prev.map((item) => item.id === id ? saved : item)); return true; }
+    catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); return false; }
+    finally { setSaving(null); }
+  };
+  return <div className="space-y-4"><h2 className="font-serif text-xl text-ivory">مدیریت رزروها</h2>
+    <div className="flex flex-wrap gap-2"><select value={filterStatus} onChange={(e) => { setPage(1); setFilterStatus(e.target.value); }} className="rounded-full border border-white/10 bg-ink-3 px-3 py-1.5 text-xs text-ivory"><option value="all">همه وضعیت‌ها</option>{Object.entries(BOOKING_STATUSES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select>
+      <input type="date" value={filterDate} onChange={(e) => { setPage(1); setFilterDate(e.target.value); }} className="rounded-full border border-white/10 bg-ink-3 px-3 py-1.5 text-xs text-ivory" />
+      <select value={filterSpecialist} onChange={(e) => { setPage(1); setFilterSpecialist(e.target.value); }} className="rounded-full border border-white/10 bg-ink-3 px-3 py-1.5 text-xs text-ivory"><option value="all">همه متخصصان</option>{specialists.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><span className="px-2 py-1 text-xs text-mist">{total} رزرو</span>
     </div>
-  );
+    <div className="grid gap-3">{bookings.map((b) => { const itemName = categories.find((c) => c.id === (b.subCategoryId || b.categoryId))?.nameFa || categories.find((c) => c.id === b.categoryId)?.nameFa || "—"; const isSel = selected === b.id;
+      return <div key={b.id} className="rounded-xl border border-white/10 bg-ink-2 p-3"><div className="flex flex-wrap justify-between gap-2"><div><p className="text-sm font-bold text-ivory">{b.customerName} · {itemName}</p><p className="text-xs text-ivory-2/80">{isoToJalaliDisplay(b.date)} ساعت {b.timeSlot} · متخصص: {specialists.find((s) => s.id === b.specialistId)?.name}</p><p className="text-xs text-champagne">{formatToman(b.totalPrice)} · بیعانه {formatToman(b.depositAmount)} · {b.paymentStatus}</p></div><span className={cn("h-fit rounded-full border px-2 py-1 text-xs", BOOKING_STATUSES[b.status].color)}>{BOOKING_STATUSES[b.status].label}</span></div>
+        <div className="mt-3 flex flex-wrap gap-1">{Object.entries(BOOKING_STATUSES).map(([key, value]) => <button key={key} disabled={saving === b.id || b.status === key} onClick={() => void updateStatus(b.id, key)} className={cn("rounded-full px-2 py-1 text-[11px]", b.status === key ? "bg-champagne text-ink font-bold" : "border border-white/10 text-ivory")}>{value.label}</button>)}</div>
+        <div className="mt-2 flex gap-2"><button onClick={() => setSelected(isSel ? null : b.id)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">جزئیات</button><button onClick={() => { if (confirm("آیا این رزرو به تاریخچه زیبایی مشتری اضافه شود؟")) void updateStatus(b.id, "completed").then((ok) => { if (ok && b.customerId) addHistory({ customerId: b.customerId, bookingId: b.id, categoryId: b.subCategoryId || b.categoryId, date: b.date, jalaliDate: b.jalaliDate, specialistId: b.specialistId, specialistName: specialists.find((item) => item.id === b.specialistId)?.name || "", serviceName: itemName, description: `انجام ${itemName}`, pricePaid: b.totalPrice, status: "completed" }); }); }} className="rounded bg-emerald-500/20 px-2 py-1 text-xs text-emerald-300">ثبت انجام‌شده</button><button onClick={() => alert("رزروها از سامانه حذف نمی‌شوند.")} className="rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">حذف</button></div>
+        {isSel && <div className="mt-3 rounded-lg bg-ink-3 p-3 text-xs"><p className="text-ivory">تلفن: {b.customerPhone} · ایمیل: {b.customerEmail || "—"}</p><p className="text-mist">یادداشت: {b.notes || "—"}</p><p className="text-mist">شناسه: {b.id}</p></div>}
+      </div>;
+    })}{bookings.length === 0 && <p className="py-8 text-center text-sm text-mist">رزروی یافت نشد</p>}</div>
+    {total > 50 && <div className="flex gap-2"><button disabled={page <= 1} onClick={() => setPage((value) => value - 1)} className="rounded border border-white/10 px-3 py-1 text-xs text-ivory">←</button><span className="px-2 py-1 text-xs text-mist">{page}</span><button disabled={page * 50 >= total} onClick={() => setPage((value) => value + 1)} className="rounded border border-white/10 px-3 py-1 text-xs text-ivory">→</button></div>}
+  </div>;
 }
 
 function CustomersTab() {
@@ -694,79 +681,77 @@ function CustomersTab() {
 }
 
 function SpecialistsTab() {
-  const { specialists, addSpecialist, updateSpecialist, deleteSpecialist, categories } = useData();
+  const [specialists, setSpecialists] = useState<Specialist[]>([]);
+  const [categories, setCategories] = useState<ServiceCategory[]>([]);
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState<any>({});
   const [editing, setEditing] = useState<string | null>(null);
+  const [scheduleFor, setScheduleFor] = useState<string | null>(null);
+  const [schedules, setSchedules] = useState<Record<string, WorkingHour[]>>({});
+  const [dayOffDraft, setDayOffDraft] = useState<Record<string, string>>({});
+  useEffect(() => { let active = true; void Promise.all([listAdminSpecialists(), listAdminCategories()]).then(([rows, cats]) => { if (active) { setSpecialists(rows); setCategories(cats); } }).catch((error) => alert(error.message)); return () => { active = false; }; }, []);
+  const allowedCategories = sortCategories(categories);
+  const request = async (path: string, method: string, body?: unknown) => adminAuthRequest<any>(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const saveNew = async () => {
+    try {
+      const row = await request("/api/admin/specialists", "POST", { name: form.name || "", nameEn: form.nameEn || null, role: form.role || "", bio: form.bio || "", image: form.image || "", phone: form.phone || null, capacityPerSlot: Number(form.capacityPerSlot) || 1, categoryIds: form.categoryIds || [] });
+      setSpecialists((prev) => [...prev, fromApiSpecialist(row)]); setShowAdd(false); setForm({});
+    } catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); }
+  };
+  const saveProfile = async (id: string, patch: Record<string, unknown>) => {
+    try { const row = await request(`/api/admin/specialists/${encodeURIComponent(id)}`, "PATCH", patch); const mapped = fromApiSpecialist(row); setSpecialists((prev) => prev.map((item) => item.id === id ? mapped : item)); return true; }
+    catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); return false; }
+  };
+  const defaultWeek = (): WorkingHour[] => Array.from({ length: 7 }, (_, dayOfWeek) => ({ dayOfWeek, isWorking: false, start: "09:00", end: "17:00", breaks: [] }));
+  const showScheduleEditor = (sp: Specialist) => {
+    const current = [...sp.workingHours];
+    setSchedules((prev) => ({ ...prev, [sp.id]: Array.from({ length: 7 }, (_, day) => current.find((item) => item.dayOfWeek === day) || defaultWeek()[day]) }));
+    setScheduleFor(scheduleFor === sp.id ? null : sp.id);
+  };
+  const saveSchedule = async (sp: Specialist) => {
+    const hours = schedules[sp.id] || defaultWeek();
+    try { const row = await request(`/api/admin/specialists/${encodeURIComponent(sp.id)}/working-hours`, "PUT", { workingHours: toApiHours(hours) }); setSpecialists((prev) => prev.map((item) => item.id === sp.id ? fromApiSpecialist(row) : item)); setScheduleFor(null); }
+    catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); }
+  };
+  const addDayOff = async (sp: Specialist) => {
+    const date = dayOffDraft[sp.id]; if (!date) return;
+    try { const dates = await request(`/api/admin/specialists/${encodeURIComponent(sp.id)}/days-off`, "POST", { date }); setSpecialists((prev) => prev.map((item) => item.id === sp.id ? { ...item, daysOff: dates } : item)); setDayOffDraft((prev) => ({ ...prev, [sp.id]: "" })); }
+    catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); }
+  };
+  const removeDayOff = async (sp: Specialist, date: string) => {
+    try { const dates = await request(`/api/admin/specialists/${encodeURIComponent(sp.id)}/days-off/${encodeURIComponent(date)}`, "DELETE"); setSpecialists((prev) => prev.map((item) => item.id === sp.id ? { ...item, daysOff: dates } : item)); }
+    catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); }
+  };
   return (
     <div className="space-y-4">
-      <div className="flex justify-between">
-        <h2 className="font-serif text-xl text-ivory">متخصصان</h2>
-        <button onClick={() => setShowAdd(true)} className="rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">+ متخصص</button>
-      </div>
-      {showAdd && (
-        <div className="rounded-xl border border-champagne/20 bg-champagne/5 p-4">
-          <div className="grid gap-2 md:grid-cols-2">
-            <input placeholder="نام" value={form.name || ""} onChange={(e) => setForm({ ...form, name: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
-            <input placeholder="نقش" value={form.role || ""} onChange={(e) => setForm({ ...form, role: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
-            <input placeholder="تصویر URL" value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
-            <input placeholder="بیو" value={form.bio || ""} onChange={(e) => setForm({ ...form, bio: e.target.value })} className="rounded bg-ink-3 p-2 md:col-span-2 text-sm text-ivory" />
-          </div>
-          <div className="mt-2">
-            <p className="text-xs text-mist">دسته‌های قابل ارائه (دسته یا زیردسته):</p>
-            <div className="mt-1 flex flex-wrap gap-1">
-              {sortCategories(categories.filter((c) => !c.parentId)).flatMap((c) => [c, ...sortCategories(categories.filter((sc) => sc.parentId === c.id))]).map((c) => (
-                <label key={c.id} className="flex items-center gap-1 rounded bg-ink-3 px-2 py-1 text-xs text-ivory"><input type="checkbox" checked={form.categoryIds?.includes(c.id) || false} onChange={(e) => {
-                  const arr = form.categoryIds || [];
-                  if (e.target.checked) setForm({ ...form, categoryIds: [...arr, c.id] });
-                  else setForm({ ...form, categoryIds: arr.filter((x: string) => x !== c.id) });
-                }} />{c.parentId ? `↳ ${c.nameFa}` : c.nameFa}</label>
-              ))}
-            </div>
-          </div>
-          <div className="mt-3 flex gap-2">
-            <button onClick={() => { addSpecialist(form); setShowAdd(false); setForm({}); }} className="rounded bg-champagne px-4 py-1 text-xs font-bold text-ink">ذخیره</button>
-            <button onClick={() => setShowAdd(false)} className="rounded border border-white/10 px-4 py-1 text-xs text-ivory">انصراف</button>
-          </div>
-        </div>
-      )}
-      <div className="grid gap-3 md:grid-cols-2">
-        {specialists.map((sp) => {
-          const isEditing = editing === sp.id;
-          return (
-            <div key={sp.id} className="rounded-xl border border-white/10 bg-ink-2 p-3">
-              {isEditing ? (
-                <div className="grid gap-2">
-                  <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
-                  <input value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
-                  <input value={form.capacityPerSlot} onChange={(e) => setForm({ ...form, capacityPerSlot: Number(e.target.value) })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="ظرفیت" />
-                  <div className="flex gap-2">
-                    <button onClick={() => { updateSpecialist(sp.id, form); setEditing(null); }} className="rounded bg-champagne px-3 py-1 text-xs font-bold text-ink">ذخیره</button>
-                    <button onClick={() => setEditing(null)} className="rounded border border-white/10 px-3 py-1 text-xs text-ivory">انصراف</button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="flex gap-3">
-                    <img src={sp.image} alt={sp.name} className="h-14 w-14 rounded-lg object-cover" />
-                    <div className="flex-1">
-                      <p className="font-bold text-ivory">{sp.name}</p>
-                      <p className="text-xs text-champagne">{sp.role}</p>
-                      <p className="text-xs text-ivory-2/80">{sp.bio}</p>
-                      <p className="text-xs text-mist">ظرفیت: {sp.capacityPerSlot} · {sp.isActive ? "فعال" : "غیرفعال"}</p>
-                    </div>
-                  </div>
-                  <div className="mt-2 flex gap-1">
-                    <button onClick={() => { setForm(sp); setEditing(sp.id); }} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">ویرایش</button>
-                    <button onClick={() => deleteSpecialist(sp.id)} className="rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">حذف</button>
-                    <button onClick={() => updateSpecialist(sp.id, { isActive: !sp.isActive })} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">{sp.isActive ? "غیرفعال" : "فعال"}</button>
-                  </div>
-                </>
-              )}
-            </div>
-          );
-        })}
-      </div>
+      <div className="flex justify-between"><h2 className="font-serif text-xl text-ivory">متخصصان</h2><button onClick={() => setShowAdd(true)} className="rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">+ متخصص</button></div>
+      {showAdd && <div className="rounded-xl border border-champagne/20 bg-champagne/5 p-4"><div className="grid gap-2 md:grid-cols-2">
+        <input placeholder="نام" value={form.name || ""} onChange={(e) => setForm({ ...form, name: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
+        <input placeholder="نام انگلیسی" value={form.nameEn || ""} onChange={(e) => setForm({ ...form, nameEn: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
+        <input placeholder="نقش" value={form.role || ""} onChange={(e) => setForm({ ...form, role: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
+        <input placeholder="تلفن" value={form.phone || ""} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
+        <input placeholder="تصویر URL" value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
+        <input placeholder="ظرفیت رزرو هم‌زمان" type="number" min={1} max={50} value={form.capacityPerSlot ?? 1} onChange={(e) => setForm({ ...form, capacityPerSlot: Number(e.target.value) })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
+        <input placeholder="بیو" value={form.bio || ""} onChange={(e) => setForm({ ...form, bio: e.target.value })} className="rounded bg-ink-3 p-2 md:col-span-2 text-sm text-ivory" />
+      </div><div className="mt-2"><p className="text-xs text-mist">دسته‌های قابل ارائه (دسته یا زیردسته):</p><div className="mt-1 flex flex-wrap gap-1">{allowedCategories.map((c) => <label key={c.id} className="flex items-center gap-1 rounded bg-ink-3 px-2 py-1 text-xs text-ivory"><input type="checkbox" checked={form.categoryIds?.includes(c.id) || false} onChange={(e) => { const arr = form.categoryIds || []; setForm({ ...form, categoryIds: e.target.checked ? [...arr, c.id] : arr.filter((x: string) => x !== c.id) }); }} />{c.parentId ? `↳ ${c.nameFa}` : c.nameFa}</label>)}</div></div>
+      <div className="mt-3 flex gap-2"><button onClick={() => void saveNew()} className="rounded bg-champagne px-4 py-1 text-xs font-bold text-ink">ذخیره</button><button onClick={() => setShowAdd(false)} className="rounded border border-white/10 px-4 py-1 text-xs text-ivory">انصراف</button></div></div>}
+      <div className="grid gap-3 md:grid-cols-2">{specialists.map((sp) => <div key={sp.id} className="rounded-xl border border-white/10 bg-ink-2 p-3">
+        {editing === sp.id ? <div className="grid gap-2">
+          <input value={form.name || ""} onChange={(e) => setForm({ ...form, name: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="نام" />
+          <input value={form.nameEn || ""} onChange={(e) => setForm({ ...form, nameEn: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="نام انگلیسی" />
+          <input value={form.role || ""} onChange={(e) => setForm({ ...form, role: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="نقش" />
+          <input value={form.bio || ""} onChange={(e) => setForm({ ...form, bio: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="بیو" />
+          <input value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="تصویر URL" />
+          <input value={form.phone || ""} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="تلفن" />
+          <input value={form.capacityPerSlot ?? 1} onChange={(e) => setForm({ ...form, capacityPerSlot: Number(e.target.value) })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="ظرفیت" type="number" min={1} max={50} />
+          <div className="flex flex-wrap gap-1">{allowedCategories.map((category) => <label key={category.id} className="flex items-center gap-1 rounded bg-ink-3 px-2 py-1 text-xs text-ivory"><input type="checkbox" checked={(form.categoryIds || []).includes(category.id)} onChange={(e) => { const ids = form.categoryIds || []; setForm({ ...form, categoryIds: e.target.checked ? [...ids, category.id] : ids.filter((id: string) => id !== category.id) }); }} />{category.parentId ? `↳ ${category.nameFa}` : category.nameFa}</label>)}</div>
+          <div className="flex gap-2"><button onClick={async () => { if (await saveProfile(sp.id, { name: form.name, nameEn: form.nameEn || null, role: form.role, bio: form.bio, image: form.image, phone: form.phone || null, capacityPerSlot: Number(form.capacityPerSlot), categoryIds: form.categoryIds || [] })) setEditing(null); }} className="rounded bg-champagne px-3 py-1 text-xs font-bold text-ink">ذخیره</button><button onClick={() => setEditing(null)} className="rounded border border-white/10 px-3 py-1 text-xs text-ivory">انصراف</button></div>
+        </div> : <><div className="flex gap-3"><img src={sp.image} alt={sp.name} className="h-14 w-14 rounded-lg object-cover" /><div className="flex-1"><p className="font-bold text-ivory">{sp.name}</p><p className="text-xs text-champagne">{sp.role}</p><p className="text-xs text-ivory-2/80">{sp.bio}</p><p className="text-xs text-mist">ظرفیت: {sp.capacityPerSlot} · {sp.isActive ? "فعال" : "غیرفعال"}</p></div></div>
+          <div className="mt-2 flex gap-1"><button onClick={() => { setForm({ ...sp, categoryIds: [...sp.categoryIds] }); setEditing(sp.id); }} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">ویرایش</button><button onClick={() => { if (confirm("آیا متخصص غیرفعال شود؟")) void saveProfile(sp.id, { isActive: false }); }} className="rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">حذف</button><button onClick={() => void saveProfile(sp.id, { isActive: !sp.isActive })} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">{sp.isActive ? "غیرفعال" : "فعال"}</button><button onClick={() => showScheduleEditor(sp)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">ساعات کاری</button></div>
+          {scheduleFor === sp.id && <div className="mt-3 grid gap-2 border-t border-white/5 pt-3">{(schedules[sp.id] || defaultWeek()).map((day, index) => <div key={day.dayOfWeek} className="grid grid-cols-2 gap-2 rounded bg-ink-3 p-2 text-xs md:grid-cols-4"><label className="flex items-center gap-1 text-ivory"><input type="checkbox" checked={day.isWorking} onChange={(e) => setSchedules((prev) => ({ ...prev, [sp.id]: (prev[sp.id] || defaultWeek()).map((item, i) => i === index ? { ...item, isWorking: e.target.checked } : item) }))} />{day.dayOfWeek}</label><input type="time" value={day.start} onChange={(e) => setSchedules((prev) => ({ ...prev, [sp.id]: (prev[sp.id] || defaultWeek()).map((item, i) => i === index ? { ...item, start: e.target.value } : item) }))} className="rounded bg-ink p-1 text-ivory"/><input type="time" value={day.end} onChange={(e) => setSchedules((prev) => ({ ...prev, [sp.id]: (prev[sp.id] || defaultWeek()).map((item, i) => i === index ? { ...item, end: e.target.value } : item) }))} className="rounded bg-ink p-1 text-ivory"/><input placeholder="استراحت: 12:00-12:30, ..." value={(day.breaks || []).map((item) => `${item.start}-${item.end}`).join(", ")} onChange={(e) => { const breaks = e.target.value.split(",").map((value) => value.trim()).filter(Boolean).map((value) => { const [start, end] = value.split("-"); return { start, end }; }); setSchedules((prev) => ({ ...prev, [sp.id]: (prev[sp.id] || defaultWeek()).map((item, i) => i === index ? { ...item, breaks } : item) })); }} className="rounded bg-ink p-1 text-ivory"/></div>)}<button onClick={() => void saveSchedule(sp)} className="rounded bg-champagne px-3 py-1 text-xs font-bold text-ink">ذخیره</button></div>}
+          <div className="mt-3 border-t border-white/5 pt-2"><div className="flex gap-2"><input type="date" value={dayOffDraft[sp.id] || ""} onChange={(e) => setDayOffDraft((prev) => ({ ...prev, [sp.id]: e.target.value }))} className="rounded bg-ink-3 p-1 text-xs text-ivory"/><button onClick={() => void addDayOff(sp)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">افزودن تعطیلی</button></div>{(sp.daysOff || []).map((date) => <button key={date} onClick={() => void removeDayOff(sp, date)} className="mr-1 mt-1 rounded bg-ink-3 px-2 py-1 text-xs text-ivory">{date} ×</button>)}</div>
+        </>}
+      </div>)}</div>
     </div>
   );
 }
@@ -1015,40 +1000,36 @@ function FinanceTab() {
 
 function SettingsTab() {
   const { settings, updateSettings } = useData();
-  return (
-    <div className="space-y-6">
-      <h2 className="font-serif text-xl text-ivory">تنظیمات کلی و مالی</h2>
-      <div className="rounded-xl bg-ink-2 p-4">
-        <h4 className="font-bold text-ivory">واحد پول</h4>
-        <p className="mt-2 text-sm text-ivory-2/90">واحد پول فعلی: <span className="font-bold text-champagne">تومان</span> — تمام قیمت‌ها به تومان نمایش داده می‌شوند و هیچ اثری از دلار در رابط کاربری نیست.</p>
-      </div>
-      <div className="rounded-xl bg-ink-2 p-4">
-        <h4 className="font-bold text-ivory">مدیریت بیعانه</h4>
-        <label className="mt-3 flex items-center gap-2 text-sm text-ivory"><input type="checkbox" checked={settings.depositGlobalEnabled} onChange={(e) => updateSettings({ depositGlobalEnabled: e.target.checked })} /> فعال‌سازی کلی بیعانه</label>
-        <div className="mt-3 grid gap-2 md:grid-cols-3">
-          <select value={settings.depositGlobalType} onChange={(e) => updateSettings({ depositGlobalType: e.target.value as any })} className="rounded bg-ink-3 p-2 text-sm text-ivory"><option value="percent">درصد</option><option value="fixed">مبلغ ثابت</option></select>
-          <input type="number" value={settings.depositGlobalValue} onChange={(e) => updateSettings({ depositGlobalValue: Number(e.target.value) })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
-          <span className="text-xs text-mist self-center">{settings.depositGlobalType === "percent" ? `${settings.depositGlobalValue}% از مبلغ کل` : formatToman(settings.depositGlobalValue)}</span>
-        </div>
-        <p className="mt-2 text-xs text-mist">در صورت فعال بودن بیعانه کلی، تمام خدماتی که بیعانه اختصاصی ندارند از این مقدار استفاده می‌کنند. در صورت غیرفعال بودن، فقط خدمات دارای بیعانه اختصاصی بیعانه می‌گیرند.</p>
-      </div>
-      <div className="rounded-xl bg-ink-2 p-4">
-        <h4 className="font-bold text-ivory">ساعات کاری و تعطیلات</h4>
-        <input value={settings.workingHoursNote} onChange={(e) => updateSettings({ workingHoursNote: e.target.value })} className="mt-2 w-full rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="ساعات کاری" />
-        <p className="mt-2 text-xs text-mist">تعطیلات (ISO):</p>
-        <div className="mt-1 flex flex-wrap gap-1">
-          {settings.holidays.map((h, i) => (
-            <span key={i} className="rounded-full bg-ink-3 px-2 py-1 text-xs text-ivory">{h} <button onClick={() => updateSettings({ holidays: settings.holidays.filter((_, idx) => idx !== i) })} className="text-red-300">✕</button></span>
-          ))}
-        </div>
-        <div className="mt-2 flex gap-2">
-          <input id="hol" type="date" className="rounded bg-ink-3 p-2 text-xs text-ivory" />
-          <button onClick={() => {
-            const el = document.getElementById("hol") as HTMLInputElement;
-            if (el?.value) updateSettings({ holidays: [...settings.holidays, el.value] });
-          }} className="rounded bg-white/5 px-3 py-1 text-xs text-ivory">افزودن تعطیلی</button>
-        </div>
-      </div>
+  const [deposit, setDeposit] = useState<{ enabled: boolean; type: "fixed" | "percent"; value: number } | null>(null);
+  const [holidays, setHolidays] = useState<{ date: string; label: string | null }[]>([]);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { let active = true; void Promise.all([adminAuthRequest<{ enabled: boolean; type: "fixed" | "percent"; value: number }>("/api/admin/booking-settings"), listGlobalHolidays()]).then(([current, dates]) => { if (active) { setDeposit(current); setHolidays(dates); } }).catch((error) => alert(error.message)); return () => { active = false; }; }, []);
+  const addHoliday = async () => {
+    const el = document.getElementById("hol") as HTMLInputElement; if (!el?.value) return;
+    try { const added = await adminAuthRequest<{ date: string; label: string | null }>("/api/admin/holidays", { method: "POST", body: JSON.stringify({ date: el.value }) }); setHolidays((prev) => [...prev, added].sort((a, b) => a.date.localeCompare(b.date))); el.value = ""; }
+    catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); }
+  };
+  const removeHoliday = async (date: string) => {
+    try { await adminAuthRequest(`/api/admin/holidays/${encodeURIComponent(date)}`, { method: "DELETE" }); setHolidays((prev) => prev.filter((item) => item.date !== date)); }
+    catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); }
+  };
+  const saveDeposit = async () => {
+    if (!deposit || saving) return; setSaving(true);
+    try { const saved = await saveGlobalDeposit(deposit); setDeposit(saved); }
+    catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); }
+    finally { setSaving(false); }
+  };
+  return <div className="space-y-6"><h2 className="font-serif text-xl text-ivory">تنظیمات کلی و مالی</h2>
+    <div className="rounded-xl bg-ink-2 p-4"><h4 className="font-bold text-ivory">واحد پول</h4><p className="mt-2 text-sm text-ivory-2/90">واحد پول فعلی: <span className="font-bold text-champagne">تومان</span> — تمام قیمت‌ها به تومان نمایش داده می‌شوند و هیچ اثری از دلار در رابط کاربری نیست.</p></div>
+    <div className="rounded-xl bg-ink-2 p-4"><h4 className="font-bold text-ivory">مدیریت بیعانه</h4>
+      {deposit && <><label className="mt-3 flex items-center gap-2 text-sm text-ivory"><input type="checkbox" checked={deposit.enabled} onChange={(e) => setDeposit({ ...deposit, enabled: e.target.checked })} /> فعال‌سازی کلی بیعانه</label>
+      <div className="mt-3 grid gap-2 md:grid-cols-3"><select value={deposit.type} onChange={(e) => setDeposit({ ...deposit, type: e.target.value as "fixed" | "percent" })} className="rounded bg-ink-3 p-2 text-sm text-ivory"><option value="percent">درصد</option><option value="fixed">مبلغ ثابت</option></select><input type="number" min={0} max={deposit.type === "percent" ? 100 : undefined} value={deposit.value} onChange={(e) => setDeposit({ ...deposit, value: Number(e.target.value) })} className="rounded bg-ink-3 p-2 text-sm text-ivory" /><span className="text-xs text-mist self-center">{deposit.type === "percent" ? `${deposit.value}% از مبلغ کل` : formatToman(deposit.value)}</span></div>
+      <button disabled={saving} onClick={() => void saveDeposit()} className="mt-3 rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink">ذخیره</button></>}
+      <p className="mt-2 text-xs text-mist">در صورت فعال بودن بیعانه کلی، تمام خدماتی که بیعانه اختصاصی ندارند از این مقدار استفاده می‌کنند. در صورت غیرفعال بودن، فقط خدمات دارای بیعانه اختصاصی بیعانه می‌گیرند.</p>
     </div>
-  );
+    <div className="rounded-xl bg-ink-2 p-4"><h4 className="font-bold text-ivory">ساعات کاری و تعطیلات</h4><input value={settings.workingHoursNote} onChange={(e) => updateSettings({ workingHoursNote: e.target.value })} className="mt-2 w-full rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="ساعات کاری" /><p className="mt-2 text-xs text-mist">تعطیلات (ISO):</p>
+      <div className="mt-1 flex flex-wrap gap-1">{holidays.map((holiday) => <span key={holiday.date} className="rounded-full bg-ink-3 px-2 py-1 text-xs text-ivory"><button onClick={async () => { const label = prompt("نام تعطیلی:", holiday.label || ""); if (label === null) return; try { const updated = await adminAuthRequest<{ date: string; label: string | null }>(`/api/admin/holidays/${encodeURIComponent(holiday.date)}`, { method: "PATCH", body: JSON.stringify({ label }) }); setHolidays((prev) => prev.map((item) => item.date === holiday.date ? updated : item)); } catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); } }}>{holiday.date}</button> <button onClick={() => void removeHoliday(holiday.date)} className="text-red-300">✕</button></span>)}</div>
+      <div className="mt-2 flex gap-2"><input id="hol" type="date" className="rounded bg-ink-3 p-2 text-xs text-ivory" /><button onClick={() => void addHoliday()} className="rounded bg-white/5 px-3 py-1 text-xs text-ivory">افزودن تعطیلی</button></div>
+    </div>
+  </div>;
 }
