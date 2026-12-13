@@ -12,8 +12,9 @@ import { uid } from "@/lib/storage";
 import { itemBelongsToCategory, subCategoriesOf, sortCategories } from "@/lib/categories";
 import { adminAuthRequest } from "@/lib/adminAuthApi";
 import { fromApiCategory, fromApiBooking, listAdminCategories, listAdminSpecialists, listAdminBookings, saveGlobalDeposit, listGlobalHolidays, fromApiSpecialist, toApiCategory, toApiHours } from "@/lib/adminManagementApi";
+import { exportCurrentBrowserData, type BrowserBackup } from "@/lib/browserDataExport";
 
-type Tab = "dashboard" | "categories" | "lookbook" | "bookings" | "customers" | "account" | "specialists" | "media" | "cms" | "finance" | "settings" | "audit";
+type Tab = "dashboard" | "categories" | "lookbook" | "bookings" | "customers" | "account" | "specialists" | "media" | "cms" | "finance" | "settings" | "audit" | "backup";
 
 export default function AdminPanel({ onClose }: { onClose?: () => void }) {
   const [tab, setTab] = useState<Tab>("dashboard");
@@ -34,6 +35,7 @@ export default function AdminPanel({ onClose }: { onClose?: () => void }) {
     { id: "finance", label: "مالی" },
     { id: "settings", label: "تنظیمات" },
     { id: "audit", label: "گزارش‌ها" },
+    { id: "backup", label: "پشتیبان‌گیری و انتقال اطلاعات" },
   ];
 
   if (!isAdmin || !user) {
@@ -100,6 +102,7 @@ export default function AdminPanel({ onClose }: { onClose?: () => void }) {
                 </div>
               </div>
             )}
+            {tab === "backup" && <BrowserBackupTab />}
           </div>
         </div>
       </div>
@@ -1135,4 +1138,63 @@ function SettingsTab() {
       <div className="mt-2 flex flex-wrap items-center gap-2"><JalaliDatePicker value={holidayDate || null} onChange={setHolidayDate} allowPast allowFridays className="rounded bg-ink-3 p-2 text-xs text-ivory" /><button onClick={() => void addHoliday()} className="rounded bg-white/5 px-3 py-1 text-xs text-ivory">افزودن تعطیلی</button></div>
     </div>
   </div>;
+}
+
+function BrowserBackupTab() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lastReport, setLastReport] = useState<BrowserBackup | null>(null);
+  const [downloadedName, setDownloadedName] = useState<string | null>(null);
+
+  const download = async () => {
+    setError(null);
+    const accepted = window.confirm(
+      "هشدار محرمانگی: نسخهٔ پشتیبان ممکن است شامل اطلاعات حساس مشتریان، از جمله رمزهای قدیمیِ ذخیره‌شده به‌صورت متن‌خام در رکوردهای مشتری باشد. فایل را فقط در محل امن و محدود نگهداری کنید. کلید احراز هویت جاری و نشست مدیر عمداً صادر نمی‌شوند. ادامه می‌دهید؟",
+    );
+    if (!accepted) return;
+
+    setBusy(true);
+    try {
+      const result = await exportCurrentBrowserData();
+      setLastReport(result.backup);
+      setDownloadedName(result.filename);
+    } catch {
+      // Never attach raw storage values or exception details to UI/log output.
+      setError("خواندن امن داده‌های مرورگر یا ساخت فایل پشتیبان انجام نشد. هیچ داده‌ای به سرور ارسال نشده است.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const unresolvedCount = lastReport?.inventory.localStorage.unresolvedKeys.length ?? 0;
+  const sessionCount = lastReport?.inventory.sessionStorage.observedKeyNames.length ?? 0;
+  const idbCount = lastReport?.inventory.indexedDB.databaseNames.length ?? 0;
+
+  return (
+    <div className="mx-auto max-w-4xl space-y-5">
+      <div>
+        <h2 className="font-serif text-2xl text-ivory">پشتیبان‌گیری و انتقال اطلاعات</h2>
+        <p className="mt-2 text-sm leading-7 text-mist">نسخهٔ خام و فقط‌خواندنی از کلیدهای شناخته‌شدهٔ مرورگر فعلی می‌سازد. فایل در همین مرورگر دانلود می‌شود؛ به API، سرور، یا سرویس بیرونی ارسال نمی‌شود و هیچ مقداری در مرورگر تغییر نمی‌کند.</p>
+      </div>
+
+      <div role="alert" className="rounded-xl border border-amber-300/30 bg-amber-300/5 p-4 text-sm leading-7 text-amber-100">
+        این پشتیبان ممکن است حاوی اطلاعات محرمانهٔ مشتریان باشد. داده‌های مشتری می‌توانند فیلد رمز قدیمی و متن‌خام داشته باشند؛ فایل را با دیگران به‌اشتراک نگذارید و در محل امن نگهداری کنید. در مرحلهٔ واردسازی آتی، رمزهای مهاجرتی باید پیش از ذخیره‌سازی با سازوکار امن hash شوند. مقدار کلید نشست/احراز هویت جاری از پشتیبان حذف می‌شود.
+      </div>
+
+      {error && <p role="alert" className="rounded-xl border border-red-300/20 bg-red-300/5 p-3 text-sm text-red-200">{error}</p>}
+      <button type="button" onClick={() => void download()} disabled={busy} className="rounded-full bg-champagne px-5 py-3 text-sm font-bold text-ink disabled:opacity-50">
+        {busy ? "در حال آماده‌سازی نسخهٔ پشتیبان…" : "دانلود نسخه پشتیبان اطلاعات مرورگر"}
+      </button>
+
+      {downloadedName && lastReport && (
+        <section role="status" className="space-y-3 rounded-xl border border-white/10 bg-ink-2 p-4 text-sm">
+          <p className="font-bold text-emerald-200">فایل آماده شد: <span dir="ltr">{downloadedName}</span></p>
+          <p className="text-mist">کلیدهای پشتیبانی‌شدهٔ صادرشده: {lastReport.inventory.localStorage.exportedKeys.length} از {lastReport.inventory.localStorage.supportedKeys.length}؛ کلیدهای غایب: {lastReport.inventory.localStorage.missingKeys.length}.</p>
+          <p className="text-mist">منابع حل‌نشدهٔ LocalStorage: {unresolvedCount}؛ نام‌های sessionStorage صادرنشده: {sessionCount}؛ پایگاه‌های IndexedDB که فقط نامشان دیده شد: {idbCount}.</p>
+          <p className="text-mist">کلید احراز هویت legacy عمداً صادر نشد. گزارش کاملِ منابع صادرشده، حذف‌شده و حل‌نشده داخل فایل JSON است؛ مقدار منابع حل‌نشده داخل فایل قرار نمی‌گیرد.</p>
+          {lastReport.warnings.length > 0 && <ul className="list-inside list-disc space-y-1 text-xs text-amber-200">{lastReport.warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul>}
+        </section>
+      )}
+    </div>
+  );
 }
