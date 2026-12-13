@@ -4,7 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "concurrently --kill-others --names frontend,backend --prefix-colors cyan,green \"npm:dev:frontend\" \"npm:dev:backend\"",
+    "dev:frontend": "vite --host 127.0.0.1 --port 5173 --strictPort",
+    "dev:backend": "npm --prefix backend run dev",
     "build": "vite build",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "preview": "vite preview"
@@ -23,6 +25,7 @@
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "5.1.1",
+    "concurrently": "^10.1.0",
     "tailwindcss": "4.1.17",
     "typescript": "5.9.3",
     "vite": "7.3.8",
