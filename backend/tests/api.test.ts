@@ -201,6 +201,26 @@ test("availability rejects a specialist not assigned to the service root categor
   assert.equal(response.json().error.code, "SPECIALIST_NOT_ELIGIBLE");
 });
 
+test("a specialist assigned directly to a bookable subcategory is eligible for that service", async (t) => {
+  const { app, repository } = setup();
+  t.after(() => app.close());
+  repository.specialists[0].categoryIds = [service.id];
+  const response = await app.inject({ method: "GET", url: `/api/availability?date=${appointmentDate}&specialistId=${specialist.id}&serviceId=${service.id}` });
+  assert.equal(response.statusCode, 200);
+});
+
+test("specialist without an explicitly configured weekly schedule has no bookable availability", async (t) => {
+  const { app, repository } = setup();
+  t.after(() => app.close());
+  repository.specialists[0].workingHours = [];
+  const availability = await app.inject({ method: "GET", url: `/api/availability?date=${appointmentDate}&specialistId=${specialist.id}&serviceId=${service.id}` });
+  assert.equal(availability.statusCode, 200);
+  assert.deepEqual(availability.json().availableSlots, []);
+  const booking = await app.inject({ method: "POST", url: "/api/bookings", payload: bookingBody() });
+  assert.equal(booking.statusCode, 409);
+  assert.equal(booking.json().error.code, "SLOT_UNAVAILABLE");
+});
+
 test("booking creation rejects a specialist not assigned to the service root category", async (t) => {
   const { app, repository } = setup();
   t.after(() => app.close());

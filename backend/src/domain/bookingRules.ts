@@ -119,12 +119,13 @@ export function bookingSlotIsAvailable(input: {
 
   const endMinute = startMinute + service.durationMinutes;
   const dayOfWeek = getPersianWeekday(date);
-  if (specialist.workingHours.length > 0) {
-    const workHours = specialist.workingHours.find((hours) => hours.dayOfWeek === dayOfWeek);
-    if (!workHours?.isWorking) return false;
-    if (startMinute < workHours.startMinute || endMinute > workHours.endMinute) return false;
-    if (overlapsBreak(startMinute, endMinute, workHours)) return false;
-  }
+  // Missing schedule is not an implicit 24/7 schedule. New specialists stay
+  // unavailable until a manager explicitly saves working hours.
+  if (specialist.workingHours.length === 0) return false;
+  const workHours = specialist.workingHours.find((hours) => hours.dayOfWeek === dayOfWeek);
+  if (!workHours?.isWorking) return false;
+  if (startMinute < workHours.startMinute || endMinute > workHours.endMinute) return false;
+  if (overlapsBreak(startMinute, endMinute, workHours)) return false;
 
   const overlappingBookings = context.bookings.filter((booking: ExistingBooking) => {
     if (booking.specialistId !== specialist.id || NON_BLOCKING_STATUSES.has(booking.status)) return false;

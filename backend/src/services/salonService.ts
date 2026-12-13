@@ -64,7 +64,7 @@ export class SalonService {
   private assertSpecialistEligible(context: BookingContext, service: CategoryRecord) {
     const categoryIds = rootAndSubCategory(service, context.categories);
     if (!categoryIds) throw new ApiError(422, "INVALID_CATEGORY_TREE", "The selected service has no valid parent category");
-    if (!context.specialist?.categoryIds.includes(categoryIds.categoryId)) {
+    if (!context.specialist?.categoryIds.includes(categoryIds.categoryId) && !context.specialist?.categoryIds.includes(service.id)) {
       throw new ApiError(422, "SPECIALIST_NOT_ELIGIBLE", "The selected specialist is not assigned to the service category");
     }
     return categoryIds;

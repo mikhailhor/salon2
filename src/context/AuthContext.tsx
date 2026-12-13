@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import type { Customer } from "@/types";
 import { loadFromStorage, saveToStorage, STORAGE_KEYS, uid } from "@/lib/storage";
 import { useData } from "@/context/DataContext";
-import { adminAuthRequest, getAdminSession, type AdminSessionData } from "@/lib/adminAuthApi";
+import { adminAuthRequest, getAdminSession, setAdminCsrfToken, type AdminSessionData } from "@/lib/adminAuthApi";
 
 type AuthUser = Customer;
 
@@ -32,9 +32,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let active = true;
     void getAdminSession().then((session) => {
-      if (active) setAdminSession(session);
+      if (active) { setAdminSession(session); setAdminCsrfToken(session.csrfToken); }
     }).catch(() => {
-      if (active) setAdminSession(null);
+      if (active) { setAdminSession(null); setAdminCsrfToken(null); }
     }).finally(() => {
       if (active) setAuthLoading(false);
     });
@@ -61,6 +61,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         body: JSON.stringify({ username: phoneOrEmail, password }),
       });
       setAdminSession(session);
+      setAdminCsrfToken(session.csrfToken);
       setCustomerUser(null);
       return { ok: true };
     } catch (adminError) {
@@ -73,6 +74,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       );
       if (!found) return { ok: false, message: adminError instanceof Error ? adminError.message : "شماره موبایل/ایمیل یا رمز عبور اشتباه است." };
       setAdminSession(null);
+      setAdminCsrfToken(null);
       setCustomerUser(found);
       return { ok: true };
     }
@@ -105,6 +107,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }).catch(() => undefined);
     }
     setAdminSession(null);
+    setAdminCsrfToken(null);
     setCustomerUser(null);
     saveToStorage(STORAGE_KEYS.auth, null);
   }, [adminSession]);
