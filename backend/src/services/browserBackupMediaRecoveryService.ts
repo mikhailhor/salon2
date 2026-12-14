@@ -16,11 +16,16 @@ type Row = Record<string, any>;
 type VideoPlanItem = { sourceIndex: number; source: Row; sourceRef: string; sourcePath: string; mediaId: string; bytes: Buffer; mimeType: string; byteSize: number; sha256: string; lookbookData: Row; reusedAsset: boolean };
 type QuarantinePlanItem = { sourceIndex: number; source: Row; sourceRef: string; originalSourceId: string; filename: string; sourceReferenceKind: string; sourceReferenceHash: string | null; metadata: Record<string, unknown>; usedIn: string[]; bytes: Buffer | null; mimeType: string | null; sha256: string | null; byteSize: number | null; bytesStatus: "stored" | "unavailable" | "overLimit"; reason: string | null };
 type PlanInternal = { backupSha256: string; adminId: string; token: string; expiresAt: number; videos: VideoPlanItem[]; quarantine: QuarantinePlanItem[]; totalBytes: number; budgetExceeded: boolean };
+type LegacyBytesInfo = { bytes: Buffer | null; byteSize: number; sha256: string | null; mimeType: string | null; overLimit: boolean };
 export type MediaRecoveryVerification = { status: "verified" | "pending"; checksPassed: number; checksTotal: number; failedCheckGroups: string[]; verifiedAt: string | null };
 export type MediaRecoveryResult = { sourceBackupSha256: string; recoveryStage: string; preservedLookbookVideos: number; quarantinedRecords: number; bytesStored: number; committedAt: string; verification: MediaRecoveryVerification; alreadyCommitted?: boolean };
 
 const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const isRecord = (value: unknown): value is Row => typeof value === "object" && value !== null && !Array.isArray(value);
+function phase1LedgerVerified(ledger: Row | null) {
+  const verification = ledger && isRecord(ledger.result) ? ledger.result.verification : null;
+  return isRecord(verification) && verification.status === "verified" && Number.isInteger(verification.checksTotal) && verification.checksTotal > 0 && verification.checksPassed === verification.checksTotal && Array.isArray(verification.failedCheckGroups) && verification.failedCheckGroups.length === 0 && typeof verification.verifiedAt === "string" && Number.isFinite(Date.parse(verification.verifiedAt));
+}
 const isLocalPath = (value: unknown): value is string => typeof value === "string" && (value.startsWith("/") || value.startsWith("./")) && !value.startsWith("//") && !value.startsWith("/api/");
 const parseDataUrl = (value: unknown) => {
   if (typeof value !== "string") return null;
@@ -62,7 +67,7 @@ export class BrowserBackupMediaRecoveryService {
   constructor(
     private readonly prisma: PrismaClientLike,
     private readonly mediaStorage: LocalMediaStorageService,
-    private readonly staticAssets: Pick<PublicStaticAssetResolver, "read"> = new PublicStaticAssetResolver(),
+    private readonly staticAssets: Pick<PublicStaticAssetResolver, "read"> & Partial<Pick<PublicStaticAssetResolver, "stat">> = new PublicStaticAssetResolver(),
     private readonly now: () => Date = () => new Date(),
   ) {}
 
@@ -82,7 +87,7 @@ export class BrowserBackupMediaRecoveryService {
     } catch { return false; }
   }
 
-  private async bytesForLegacyRow(row: Row): Promise<{ bytes: Buffer; mimeType: string | null; verifiedMime: boolean } | null> {
+  private async bytesForLegacyRow(row: Row): Promise<LegacyBytesInfo | null> {
     const url = row.url;
     let bytes: Buffer | null = null;
     let claimedMime: string | null = typeof row.mimeType === "string" ? row.mimeType.toLowerCase() : null;
@@ -92,6 +97,10 @@ export class BrowserBackupMediaRecoveryService {
     else if (isLocalPath(url)) {
       const asset = await this.staticAssets.read(url);
       if (asset) { bytes = asset.bytes; claimedMime = asset.mimeType; }
+      else {
+        const stat = await this.staticAssets.stat?.(url);
+        if (stat && stat.byteSize > MAX_MEDIA_BYTES) return { bytes: null, byteSize: stat.byteSize, sha256: null, mimeType: null, overLimit: true };
+      }
     } else {
       const id = /^\/api\/(?:admin\/)?media\/([A-Za-z0-9_-]{1,200})(?:\/content)?$/.exec(url)?.[1];
       if (id) {
@@ -104,17 +113,26 @@ export class BrowserBackupMediaRecoveryService {
       // External URLs are intentionally not fetched.
     }
     if (!bytes || !bytes.length) return null;
-    if (bytes.length > MAX_MEDIA_BYTES) return { bytes, mimeType: null, verifiedMime: false };
+    const actualSha256 = sha256(bytes);
+    if (bytes.length > MAX_MEDIA_BYTES) return { bytes: null, byteSize: bytes.length, sha256: actualSha256, mimeType: null, overLimit: true };
     const verifiedMime = Boolean(claimedMime && verifyMediaSignature(bytes, claimedMime));
-    return { bytes, mimeType: verifiedMime ? claimedMime : null, verifiedMime };
+    return { bytes, byteSize: bytes.length, sha256: actualSha256, mimeType: verifiedMime ? claimedMime : null, overLimit: false };
   }
 
   async createPlan(backupInput: unknown, adminId: string) {
     const parsed = parseBrowserBackupForImport(backupInput);
+    const phase1 = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { result: true } });
+    if (!phase1LedgerVerified(phase1)) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "Phase 2 متوقف شد: وضعیت Phase 1 باید verified باشد و همهٔ بررسی‌های آن موفق شده باشند.");
     const existingLedger = await this.prisma.mediaRecoveryImport.findUnique({ where: { sourceBackupSha256_recoveryStage: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE } } });
-    if (existingLedger) return { ...existingLedger.result as object, alreadyCommitted: true };
-    const phase1 = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { backupSha256: true } });
-    if (!phase1) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "This backup has no completed Phase 1 import ledger; media recovery is unavailable.");
+    if (existingLedger) {
+      if (existingLedger.status === "verified") return await this.persistedPlanResponse(parsed, existingLedger, adminId, null);
+      if (["pending", "committed-pending-verification"].includes(existingLedger.status)) {
+        const expiresAt = this.now().getTime() + MEDIA_RECOVERY_TTL_MS;
+        const token = this.issueToken(parsed.backupSha256, adminId, expiresAt);
+        return await this.persistedPlanResponse(parsed, existingLedger, adminId, { token, expiresAt });
+      }
+      throw new ApiError(409, "MEDIA_RECOVERY_STATUS_UNSUPPORTED", "وضعیت ثبت‌شدهٔ بازیابی قابل ادامه نیست؛ هیچ داده‌ای تغییر نکرد.");
+    }
     const lookbookRows: Row[] = Array.isArray(parsed.data[BACKUP_KEYS.lookbook]) ? parsed.data[BACKUP_KEYS.lookbook] as Row[] : [];
     const mediaRows: Row[] = Array.isArray(parsed.data[BACKUP_KEYS.media]) ? parsed.data[BACKUP_KEYS.media] as Row[] : [];
     const legacyUnknown = mediaRows.map((row, index) => ({ row, index })).filter(({ row }) => row.isPublic === undefined && row.everPublic === undefined);
@@ -164,11 +182,11 @@ export class BrowserBackupMediaRecoveryService {
       if (!mediaIdPattern.test(String(row.id))) throw new ApiError(409, "QUARANTINE_SOURCE_ID_INVALID", "A quarantine source identifier is invalid.");
       const reference = typeof row.url === "string" ? row.url : "";
       const bytesInfo = reference ? await this.bytesForLegacyRow(row) : null;
-      const overLimit = Boolean(bytesInfo && bytesInfo.bytes.length > MAX_MEDIA_BYTES);
-      const bytesStatus: QuarantinePlanItem["bytesStatus"] = overLimit ? "overLimit" : bytesInfo ? "stored" : "unavailable";
+      const overLimit = Boolean(bytesInfo?.overLimit || (bytesInfo && bytesInfo.byteSize > MAX_MEDIA_BYTES));
+      const bytesStatus: QuarantinePlanItem["bytesStatus"] = overLimit ? "overLimit" : bytesInfo?.bytes ? "stored" : "unavailable";
       const bytes = bytesStatus === "stored" ? bytesInfo!.bytes : null;
-      const sourceByteSize = bytesInfo?.bytes.length ?? null;
-      const sourceSha256 = bytesInfo ? sha256(bytesInfo.bytes) : null;
+      const sourceByteSize = bytesInfo?.byteSize ?? null;
+      const sourceSha256 = bytesInfo?.sha256 ?? null;
       const filename = safeOriginalFilename(typeof row.filename === "string" ? row.filename : "legacy-media");
       quarantine.push({
         sourceIndex: index, source: { id: row.id, url: row.url, mimeType: row.mimeType }, sourceRef: `media-${String(index + 1).padStart(3, "0")}`,
@@ -182,10 +200,9 @@ export class BrowserBackupMediaRecoveryService {
 
     const uniqueVideoBytes = new Map<string, VideoPlanItem>();
     for (const item of staticVideos) if (!item.reusedAsset && !uniqueVideoBytes.has(item.mediaId)) uniqueVideoBytes.set(item.mediaId, item);
-    const totalBytes = [...uniqueVideoBytes.values()].reduce((sum, item) => sum + item.byteSize, 0) + quarantine.reduce((sum, item) => sum + (item.byteSize ?? 0), 0);
+    const totalBytes = [...uniqueVideoBytes.values()].reduce((sum, item) => sum + item.byteSize, 0) + quarantine.filter((item) => item.bytesStatus === "stored").reduce((sum, item) => sum + (item.byteSize ?? 0), 0);
     const budgetExceeded = totalBytes > MAX_PLAN_STATIC_BYTES;
-    const blockedByPerFileLimit = quarantine.some((item) => item.bytesStatus === "overLimit");
-    const canCommit = !budgetExceeded && !blockedByPerFileLimit;
+    const canCommit = !budgetExceeded;
     const expiresAt = this.now().getTime() + MEDIA_RECOVERY_TTL_MS;
     const token = canCommit ? this.issueToken(parsed.backupSha256, adminId, expiresAt) : "";
     if (canCommit) {
@@ -204,14 +221,14 @@ export class BrowserBackupMediaRecoveryService {
       aggregateLimitBytes: MAX_PLAN_STATIC_BYTES,
       aggregateWithinLimit: !budgetExceeded,
       canCommit,
-      blockedReason: budgetExceeded ? "aggregate-128-mib-budget-exceeded" : blockedByPerFileLimit ? "quarantine-file-exceeds-50-mib-per-file-limit" : null,
+      blockedReason: budgetExceeded ? "aggregate-128-mib-budget-exceeded" : null,
       stagedStrategy: budgetExceeded ? [
         { stage: "lookbook-video-preservation", reason: "Keep the existing 128 MiB cap and plan videos as their own bounded stage." },
         { stage: "unknown-visibility-quarantine", reason: "Plan quarantine rows separately; keep unknown visibility and avoid public relations." },
       ] : [],
       items: [
-        ...staticVideos.map((item) => ({ sourceRef: item.sourceRef, kind: "lookbook-video", status: item.reusedAsset ? "verified-existing-public-asset" : "eligible", bytesAvailable: true, byteSize: item.byteSize, sha256: item.sha256 })),
-        ...quarantine.map((item) => ({ sourceRef: item.sourceRef, kind: "unknown-visibility-quarantine", filename: item.sourceRef, mimeType: item.mimeType, status: item.bytesStatus === "stored" ? "bytes-ready-for-quarantine" : item.bytesStatus === "overLimit" ? "bytes-available-over-limit" : "bytesUnavailable", bytesAvailable: item.bytesStatus !== "unavailable", byteSize: item.byteSize, sha256: item.sha256, usedInCount: item.usedIn.length })),
+        ...staticVideos.map((item) => ({ sourceRef: item.sourceRef, kind: "lookbook-video", status: item.reusedAsset ? "verified-existing-public-asset" : "eligible-for-exact-byte-copy", bytesAvailable: item.reusedAsset, sourceBytesAvailable: true, byteSize: item.byteSize, sha256: item.sha256 })),
+        ...quarantine.map((item) => ({ sourceRef: item.sourceRef, kind: "unknown-visibility-quarantine", filename: item.sourceRef, mimeType: item.mimeType, status: item.bytesStatus === "stored" ? "bytes-ready-for-quarantine" : item.bytesStatus === "overLimit" ? "overLimit" : "bytesUnavailable", reasonCode: item.reason, bytesAvailable: false, sourceBytesAvailable: item.bytesStatus !== "unavailable", byteSize: item.byteSize, sha256: item.sha256, usedInCount: item.usedIn.length })),
       ],
       noRawUrlsReturned: true,
       noDatabaseWritesPerformed: true,
@@ -219,14 +236,115 @@ export class BrowserBackupMediaRecoveryService {
     };
   }
 
+  private async verificationInputs(parsed: ReturnType<typeof parseBrowserBackupForImport>) {
+    const lookbookRows: Row[] = Array.isArray(parsed.data[BACKUP_KEYS.lookbook]) ? parsed.data[BACKUP_KEYS.lookbook] as Row[] : [];
+    const videoItems: VideoPlanItem[] = [];
+    for (const { source, sourceIndex } of lookbookRows.map((source, sourceIndex) => ({ source, sourceIndex })).filter(({ source }) => source.mediaType === "video" && isLocalPath(source.videoUrl))) {
+      const asset = await this.staticAssets.read(source.videoUrl);
+      if (!asset || asset.byteSize <= PRE_PHASE2_MEDIA_LIMIT_BYTES || asset.byteSize > PHASE1_VERIFY_LIMIT || !isVideoMime(asset.mimeType) || !verifyMediaSignature(asset.bytes, asset.mimeType)) continue;
+      const mediaId = staticMediaId(staticReferenceKey(source.videoUrl), asset.sha256);
+      const lookbookData = { ...mapLookbook(source as Row & { id: string }), videoUrl: null, videoMediaId: mediaId };
+      videoItems.push({ sourceIndex, source, sourceRef: `lookbook-${String(sourceIndex + 1).padStart(3, "0")}`, sourcePath: source.videoUrl, mediaId, bytes: asset.bytes, mimeType: asset.mimeType, byteSize: asset.byteSize, sha256: asset.sha256, lookbookData, reusedAsset: true });
+    }
+    const mediaRows: Row[] = Array.isArray(parsed.data[BACKUP_KEYS.media]) ? parsed.data[BACKUP_KEYS.media] as Row[] : [];
+    const quarantineItems: QuarantinePlanItem[] = [];
+    for (const { row, index } of mediaRows.map((row, index) => ({ row, index })).filter(({ row }) => row.isPublic === undefined && row.everPublic === undefined)) {
+      const reference = typeof row.url === "string" ? row.url : "";
+      const bytesInfo = reference ? await this.bytesForLegacyRow(row) : null;
+      const overLimit = Boolean(bytesInfo?.overLimit || (bytesInfo && bytesInfo.byteSize > MAX_MEDIA_BYTES));
+      const bytesStatus: QuarantinePlanItem["bytesStatus"] = overLimit ? "overLimit" : bytesInfo?.bytes ? "stored" : "unavailable";
+      quarantineItems.push({
+        sourceIndex: index, source: { id: row.id, url: row.url, mimeType: row.mimeType }, sourceRef: `media-${String(index + 1).padStart(3, "0")}`,
+        originalSourceId: row.id, filename: safeOriginalFilename(typeof row.filename === "string" ? row.filename : "legacy-media"),
+        sourceReferenceKind: pathKind(reference), sourceReferenceHash: reference ? safeReferenceHash(reference) : null,
+        metadata: { ...decodeSourceMetadata(row), bytesStatusReason: overLimit ? "source-bytes-exceed-50-mib-cap" : bytesInfo ? null : "source-bytes-not-locally-available" },
+        usedIn: Array.isArray(row.usedIn) ? row.usedIn.filter((value: unknown): value is string => typeof value === "string") : [],
+        bytes: bytesStatus === "stored" ? bytesInfo!.bytes : null, mimeType: bytesInfo?.mimeType ?? null,
+        sha256: bytesInfo?.sha256 ?? null, byteSize: bytesInfo?.byteSize ?? null, bytesStatus,
+        reason: overLimit ? "bytes-over-limit" : bytesInfo ? null : "bytes-unavailable",
+      });
+    }
+    return { videoItems, quarantineItems };
+  }
+
+  private async resumePendingVerification(parsed: ReturnType<typeof parseBrowserBackupForImport>, prior: Row): Promise<MediaRecoveryResult> {
+    const phase1 = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { result: true } });
+    if (!phase1LedgerVerified(phase1)) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "Phase 1 no longer has a fully verified result; Phase 2 verification is blocked.");
+    const { videoItems, quarantineItems } = await this.verificationInputs(parsed);
+    const verification = await this.verifyCommitted(parsed.backupSha256, videoItems, quarantineItems);
+    const result = { ...(isRecord(prior.result) ? prior.result as unknown as MediaRecoveryResult : {}), sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE, verification } as MediaRecoveryResult;
+    await this.prisma.mediaRecoveryImport.update({ where: { sourceBackupSha256_recoveryStage: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE } }, data: { status: verification.status, result } });
+    this.plans.delete(parsed.backupSha256);
+    return { ...result, alreadyCommitted: true };
+  }
+
+  private async persistedPlanResponse(parsed: ReturnType<typeof parseBrowserBackupForImport>, ledger: Row, adminId: string, retry: { token: string; expiresAt: number } | null) {
+    const sourceLookbook: Row[] = Array.isArray(parsed.data[BACKUP_KEYS.lookbook]) ? parsed.data[BACKUP_KEYS.lookbook] as Row[] : [];
+    const sourceVideos = sourceLookbook.map((source, sourceIndex) => ({ source, sourceIndex })).filter(({ source }) => source.mediaType === "video" && isLocalPath(source.videoUrl));
+    const lookbookIds = sourceVideos.map(({ source }) => source.id);
+    const entries: Row[] = lookbookIds.length ? await this.prisma.lookbookEntry.findMany({ where: { id: { in: lookbookIds } }, select: { id: true, videoMediaId: true } }) : [];
+    const entryMap = new Map<string, Row>(entries.map((row: Row) => [row.id, row]));
+    const mediaIds = [...new Set(entries.map((row) => row.videoMediaId).filter((id): id is string => typeof id === "string"))];
+    const assets: Row[] = mediaIds.length ? await this.prisma.mediaAsset.findMany({ where: { id: { in: mediaIds } }, select: { id: true, storageKey: true, byteSize: true, sha256: true, mimeType: true, isPublic: true, everPublic: true } }) : [];
+    const assetMap = new Map<string, Row>(assets.map((row: Row) => [row.id, row]));
+    let totalPlanBytes = 0;
+    const videoItems = await Promise.all(sourceVideos.map(async ({ source, sourceIndex }) => {
+      const sourceRef = `lookbook-${String(sourceIndex + 1).padStart(3, "0")}`;
+      const mediaId = entryMap.get(source.id)?.videoMediaId;
+      const asset = typeof mediaId === "string" ? assetMap.get(mediaId) : null;
+      let bytesAvailable = false;
+      if (asset?.storageKey && Number.isInteger(Number(asset.byteSize)) && typeof asset.sha256 === "string") {
+        const bytes = await this.mediaStorage.get(asset.storageKey).catch(() => null);
+        bytesAvailable = Boolean(bytes && bytes.length === Number(asset.byteSize) && sha256(bytes) === asset.sha256 && asset.isPublic === true && asset.everPublic === true);
+      }
+      if (asset && bytesAvailable) totalPlanBytes += Number(asset.byteSize);
+      return { sourceRef, kind: "lookbook-video", status: bytesAvailable ? "verified" : "pending", bytesAvailable, sourceBytesAvailable: bytesAvailable, byteSize: asset ? Number(asset.byteSize) : null, sha256: asset?.sha256 ?? null };
+    }));
+    const quarantineRows: Row[] = await this.prisma.quarantinedMediaAsset.findMany({ where: { sourceBackupSha256: parsed.backupSha256 }, orderBy: { sourceOrdinal: "asc" }, select: { id: true, sourceOrdinal: true, originalFilename: true, mimeType: true, byteSize: true, sha256: true, storageKey: true, visibilityStatus: true, bytesStatus: true, originalMetadata: true, legacyUsedIn: true } });
+    const quarantineItems = await Promise.all(quarantineRows.map(async (row) => {
+      let bytesAvailable = false;
+      if (row.bytesStatus === "stored" && row.storageKey) {
+        const bytes = await this.mediaStorage.get(row.storageKey).catch(() => null);
+        bytesAvailable = Boolean(bytes && bytes.length === Number(row.byteSize) && sha256(bytes) === row.sha256);
+      }
+      if (bytesAvailable) totalPlanBytes += Number(row.byteSize);
+      return {
+        sourceRef: `media-${String(row.sourceOrdinal).padStart(3, "0")}`, kind: "unknown-visibility-quarantine", filename: row.originalFilename,
+        mimeType: row.mimeType, status: bytesAvailable ? "stored-and-verified" : row.bytesStatus === "overLimit" ? "overLimit" : row.bytesStatus === "unavailable" ? "bytesUnavailable" : "pending-verification",
+        reasonCode: isRecord(row.originalMetadata) ? row.originalMetadata.bytesStatusReason ?? null : null,
+        bytesAvailable, sourceBytesAvailable: row.bytesStatus === "stored" || row.bytesStatus === "overLimit", byteSize: row.byteSize == null ? null : Number(row.byteSize), sha256: row.sha256,
+        usedInCount: Array.isArray(row.legacyUsedIn) ? row.legacyUsedIn.length : 0, visibilityStatus: row.visibilityStatus,
+      };
+    }));
+    const priorResult = isRecord(ledger.result) ? ledger.result as unknown as MediaRecoveryResult : null;
+    const recoveryStatus = ledger.status === "committed-pending-verification" ? "pending" : ledger.status;
+    return {
+      sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE,
+      expiresAt: retry ? new Date(retry.expiresAt).toISOString() : null, planToken: retry?.token ?? null,
+      confirmationPhrase: confirmationFor(parsed.backupSha256), eligibleLookbookVideoCount: videoItems.length, quarantineRecordCount: quarantineRows.length,
+      totalPlanBytes, aggregateLimitBytes: MAX_PLAN_STATIC_BYTES, aggregateWithinLimit: totalPlanBytes <= MAX_PLAN_STATIC_BYTES,
+      canCommit: Boolean(retry), blockedReason: null, alreadyCommitted: true, recoveryStatus,
+      recoveryResult: priorResult ? { ...priorResult, alreadyCommitted: true } : null,
+      items: [...videoItems, ...quarantineItems], noRawUrlsReturned: true, noDatabaseWritesPerformed: true, noLocalStorageChanged: true,
+    };
+  }
+
   async commit(backupInput: unknown, adminId: string, planToken: string, confirmation: string): Promise<MediaRecoveryResult> {
     const parsed = parseBrowserBackupForImport(backupInput);
+    const phase1 = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { result: true } });
+    if (!phase1LedgerVerified(phase1)) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "Phase 2 متوقف شد: وضعیت Phase 1 باید verified باشد و همهٔ بررسی‌های آن موفق شده باشند.");
     const prior = await this.prisma.mediaRecoveryImport.findUnique({ where: { sourceBackupSha256_recoveryStage: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE } } });
-    if (prior) return { ...(prior.result as MediaRecoveryResult), alreadyCommitted: true };
+    if (prior) {
+      if (prior.status === "verified") return { ...(prior.result as MediaRecoveryResult), alreadyCommitted: true };
+      if (["pending", "committed-pending-verification"].includes(prior.status)) {
+        if (!this.verifyToken(planToken, parsed.backupSha256, adminId) || confirmation !== confirmationFor(parsed.backupSha256)) throw new ApiError(409, "MEDIA_RECOVERY_PENDING_REVIEW_REQUIRED", "برای بررسی مجدد، ابتدا Plan تازه بگیرید و عبارت تأیید دقیق را وارد کنید.");
+        return await this.resumePendingVerification(parsed, prior);
+      }
+      throw new ApiError(409, "MEDIA_RECOVERY_STATUS_UNSUPPORTED", "وضعیت ثبت‌شدهٔ بازیابی قابل ادامه نیست.");
+    }
     const plan = this.plans.get(parsed.backupSha256);
     if (!plan || plan.adminId !== adminId || !this.verifyToken(planToken, parsed.backupSha256, adminId) || plan.token !== planToken || plan.expiresAt <= this.now().getTime()) throw new ApiError(409, "MEDIA_RECOVERY_PLAN_EXPIRED", "A fresh Phase 2 media recovery plan is required.");
     if (plan.budgetExceeded) throw new ApiError(413, "MEDIA_RECOVERY_BUDGET_EXCEEDED", "The aggregate media recovery plan exceeds the existing 128 MiB cap.");
-    if (plan.quarantine.some((item) => item.bytesStatus === "overLimit")) throw new ApiError(413, "MEDIA_RECOVERY_PER_FILE_LIMIT_EXCEEDED", "At least one quarantine source exceeds the existing 50 MiB per-file cap.");
     if (confirmation !== confirmationFor(parsed.backupSha256)) throw new ApiError(409, "MEDIA_RECOVERY_CONFIRMATION_REQUIRED", "The exact displayed Phase 2 confirmation phrase is required.");
     if (sha256(JSON.stringify(parsed.backup)) !== parsed.backupSha256) throw new PreviewInputError("BACKUP_TAMPERED");
 
@@ -240,8 +358,9 @@ export class BrowserBackupMediaRecoveryService {
     for (const item of plan.quarantine) {
       const reference = typeof item.source.url === "string" ? item.source.url : "";
       const bytesInfo = reference ? await this.bytesForLegacyRow(item.source) : null;
-      if (item.bytesStatus === "stored" && (!bytesInfo || bytesInfo.bytes.length !== item.byteSize || sha256(bytesInfo.bytes) !== item.sha256)) throw new ApiError(409, "MEDIA_RECOVERY_SOURCE_CHANGED", "A quarantine source changed after planning; no data was stored.");
-      if (item.bytesStatus === "unavailable" && bytesInfo && bytesInfo.bytes.length <= MAX_MEDIA_BYTES) throw new ApiError(409, "MEDIA_RECOVERY_SOURCE_CHANGED", "A previously unavailable quarantine source changed after planning.");
+      if (item.bytesStatus === "stored" && (!bytesInfo?.bytes || bytesInfo.byteSize !== item.byteSize || bytesInfo.sha256 !== item.sha256)) throw new ApiError(409, "MEDIA_RECOVERY_SOURCE_CHANGED", "A quarantine source changed after planning; no data was stored.");
+      if (item.bytesStatus === "overLimit" && (!bytesInfo || bytesInfo.byteSize !== item.byteSize || item.sha256 !== null && bytesInfo.sha256 !== item.sha256 || !(bytesInfo.overLimit || bytesInfo.byteSize > MAX_MEDIA_BYTES))) throw new ApiError(409, "MEDIA_RECOVERY_SOURCE_CHANGED", "An over-limit quarantine source changed after planning.");
+      if (item.bytesStatus === "unavailable" && bytesInfo) throw new ApiError(409, "MEDIA_RECOVERY_SOURCE_CHANGED", "A previously unavailable quarantine source changed after planning.");
       freshQuarantine.push({ ...item, bytes: item.bytesStatus === "stored" ? bytesInfo!.bytes : null });
     }
 
@@ -271,8 +390,8 @@ export class BrowserBackupMediaRecoveryService {
         verification: { status: "pending", checksPassed: 0, checksTotal: 9, failedCheckGroups: [], verifiedAt: null },
       };
       await this.prisma.$transaction(async (tx) => {
-        const phase1 = await tx.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { id: true } });
-        if (!phase1) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "The Phase 1 ledger is required for Phase 2 recovery.");
+        const phase1 = await tx.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { result: true } });
+        if (!phase1LedgerVerified(phase1)) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "The Phase 1 ledger must remain fully verified for Phase 2 recovery.");
         const existingRecovery = await tx.mediaRecoveryImport.findUnique({ where: { sourceBackupSha256_recoveryStage: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE } } });
         if (existingRecovery) throw new ApiError(409, "MEDIA_RECOVERY_ALREADY_COMMITTED", "This recovery stage already has a result.");
 
@@ -381,9 +500,17 @@ export class BrowserBackupMediaRecoveryService {
   }
 
   async listQuarantined(page = 1, pageSize = 50) {
-    const rows = await this.prisma.quarantinedMediaAsset.findMany({ orderBy: [{ createdAt: "desc" }, { sourceOrdinal: "asc" }], skip: (page - 1) * pageSize, take: pageSize, select: { id: true, sourceOrdinal: true, originalFilename: true, mimeType: true, byteSize: true, sha256: true, visibilityStatus: true, bytesStatus: true, sourceBackupSha256: true, createdAt: true, originalMetadata: true } });
+    const rows = await this.prisma.quarantinedMediaAsset.findMany({ orderBy: [{ createdAt: "desc" }, { sourceOrdinal: "asc" }], skip: (page - 1) * pageSize, take: pageSize, select: { id: true, sourceOrdinal: true, originalFilename: true, mimeType: true, byteSize: true, sha256: true, storageKey: true, visibilityStatus: true, bytesStatus: true, sourceBackupSha256: true, createdAt: true, originalMetadata: true } });
     const total = await this.prisma.quarantinedMediaAsset.count();
-    return { data: rows.map((row: Row) => ({ id: row.id, sourceRef: `media-${String(row.sourceOrdinal).padStart(3, "0")}`, filename: row.originalFilename, mimeType: row.mimeType, byteSize: row.byteSize == null ? null : Number(row.byteSize), sha256: row.sha256, visibilityStatus: "unknown" as const, bytesStatus: row.bytesStatus, bytesSaved: row.bytesStatus === "stored", sourceBackupSha256: row.sourceBackupSha256, createdAt: row.createdAt })), total, page, pageSize, cacheControl: "no-store" as const };
+    const data = await Promise.all(rows.map(async (row: Row) => {
+      let bytesSaved = false;
+      if (row.bytesStatus === "stored" && row.storageKey) {
+        const bytes = await this.mediaStorage.get(row.storageKey).catch(() => null);
+        bytesSaved = Boolean(bytes && bytes.length === Number(row.byteSize) && sha256(bytes) === row.sha256);
+      }
+      return { id: row.id, sourceRef: `media-${String(row.sourceOrdinal).padStart(3, "0")}`, filename: row.originalFilename, mimeType: row.mimeType, byteSize: row.byteSize == null ? null : Number(row.byteSize), sha256: row.sha256, visibilityStatus: "unknown" as const, bytesStatus: bytesSaved ? "stored" : row.bytesStatus === "stored" ? "integrityPending" : row.bytesStatus, bytesSaved, bytesAvailable: bytesSaved, sourceBackupSha256: row.sourceBackupSha256, createdAt: row.createdAt, reasonCode: isRecord(row.originalMetadata) ? row.originalMetadata.bytesStatusReason ?? null : null };
+    }));
+    return { data, total, page, pageSize, cacheControl: "no-store" as const };
   }
 
   async quarantinedMediaForAdmin(id: string) {

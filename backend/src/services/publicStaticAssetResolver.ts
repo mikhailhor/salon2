@@ -25,6 +25,34 @@ export class PublicStaticAssetResolver {
     this.publicRoot = resolve(publicRoot);
   }
 
+  async stat(reference: unknown): Promise<{ byteSize: number } | null> {
+    if (typeof reference !== "string" || !reference || reference.length > 2048) return null;
+    if (reference.startsWith("//") || reference.includes("\\") || reference.includes("\0") || /^[a-z][a-z0-9+.-]*:/i.test(reference)) return null;
+    let decoded: string;
+    try { decoded = decodeURIComponent(reference); } catch { return null; }
+    if (decoded.includes("\\") || decoded.includes("\0") || decoded.includes("?") || decoded.includes("#")) return null;
+    const relativeRef = decoded.startsWith("/") ? decoded.slice(1) : decoded.startsWith("./") ? decoded.slice(2) : null;
+    if (!relativeRef || relativeRef.startsWith("/") || relativeRef.split("/").some((part) => !part || part === "." || part === "..")) return null;
+    let rootRealPath: string, targetRealPath: string;
+    try {
+      rootRealPath = await realpath(this.publicRoot);
+      const lexicalTarget = resolve(rootRealPath, relativeRef);
+      const lexicalRelative = relative(rootRealPath, lexicalTarget);
+      if (!lexicalRelative || lexicalRelative === ".." || lexicalRelative.startsWith(`..${sep}`) || isAbsolute(lexicalRelative)) return null;
+      targetRealPath = await realpath(lexicalTarget);
+    } catch { return null; }
+    const resolvedRelative = relative(rootRealPath, targetRealPath);
+    if (!resolvedRelative || resolvedRelative === ".." || resolvedRelative.startsWith(`..${sep}`) || isAbsolute(resolvedRelative)) return null;
+    let handle;
+    try {
+      handle = await open(targetRealPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      const before = await handle.stat(), reopenedPath = await realpath(targetRealPath), after = await handle.stat();
+      if (reopenedPath !== targetRealPath || !before.isFile() || !after.isFile() || before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.size < 0) return null;
+      return { byteSize: before.size };
+    } catch { return null; }
+    finally { await handle?.close().catch(() => undefined); }
+  }
+
   async read(reference: unknown): Promise<ResolvedPublicAsset | null> {
     if (typeof reference !== "string" || !reference || reference.length > 2048) return null;
     if (reference.startsWith("//") || reference.includes("\\") || reference.includes("\0") || /^[a-z][a-z0-9+.-]*:/i.test(reference)) return null;

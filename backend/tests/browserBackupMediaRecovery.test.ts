@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, rm, truncate, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { BACKUP_KEYS, SUPPORTED_BACKUP_KEYS, parseBrowserBackupForImport } from "../src/services/browserBackupPreviewService.ts";
 import { BrowserBackupMediaRecoveryService } from "../src/services/browserBackupMediaRecoveryService.ts";
 import { LocalMediaStorageService, MAX_MEDIA_BYTES } from "../src/services/mediaStorageService.ts";
 import { MEDIA_UPLOAD_BODY_LIMIT, MAX_MEDIA_BASE64_BYTES } from "../src/app.ts";
+import { PublicStaticAssetResolver } from "../src/services/publicStaticAssetResolver.ts";
 import type { PrismaClientLike } from "../src/repositories/prismaTypes.ts";
 
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -12,6 +16,22 @@ test("media upload byte and canonical base64 limits align at exactly 50 MiB", ()
   assert.equal(MAX_MEDIA_BYTES, 50 * 1024 * 1024);
   assert.equal(MAX_MEDIA_BASE64_BYTES, 4 * Math.ceil(MAX_MEDIA_BYTES / 3));
   assert.ok(MEDIA_UPLOAD_BODY_LIMIT >= MAX_MEDIA_BASE64_BYTES);
+});
+
+test("static resolver stats an over-limit local source without loading its bytes", async () => {
+  const publicRoot = await mkdtemp(join(tmpdir(), "salon-static-stat-test-"));
+  try {
+    await mkdir(join(publicRoot, "legacy"));
+    const file = join(publicRoot, "legacy", "large.jpg");
+    await writeFile(file, Buffer.from([0xff]));
+    await truncate(file, MAX_MEDIA_BYTES + 1);
+    const resolver = new PublicStaticAssetResolver(publicRoot);
+    assert.deepEqual(await resolver.stat("/legacy/large.jpg"), { byteSize: MAX_MEDIA_BYTES + 1 });
+    assert.equal(await resolver.read("/legacy/large.jpg"), null);
+    assert.equal(await resolver.stat("/../outside.jpg"), null);
+  } finally {
+    await rm(publicRoot, { recursive: true, force: true });
+  }
 });
 function backup(values: Record<string, unknown>) {
   const all: Record<string, unknown> = {
@@ -49,13 +69,13 @@ function testBackup() {
   const backupValue = backup({
     [BACKUP_KEYS.categories]: [{ id: "root-a", slug: "root-a", nameFa: "دسته", nameEn: "Category", parentId: null }],
     [BACKUP_KEYS.lookbook]: videos.map((_, index) => ({ id: `look-${index + 1}`, titleFa: `عنوان ${index + 1}`, categoryId: "root-a", mediaType: "video", videoUrl: `/videos/phase-two-${index + 1}.mp4` })),
-    [BACKUP_KEYS.media]: Array.from({ length: 5 }, (_, index) => ({ id: `legacy-${index + 1}`, url: index === 0 ? `data:image/jpeg;base64,${quarantineJpeg.toString("base64")}` : `https://external.invalid/${index + 1}.jpg`, filename: `legacy-${index + 1}.jpg`, altText: "", mimeType: "image/jpeg", uploadedAt: "2036-01-01", usedIn: [] })),
+    [BACKUP_KEYS.media]: Array.from({ length: 5 }, (_, index) => ({ id: `legacy-${index + 1}`, url: index === 0 ? `data:image/jpeg;base64,${quarantineJpeg.toString("base64")}` : index === 4 ? "/legacy/over-limit.jpg" : `https://external.invalid/${index + 1}.jpg`, filename: `legacy-${index + 1}.jpg`, altText: "", mimeType: "image/jpeg", uploadedAt: "2036-01-01", usedIn: [] })),
   });
   return { backupValue, videos, quarantineJpeg };
 }
-function memoryPrisma(backupSha256: string, failOnCreate?: string) {
+function memoryPrisma(backupSha256: string, failOnCreate?: string, phase1Status = "verified") {
   const db: Record<string, any[]> = {
-    categories: [{ id: "root-a", parentId: null }], phase1: [{ id: "phase1", backupSha256 }], lookbook: [], media: [], usage: [], recovery: [], quarantine: [],
+    categories: [{ id: "root-a", parentId: null }], phase1: [{ id: "phase1", backupSha256, result: { verification: { status: phase1Status, checksPassed: 13, checksTotal: 13, failedCheckGroups: [], verifiedAt: "2036-01-02T03:04:05.000Z" } } }], lookbook: [], media: [], usage: [], recovery: [], quarantine: [],
   };
   const matches = (row: any, where: any = {}) => Object.entries(where).every(([key, value]: [string, any]) => {
     if (key.includes("_") && value && typeof value === "object") return Object.entries(value).every(([inner, expected]) => row[inner] === expected);
@@ -96,11 +116,12 @@ test("Phase 2 preserves exact oversized video bytes, quarantines unknown visibil
   const { prisma, db } = memoryPrisma(parsed.backupSha256);
   const { storage, objects } = fakeStorage();
   const sourceAssets = new Map(videos.map((bytes, index) => [`/videos/phase-two-${index + 1}.mp4`, { bytes, mimeType: "video/mp4", byteSize: bytes.length, sha256: digest(bytes), filename: `phase-two-${index + 1}.mp4` }]));
-  const service = new BrowserBackupMediaRecoveryService(prisma, storage, { read: async (path: unknown) => sourceAssets.get(String(path)) ?? null });
+  const service = new BrowserBackupMediaRecoveryService(prisma, storage, { read: async (path: unknown) => sourceAssets.get(String(path)) ?? null, stat: async (path: unknown) => String(path) === "/legacy/over-limit.jpg" ? { byteSize: MAX_MEDIA_BYTES + 1 } : null });
   const before = videos.map(digest);
   const plan = await service.createPlan(backupValue, "admin-1");
   assert.equal(plan.eligibleLookbookVideoCount, 2);
   assert.equal(plan.quarantineRecordCount, 5);
+  assert.equal(plan.canCommit, true, "one over-limit quarantine source must not block the rest of the recovery");
   assert.equal(plan.noRawUrlsReturned, true);
   assert.equal(plan.noDatabaseWritesPerformed, true);
   assert.equal(db.lookbook.length + db.recovery.length + db.quarantine.length + db.media.length, 0);
@@ -114,7 +135,9 @@ test("Phase 2 preserves exact oversized video bytes, quarantines unknown visibil
   assert.equal(db.usage.length, 2, "only known-public Lookbook video assets receive usage relations");
   assert.ok(db.quarantine.every((row) => row.visibilityStatus === "unknown"));
   assert.equal(db.quarantine.filter((row) => row.bytesStatus === "stored").length, 1);
-  assert.equal(db.quarantine.filter((row) => row.bytesStatus === "unavailable").length, 4);
+  assert.equal(db.quarantine.filter((row) => row.bytesStatus === "unavailable").length, 3);
+  assert.equal(db.quarantine.filter((row) => row.bytesStatus === "overLimit").length, 1);
+  assert.equal(db.quarantine.find((row) => row.bytesStatus === "overLimit").originalMetadata.bytesStatusReason, "source-bytes-exceed-50-mib-cap");
   const savedQuarantine = db.quarantine.find((row) => row.bytesStatus === "stored");
   assert.ok(savedQuarantine?.storageKey);
   const adminFile = await service.quarantinedMediaForAdmin(savedQuarantine.id);
@@ -152,9 +175,26 @@ test("Phase 2 removes freshly written objects and rolls back inserts when the se
   const { prisma, db } = memoryPrisma(parsed.backupSha256, "quarantine");
   const { storage, objects } = fakeStorage();
   const sourceAssets = new Map(videos.map((bytes, index) => [`/videos/phase-two-${index + 1}.mp4`, { bytes, mimeType: "video/mp4", byteSize: bytes.length, sha256: digest(bytes), filename: `phase-two-${index + 1}.mp4` }]));
-  const service = new BrowserBackupMediaRecoveryService(prisma, storage, { read: async (path: unknown) => sourceAssets.get(String(path)) ?? null });
+  const service = new BrowserBackupMediaRecoveryService(prisma, storage, { read: async (path: unknown) => sourceAssets.get(String(path)) ?? null, stat: async (path: unknown) => String(path) === "/legacy/over-limit.jpg" ? { byteSize: MAX_MEDIA_BYTES + 1 } : null });
   const plan = await service.createPlan(backupValue, "admin-1");
   await assert.rejects(() => service.commit(backupValue, "admin-1", plan.planToken!, plan.confirmationPhrase), { code: "MEDIA_RECOVERY_COMMIT_FAILED" });
   assert.equal(objects.size, 0, "pre-transaction object writes are removed on rollback");
   assert.equal(db.lookbook.length + db.media.length + db.usage.length + db.recovery.length + db.quarantine.length, 0, "transactional inserts roll back together");
+});
+
+
+test("Phase 2 requires fully verified Phase 1 checks at both Plan and Commit", async () => {
+  const { backupValue, videos } = testBackup();
+  const parsed = parseBrowserBackupForImport(backupValue);
+  const { prisma, db } = memoryPrisma(parsed.backupSha256, undefined, "pending");
+  const { storage } = fakeStorage();
+  const sourceAssets = new Map(videos.map((bytes, index) => [`/videos/phase-two-${index + 1}.mp4`, { bytes, mimeType: "video/mp4", byteSize: bytes.length, sha256: digest(bytes), filename: `phase-two-${index + 1}.mp4` }]));
+  const service = new BrowserBackupMediaRecoveryService(prisma, storage, { read: async (path: unknown) => sourceAssets.get(String(path)) ?? null, stat: async () => null });
+  await assert.rejects(() => service.createPlan(backupValue, "admin-1"), { code: "PHASE1_IMPORT_NOT_VERIFIED" });
+  db.phase1[0].result.verification.status = "verified";
+  const plan = await service.createPlan(backupValue, "admin-1");
+  db.phase1[0].result.verification.failedCheckGroups = ["post-commit-mismatch"];
+  db.phase1[0].result.verification.checksPassed = 12;
+  await assert.rejects(() => service.commit(backupValue, "admin-1", plan.planToken!, plan.confirmationPhrase), { code: "PHASE1_IMPORT_NOT_VERIFIED" });
+  assert.equal(db.lookbook.length + db.media.length + db.quarantine.length + db.recovery.length, 0);
 });

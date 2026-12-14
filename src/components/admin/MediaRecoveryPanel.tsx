@@ -13,8 +13,11 @@ type RecoveryPlan = {
   aggregateWithinLimit: boolean;
   canCommit: boolean;
   blockedReason: string | null;
+  alreadyCommitted?: boolean;
+  recoveryStatus?: string;
+  recoveryResult?: { verification?: { status: string; checksPassed: number; checksTotal: number; failedCheckGroups: string[] } } | null;
   noRawUrlsReturned: boolean;
-  items: Array<{ sourceRef: string; kind: string; status: string; filename?: string; mimeType?: string | null; bytesAvailable: boolean; byteSize: number | null; sha256: string | null; usedInCount?: number }>;
+  items: Array<{ sourceRef: string; kind: string; status: string; filename?: string; mimeType?: string | null; bytesAvailable: boolean; sourceBytesAvailable?: boolean; byteSize: number | null; sha256: string | null; usedInCount?: number; reasonCode?: string | null; visibilityStatus?: string }>;
 };
 type QuarantineList = { data: Array<{ id: string; sourceRef: string; filename: string; mimeType: string | null; byteSize: number | null; sha256: string | null; visibilityStatus: string; bytesStatus: string; bytesSaved: boolean }>; total: number };
 const mib = (bytes: number | null) => bytes == null ? "نامشخص" : `${(bytes / 1024 / 1024).toFixed(2)} MiB (${bytes.toLocaleString("en-US")} بایت)`;
@@ -51,7 +54,10 @@ export default function MediaRecoveryPanel() {
     setBusy(true); setMessage(""); setPlan(null);
     try {
       const result = await adminAuthRequest<RecoveryPlan>("/api/admin/media-recovery/plan", { method: "POST", body: JSON.stringify({ backup }) });
-      setPlan(result); setMessage(result.canCommit ? "برنامه آماده است؛ هنوز هیچ نوشتنی انجام نشده است." : "برنامهٔ بررسی ساخته شد، اما با محدودیت‌های فعلی قابل اجرا نیست.");
+      setPlan(result);
+      setMessage(result.alreadyCommitted
+        ? result.recoveryStatus === "verified" ? "این بازیابی قبلاً ثبت و تأیید شده است؛ هیچ رکورد یا فایلی دوباره ساخته نمی‌شود." : "داده‌های بازیابی قبلاً ثبت شده‌اند و تأیید نهایی pending است؛ می‌توانید فقط بررسی بایت‌ها و مراجع را دوباره اجرا کنید."
+        : result.canCommit ? "برنامه آماده است؛ هنوز هیچ نوشتنی انجام نشده است." : "برنامهٔ بررسی ساخته شد، اما مجموع بایت‌های قابل ذخیره از سقف مجاز فراتر می‌رود.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "ساخت برنامه انجام نشد."); }
     finally { setBusy(false); }
   };
@@ -60,10 +66,10 @@ export default function MediaRecoveryPanel() {
     if (!backup || !plan?.planToken || !plan.canCommit) return;
     setBusy(true); setMessage("");
     try {
-      const result = await adminAuthRequest<{ verification: { status: string; checksPassed: number; checksTotal: number }; bytesStored: number; alreadyCommitted?: boolean }>("/api/admin/media-recovery/commit", {
+      const result = await adminAuthRequest<{ verification: { status: string; checksPassed: number; checksTotal: number; failedCheckGroups: string[] }; bytesStored: number; alreadyCommitted?: boolean }>("/api/admin/media-recovery/commit", {
         method: "POST", body: JSON.stringify({ backup, planToken: plan.planToken, confirmation }),
       });
-      setMessage(`${result.alreadyCommitted ? "این مرحله قبلاً ثبت شده بود." : "مرحلهٔ بازیابی ثبت شد."} بررسی: ${result.verification.checksPassed}/${result.verification.checksTotal}، وضعیت ${result.verification.status}، بایت ذخیره‌شده ${result.bytesStored.toLocaleString("en-US")}.`);
+      setMessage(`${result.alreadyCommitted ? "رکوردهای بازیابی از قبل ثبت بودند؛ فقط بررسی مجدد انجام شد." : "مرحلهٔ بازیابی ثبت شد."} بررسی: ${result.verification.checksPassed}/${result.verification.checksTotal}، وضعیت ${result.verification.status}، بایت ذخیره‌شده ${result.bytesStored.toLocaleString("en-US")}.${result.verification.failedCheckGroups.length ? ` گروه‌های ناموفق: ${result.verification.failedCheckGroups.join(", ")}` : ""}`);
       setPlan(null); setConfirmation(""); await loadQuarantine();
     } catch (error) { setMessage(error instanceof Error ? error.message : "ثبت بازیابی انجام نشد."); }
     finally { setBusy(false); }
@@ -86,7 +92,7 @@ export default function MediaRecoveryPanel() {
         <p>انقضای token: {plan.expiresAt ? new Date(plan.expiresAt).toLocaleString("fa-IR") : "—"}</p>
       </div>
       {plan.blockedReason && <p className="rounded bg-amber-950/40 p-2 text-xs text-amber-200">محدودیت: {plan.blockedReason}</p>}
-      <div className="overflow-x-auto"><table className="w-full text-right text-xs"><thead><tr className="text-mist"><th className="p-2">مورد بی‌نام</th><th className="p-2">نوع / وضعیت</th><th className="p-2">نام امن / MIME</th><th className="p-2">اندازهٔ منبع</th><th className="p-2">SHA-256</th></tr></thead><tbody>{plan.items.map((item) => <tr key={`${item.kind}-${item.sourceRef}`} className="border-t border-white/5 text-ivory"><td className="p-2">{item.sourceRef}</td><td className="p-2">{item.kind === "lookbook-video" ? "ویدیوی لُک‌بوک" : "نیازمند بررسی دسترسی"} · {item.status}</td><td className="p-2" dir="ltr">{item.filename ?? "—"}{item.mimeType ? ` · ${item.mimeType}` : ""}</td><td className="p-2">{item.bytesAvailable ? mib(item.byteSize) : "بایت در دسترس نیست"}</td><td className="p-2" dir="ltr">{digestShort(item.sha256)}</td></tr>)}</tbody></table></div>
+      <div className="overflow-x-auto"><table className="w-full text-right text-xs"><thead><tr className="text-mist"><th className="p-2">مورد بی‌نام</th><th className="p-2">نوع / وضعیت</th><th className="p-2">نام امن / MIME</th><th className="p-2">اندازهٔ منبع</th><th className="p-2">SHA-256</th></tr></thead><tbody>{plan.items.map((item) => <tr key={`${item.kind}-${item.sourceRef}`} className="border-t border-white/5 text-ivory"><td className="p-2">{item.sourceRef}</td><td className="p-2">{item.kind === "lookbook-video" ? "ویدیوی لُک‌بوک" : "نیازمند بررسی دسترسی"} · {item.status}{item.reasonCode ? ` · ${item.reasonCode}` : ""}</td><td className="p-2" dir="ltr">{item.filename ?? "—"}{item.mimeType ? ` · ${item.mimeType}` : ""}</td><td className="p-2">{item.bytesAvailable ? `ذخیره و تأیید: ${mib(item.byteSize)}` : item.sourceBytesAvailable ? `بایت منبع موجود؛ ذخیره نشده: ${mib(item.byteSize)}` : "بایت در دسترس نیست"}</td><td className="p-2" dir="ltr">{digestShort(item.sha256)}</td></tr>)}</tbody></table></div>
       {plan.canCommit && <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
         <label className="text-xs text-mist">برای تأیید دقیقاً وارد کنید: <code dir="ltr" className="text-champagne">{plan.confirmationPhrase}</code><input value={confirmation} onChange={(event) => setConfirmation(event.target.value)} className="mt-1 w-full rounded bg-ink-3 p-2 text-sm text-ivory" /></label>
         <button disabled={busy || confirmation !== plan.confirmationPhrase} onClick={() => void commit()} className="self-end rounded-full border border-champagne px-4 py-2 text-xs font-bold text-champagne disabled:opacity-50">{busy ? "در حال ثبت…" : "تأیید و ثبت Phase 2"}</button>
