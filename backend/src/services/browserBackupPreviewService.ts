@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
-import { realpath } from "node:fs/promises";
-import { dirname, resolve, sep } from "node:path";
+import { constants as fsConstants } from "node:fs";
+import { open, realpath } from "node:fs/promises";
+import { dirname, relative, resolve, sep } from "node:path";
+import { MAX_MEDIA_BYTES, verifyMediaSignature } from "./mediaStorageService.js";
 import { fileURLToPath } from "node:url";
 import type { PrismaClientLike } from "../repositories/prismaTypes.js";
 
@@ -457,16 +459,54 @@ function summarizeEntity(source: SourceRecord[], dbRows: DbRecord[], existingCou
   };
 }
 
-export interface AssetReferenceResolver { check(path: string): Promise<boolean> }
+export type AssetDiagnostic = { status: "available" | "unresolved"; reasonCode: string };
+export interface AssetReferenceResolver { check(path: string): Promise<boolean>; diagnose?(path: string, expectedKind: "image" | "video"): Promise<AssetDiagnostic> }
 export class PublicStaticAssetResolver implements AssetReferenceResolver {
-  private readonly publicRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../public");
+  private readonly publicRoot: string;
+  constructor(publicRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../public")) { this.publicRoot = resolve(publicRoot); }
   async check(assetPath: string): Promise<boolean> {
     let decoded: string; try { decoded = decodeURIComponent(assetPath); } catch { return false; }
     if (decoded.includes("\\") || decoded.includes("\0") || decoded.split("/").some((part) => part === ".." || part === ".")) return false;
-    const relative = decoded.replace(/^\.\//, "").replace(/^\/+/, "");
-    const target = resolve(this.publicRoot, relative);
+    const relativePath = decoded.replace(/^\.\//, "").replace(/^\/+/, "");
+    const target = resolve(this.publicRoot, relativePath);
     if (!target.startsWith(`${this.publicRoot}${sep}`)) return false;
     try { const [realRoot, realTarget] = await Promise.all([realpath(this.publicRoot), realpath(target)]); return realTarget.startsWith(`${realRoot}${sep}`); } catch { return false; }
+  }
+  /** Read-only, bounded header inspection for local public assets; never fetches a URL or returns a path. */
+  async diagnose(assetPath: string, expectedKind: "image" | "video"): Promise<AssetDiagnostic> {
+    if (typeof assetPath !== "string" || !assetPath) return { status: "unresolved", reasonCode: "asset-reference-missing" };
+    if (/^https?:\/\//i.test(assetPath) || assetPath.startsWith("//")) return { status: "unresolved", reasonCode: "external-url-not-fetched" };
+    if (/^data:/i.test(assetPath)) return { status: "unresolved", reasonCode: "data-url-not-inspected-in-preview" };
+    if (classifyAssetPath(assetPath) === "unsafe") return { status: "unresolved", reasonCode: "unsafe-path-rejected" };
+    let decoded: string;
+    try { decoded = decodeURIComponent(assetPath); } catch { return { status: "unresolved", reasonCode: "unsafe-path-rejected" }; }
+    if (decoded.includes("\\") || decoded.includes("\0") || decoded.includes("?") || decoded.includes("#")) return { status: "unresolved", reasonCode: "unsafe-path-rejected" };
+    const relativePath = decoded.startsWith("/") ? decoded.slice(1) : decoded.startsWith("./") ? decoded.slice(2) : "";
+    if (!relativePath || relativePath.startsWith("/") || relativePath.split("/").some((part) => !part || part === "." || part === "..")) return { status: "unresolved", reasonCode: "not-a-local-public-path" };
+    let handle: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      const rootPath = await realpath(this.publicRoot);
+      const lexicalTarget = resolve(rootPath, relativePath);
+      const lexicalRelative = relative(rootPath, lexicalTarget);
+      if (!lexicalRelative || lexicalRelative === ".." || lexicalRelative.startsWith(`..${sep}`)) return { status: "unresolved", reasonCode: "unsafe-path-rejected" };
+      const targetPath = await realpath(lexicalTarget);
+      const targetRelative = relative(rootPath, targetPath);
+      if (!targetRelative || targetRelative === ".." || targetRelative.startsWith(`..${sep}`)) return { status: "unresolved", reasonCode: "unsafe-path-rejected" };
+      handle = await open(targetPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      const stat = await handle.stat();
+      if (!stat.isFile()) return { status: "unresolved", reasonCode: "public-static-target-not-file" };
+      if (stat.size <= 0) return { status: "unresolved", reasonCode: "public-static-file-empty" };
+      if (stat.size > MAX_MEDIA_BYTES) return { status: "unresolved", reasonCode: "media-exceeds-size-limit" };
+      const header = Buffer.alloc(12);
+      const { bytesRead } = await handle.read(header, 0, header.length, 0);
+      const sample = header.subarray(0, bytesRead);
+      const matches = ["video/mp4", "video/quicktime", "video/webm", "image/jpeg", "image/png", "image/webp", "image/avif", "image/heic"].filter((mime) => verifyMediaSignature(sample, mime));
+      if (!matches.length) return { status: "unresolved", reasonCode: "media-signature-invalid" };
+      if (!matches.some((mime) => mime.startsWith(`${expectedKind}/`))) return { status: "unresolved", reasonCode: `media-kind-mismatch-${expectedKind}-expected` };
+      return { status: "available", reasonCode: "local-public-media-header-valid" };
+    } catch (error) {
+      return { status: "unresolved", reasonCode: (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "public-static-file-not-found" : "public-static-file-unreadable" };
+    } finally { await handle?.close().catch(() => undefined); }
   }
 }
 function classifyAssetPath(value: string): "data" | "external" | "relative" | "unsafe" | "other" {
@@ -490,6 +530,66 @@ function collectAssetCandidates(data: SourceData): string[] {
   for (const key of [BACKUP_KEYS.categories, BACKUP_KEYS.specialists, BACKUP_KEYS.lookbook, BACKUP_KEYS.media, BACKUP_KEYS.sections, BACKUP_KEYS.history, BACKUP_KEYS.settings, BACKUP_KEYS.cmsContent]) visit(data[key]);
   return [...new Set(found)].slice(0, 10_000);
 }
+type SourceAssetReference = { entity: string; sourceRef: string; field: string; value: string };
+function collectSourceAssetReferences(data: SourceData): SourceAssetReference[] {
+  const refs: SourceAssetReference[] = [];
+  const add = (entity: string, rows: unknown, fields: string[]) => {
+    if (!Array.isArray(rows)) return;
+    rows.forEach((row, index) => {
+      if (!isObject(row)) return;
+      for (const field of fields) if (isString(row[field]) && row[field]) refs.push({ entity, sourceRef: `${entity}-${String(index + 1).padStart(3, "0")}`, field: safeProperty(field), value: row[field] as string });
+    });
+  };
+  add("categories", data[BACKUP_KEYS.categories], ["image"]);
+  add("specialists", data[BACKUP_KEYS.specialists], ["image"]);
+  add("lookbook", data[BACKUP_KEYS.lookbook], ["image", "beforeImage", "afterImage", "videoUrl", "videoThumbnail"]);
+  add("media", data[BACKUP_KEYS.media], ["url"]);
+  add("sections", data[BACKUP_KEYS.sections], ["image", "video"]);
+  add("history", data[BACKUP_KEYS.history], ["beforeImage", "afterImage"]);
+  const cmsValue = data[BACKUP_KEYS.cmsContent];
+  const cms = isObject(cmsValue) ? cmsValue : {};
+  add("cms-sections", cms.sections, ["image", "video"]);
+  if (isObject(cms.hero)) for (const field of ["image", "video"]) if (isString(cms.hero[field]) && cms.hero[field]) refs.push({ entity: "cms-hero", sourceRef: "cms-hero-001", field, value: cms.hero[field] as string });
+  return refs.slice(0, 10_000);
+}
+function mediaRelationEvidence(data: SourceData, mediaRows: unknown[]) {
+  const usageRefs = collectMediaUsageRefs(data);
+  const addIds = (entity: string, rows: unknown, fields: string[]) => {
+    if (Array.isArray(rows)) for (const row of rows) if (isObject(row)) for (const field of fields) if (isString(row[field]) && row[field]) usageRefs.push({ entity, field, value: row[field] as string });
+  };
+  addIds("lookbook", data[BACKUP_KEYS.lookbook], ["imageMediaId", "beforeMediaId", "afterMediaId", "thumbnailMediaId", "videoMediaId"]);
+  addIds("history", data[BACKUP_KEYS.history], ["beforeMediaId", "afterMediaId"]);
+  addIds("sections", data[BACKUP_KEYS.sections], ["imageMediaId", "videoMediaId"]);
+  const cmsValue = data[BACKUP_KEYS.cmsContent]; const cms = isObject(cmsValue) ? cmsValue : {};
+  addIds("cmsContentSections", cms.sections, ["imageMediaId", "videoMediaId"]);
+  if (isObject(cms.hero)) for (const field of ["imageMediaId", "videoMediaId"]) if (isString(cms.hero[field]) && cms.hero[field]) usageRefs.push({ entity: "cmsHero", field, value: cms.hero[field] as string });
+  return (Array.isArray(mediaRows) ? mediaRows : []).map((media, index) => {
+    const evidence = new Set<"public" | "private">();
+    if (isObject(media)) for (const ref of usageRefs) {
+      const pathId = ref.value.match(/^\/api\/(?:admin\/)?media\/([A-Za-z0-9_-]{1,200})(?:\/content)?$/)?.[1];
+      const linked = isString(media.id) && (pathId === media.id || ref.value === media.id) || isString(media.url) && ref.value === media.url;
+      if (!linked) continue;
+      if (["lookbook", "sections", "cmsContentSections", "cmsHero"].includes(ref.entity)) evidence.add("public");
+      if (ref.entity === "history") evidence.add("private");
+    }
+    const reasonCode = evidence.size > 1 ? "mixed-public-private-relations-no-safe-policy"
+      : evidence.has("public") ? "public-relation-does-not-prove-ever-public"
+      : evidence.has("private") ? "private-relation-does-not-prove-never-public"
+      : "no-exact-trusted-relation-no-safe-policy";
+    const explicitVisibilityPresent = isObject(media) && typeof media.isPublic === "boolean" && typeof media.everPublic === "boolean";
+    return explicitVisibilityPresent ? null : { sourceRef: `media-${String(index + 1).padStart(3, "0")}`, reasonCode, relationEvidence: [...evidence].sort() };
+  }).filter((entry): entry is NonNullable<typeof entry> => entry !== null).slice(0, 100);
+}
+function customerRoleDiagnostics(customers: SourceRecord[]) {
+  return customers.flatMap((row, index) => row.role !== undefined && row.role !== "customer"
+    ? [{ sourceRef: `customers-${String(index + 1).padStart(3, "0")}`, reasonCode: "untrusted-role-not-imported", safeMapping: "none" }]
+    : []);
+}
+function unresolvedMappingDiagnostics(serviceRows: JsonRecord[], cms: JsonRecord) {
+  const result: Array<{ collection: string; sourceRef: string; reasonCode: string }> = serviceRows.slice(0, 100).map((_, index) => ({ collection: "legacy-services", sourceRef: `services-${String(index + 1).padStart(3, "0")}`, reasonCode: "no-direct-postgres-service-model" }));
+  if (Object.keys(cms).length) result.push({ collection: "compound-cms", sourceRef: "cms-content-001", reasonCode: "compound-cms-is-not-a-single-persisted-entity" });
+  return result;
+}
 function compareSettings(source: JsonRecord, snapshot: BrowserBackupPreviewSnapshot) {
   const fieldMap: Array<[string, unknown]> = [["brandName", snapshot.siteConfiguration?.brandName], ["brandShort", snapshot.siteConfiguration?.brandShort], ["tagline", snapshot.siteConfiguration?.tagline], ["statement", snapshot.siteConfiguration?.statement], ["city", snapshot.siteConfiguration?.city], ["location", snapshot.siteConfiguration?.location], ["locationShort", snapshot.siteConfiguration?.locationShort], ["whatsapp", snapshot.siteConfiguration?.whatsapp], ["whatsappDisplay", snapshot.siteConfiguration?.whatsappDisplay], ["mapsQuery", snapshot.siteConfiguration?.mapsQuery], ["currency", snapshot.siteConfiguration?.currency], ["workingHoursNote", snapshot.siteConfiguration?.workingHoursNote], ["seoTitle", snapshot.siteConfiguration?.seoTitle], ["seoDescription", snapshot.siteConfiguration?.seoDescription]];
   const conflicts = fieldMap.filter(([field, dbValue]) => Object.hasOwn(source, field) && normalized(source[field]) !== normalized(dbValue)).map(([field]) => field);
@@ -501,6 +601,30 @@ function compareSettings(source: JsonRecord, snapshot: BrowserBackupPreviewSnaps
   if (Array.isArray(source.holidays) && normalized([...source.holidays].sort()) !== normalized(snapshot.holidays.map((row) => new Date(row.date).toISOString().slice(0, 10)).sort())) conflicts.push("holidays");
   const unknownFields = Object.keys(source).filter((key) => !SITE_SETTING_KEYS.has(key)).map(safeProperty);
   return { sourceFieldCount: Object.keys(source).length, existingConfigurationCount: Number(Boolean(snapshot.siteConfiguration)) + Number(Boolean(snapshot.salonSettings)), phoneCount: Array.isArray(source.phones) ? source.phones.length : 0, existingPhoneCount: snapshot.phones.length, socialLinkCount: Array.isArray(source.socialLinks) ? source.socialLinks.length : 0, existingSocialLinkCount: snapshot.socialLinks.length, holidayCount: Array.isArray(source.holidays) ? source.holidays.length : 0, existingHolidayCount: snapshot.counts.holidays ?? snapshot.holidays.length, fieldConflictCount: new Set(conflicts).size, fieldConflicts: [...new Set(conflicts)], unknownFields, unmappedFieldCount: unknownFields.length, noImportProposed: true, importability: "not-assessed" };
+}
+
+function assessSettingsImportability(source: JsonRecord, snapshot: BrowserBackupPreviewSnapshot, comparisonConflictFieldCount: number, duplicateSourceConflict = false) {
+  if (duplicateSourceConflict) return { comparisonConflictFieldCount, independentlyImportableCount: 0, components: { siteConfiguration: 0, phones: 0, socialLinks: 0, salonSettings: 0, holidays: 0 }, existingValuesPreserved: true, noOverwriteProposed: true, duplicateSourceConflict: true };
+  const siteKeys = ["brandName", "brandShort", "tagline", "statement", "city", "location", "locationShort", "whatsapp", "whatsappDisplay", "mapsQuery", "currency", "workingHoursNote", "seoTitle", "seoDescription"];
+  const hasSiteValues = siteKeys.some((field) => Object.hasOwn(source, field));
+  const phoneRows = Array.isArray(source.phones) ? source.phones.filter(isObject) : [];
+  const socialRows = Array.isArray(source.socialLinks) ? source.socialLinks.filter(isObject) : [];
+  const phoneKey = (row: JsonRecord) => JSON.stringify([row.label, row.value, row.tel, row.wa ?? null]);
+  const socialKey = (row: JsonRecord) => JSON.stringify([row.platform, row.url, row.icon]);
+  const existingPhoneKeys = new Set(snapshot.phones.map((row) => JSON.stringify([row.label, row.value, row.telephone, row.whatsapp ?? null])));
+  const existingSocialKeys = new Set(snapshot.socialLinks.map((row) => JSON.stringify([row.platform, row.url, row.icon])));
+  const seenPhones = new Set<string>(), seenSocials = new Set<string>();
+  const importablePhones = phoneRows.filter((row) => { const key = phoneKey(row); if (existingPhoneKeys.has(key) || seenPhones.has(key)) return false; seenPhones.add(key); return true; }).length;
+  const importableSocialLinks = socialRows.filter((row) => { const key = socialKey(row); if (existingSocialKeys.has(key) || seenSocials.has(key)) return false; seenSocials.add(key); return true; }).length;
+  const validDates = Array.isArray(source.holidays) ? source.holidays.filter((date): date is string => isString(date) && /^\d{4}-\d{2}-\d{2}$/.test(date)) : [];
+  const existingDates = new Set(snapshot.holidays.map((row) => new Date(row.date).toISOString().slice(0, 10)));
+  const importableHolidays = [...new Set(validDates)].filter((date) => !existingDates.has(date)).length;
+  const depositSpecified = ["depositGlobalEnabled", "depositGlobalType", "depositGlobalValue"].some((field) => Object.hasOwn(source, field));
+  const salonSettings = Number(depositSpecified && !snapshot.salonSettings);
+  const siteConfiguration = Number(!snapshot.siteConfiguration && (hasSiteValues || importablePhones > 0 || importableSocialLinks > 0));
+  const components = { siteConfiguration, phones: importablePhones, socialLinks: importableSocialLinks, salonSettings, holidays: importableHolidays };
+  const independentlyImportableCount = Object.values(components).reduce((sum, count) => sum + count, 0);
+  return { comparisonConflictFieldCount, independentlyImportableCount, components, existingValuesPreserved: true, noOverwriteProposed: true };
 }
 
 function buildReferenceReport(records: Record<RecordEntity, SourceRecord[]>, snapshot: BrowserBackupPreviewSnapshot) {
@@ -619,14 +743,19 @@ export class BrowserBackupPreviewService {
   async preview(input: unknown) {
     let parsed: ReturnType<typeof validateBackup>;
     try { parsed = validateBackup(input); } catch (error) { if (error instanceof PreviewInputError) throw error; throw new PreviewInputError("INVALID_BACKUP"); }
-    const { records, data } = parsed, settings = (data[BACKUP_KEYS.settings] ?? {}) as JsonRecord;
-    const cms = (data[BACKUP_KEYS.cmsContent] ?? {}) as JsonRecord;
+    const { records, data } = parsed;
+    const cmsValue = data[BACKUP_KEYS.cmsContent];
+    const cms: JsonRecord = isObject(cmsValue) ? cmsValue : {};
+    const nestedSettings = isObject(cms.settings) ? cms.settings : {};
+    const settings: JsonRecord = isObject(data[BACKUP_KEYS.settings]) ? data[BACKUP_KEYS.settings] as JsonRecord : nestedSettings;
+    const duplicateSettingsConflict = isObject(data[BACKUP_KEYS.settings]) && isObject(cms.settings) && JSON.stringify(data[BACKUP_KEYS.settings]) !== JSON.stringify(cms.settings);
     const cmsSections = Array.isArray(cms.sections) ? cms.sections.filter(isObject) : [];
     const cmsHero = isObject(cms.hero) ? cms.hero : {};
     const serviceRows = (data[BACKUP_KEYS.services] ?? []) as JsonRecord[];
     const categoryIds = records.categories.map((row) => row.id), specialistIds = records.specialists.map((row) => row.id), customers = records.customers;
     const holidayDates = Array.isArray(settings.holidays) ? settings.holidays.filter(isString) : [];
     const assetCandidates = collectAssetCandidates(data);
+    const sourceAssetReferences = collectSourceAssetReferences(data);
     const serverMediaPathIds = assetCandidates.map((value) => value.match(/^\/api\/(?:admin\/)?media\/([^/?#]+)(?:\/content)?$/)?.[1]).filter(isString);
     const query: BrowserBackupPreviewQuery = {
       categoryIds, categorySlugs: records.categories.map((row) => getString(row, "slug")), specialistIds,
@@ -691,6 +820,21 @@ export class BrowserBackupPreviewService {
       } else assetCounts.other++;
     }
 
+    const videoAssetDiagnostics = await Promise.all(sourceAssetReferences.filter((ref) => ["videoUrl", "video"].includes(ref.field)).slice(0, 100).map(async (ref) => {
+      const endpointId = ref.value.match(/^\/api\/(?:admin\/)?media\/([^/?#]+)(?:\/content)?$/)?.[1];
+      let diagnostic: AssetDiagnostic;
+      if (endpointId) diagnostic = { status: "unresolved", reasonCode: snapshot.mediaReferenceIds.includes(endpointId) ? "stored-media-id-found-bytes-unverified" : "stored-media-id-not-found" };
+      else if (this.assets.diagnose) diagnostic = await this.assets.diagnose(ref.value, "video").catch(() => ({ status: "unresolved", reasonCode: "static-media-check-failed" } as AssetDiagnostic));
+      else if (classifyAssetPath(ref.value) === "external") diagnostic = { status: "unresolved", reasonCode: "external-url-not-fetched" };
+      else if (classifyAssetPath(ref.value) === "unsafe") diagnostic = { status: "unresolved", reasonCode: "unsafe-path-rejected" };
+      else diagnostic = await this.assets.check(ref.value).then((exists): AssetDiagnostic => exists ? { status: "available", reasonCode: "local-static-existence-only-bytes-unverified" } : { status: "unresolved", reasonCode: "public-static-file-missing-or-unresolved" }).catch((): AssetDiagnostic => ({ status: "unresolved", reasonCode: "public-static-file-missing-or-unresolved" }));
+      return { sourceRef: ref.sourceRef, collection: ref.entity, field: ref.field, status: diagnostic.status, reasonCode: diagnostic.reasonCode };
+    }));
+    const mediaPolicyDiagnostics = mediaRelationEvidence(data, records.media);
+    const roleDiagnostics = customerRoleDiagnostics(records.customers);
+    const mappingDiagnostics = unresolvedMappingDiagnostics(serviceRows, cms);
+    const settingsImportabilityAssessment = assessSettingsImportability(settings, snapshot, settingsReport.fieldConflictCount, duplicateSettingsConflict);
+
     const duplicateCounts: Record<string, number> = {};
     for (const entity of Object.keys(ENTITY_KEYS) as RecordEntity[]) duplicateCounts[entity] = uniqueCounts(records[entity]).duplicates;
     duplicateCounts.services = serviceRows.filter((row) => isString(row.id)).length - new Set(serviceRows.filter((row) => isString(row.id)).map((row) => row.id)).size;
@@ -744,7 +888,10 @@ export class BrowserBackupPreviewService {
       duplicateIdentifiers: duplicateCounts,
       customerIdentityConflicts: { count: customerReport.identityConflictCount, refs: customerReport.identityConflicts, automaticMergeProposed: false },
       passwordMigration: { eligibleCredentialRecordCount: customerReport.eligibleCredentialRecordCount, plaintextValuesReturned: false, importPolicy: "در Commit فقط هش scrypt نمک‌دار و سازگار با ورود ساخته می‌شود؛ رمز خالی، غایب یا بیش از ۱۰۲۴ نویسه پشتیبانی نمی‌شود. متن‌خام هرگز در پاسخ یا پایگاه‌داده ذخیره نمی‌شود." },
-      mediaPathAnalysis: { ...assetCounts, relationships: mediaRelationships, checkedPathRefs: assetRefs.slice(0, 100), omittedPathRefs: Math.max(0, assetRefs.length - 100), externalNetworkRequestsMade: 0, fileUploadsMade: 0, visibilityChangesProposed: 0 },
+      mediaPathAnalysis: { ...assetCounts, relationships: mediaRelationships, checkedPathRefs: assetRefs.slice(0, 100), omittedPathRefs: Math.max(0, assetRefs.length - 100), videoAssetDiagnostics, mediaPolicyDiagnostics, externalNetworkRequestsMade: 0, fileUploadsMade: 0, visibilityChangesProposed: 0 },
+      customerRoleDiagnostics: roleDiagnostics,
+      mappingDiagnostics,
+      settingsImportabilityAssessment,
       unknownFields,
       unknownLocalStorageKeyCount: (requireObject(requireObject(parsed.backup.inventory).localStorage).unresolvedKeys as unknown[]).length,
       unmappedRecordCounts: { services: serviceRows.length, cmsContent: Object.keys(cms).length ? 1 : 0, customerHistoryMediaUrlOnly: records.history.filter((row) => Boolean(row.beforeImage || row.afterImage)).length },

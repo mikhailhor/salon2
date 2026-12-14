@@ -48,9 +48,19 @@ Optional source properties that are absent are not presumed equal to PostgreSQL.
 
 ## Media and path inspection
 
-The analyzer only examines strings in known image/video/thumbnail/media/url properties. It classifies data URLs, HTTP(S) URLs, app-relative paths, unsafe paths, and other strings. External URLs are never fetched. Data URL bytes are never decoded or uploaded. App-relative paths are checked only beneath the repository's known `public/` static-asset root (when available), with percent-decoding checks, traversal rejection, lexical containment, and real-path containment to prevent symlink escape. No arbitrary filesystem locations are searched; files are never read or changed. `/api/media/:id` references are checked against matching PostgreSQL media IDs, but even a found ID does not prove stored bytes are intact or importable.
+The analyzer only examines strings in known image/video/thumbnail/media/url properties. It classifies data URLs, HTTP(S) URLs, app-relative paths, unsafe paths, and other strings. External URLs are never fetched. Data URL bytes are never decoded or uploaded. App-relative paths are checked only beneath the configured `public/` static-asset root (when available), with percent-decoding checks, traversal rejection, lexical containment, and real-path containment to prevent symlink escape. For local video references only, Preview performs bounded read-only metadata/header inspection: regular-file check, the 25 MiB import size bound, and up to 12 signature bytes to distinguish missing/unreadable, oversized, invalid-signature, and image-vs-video mismatches. It never returns file names or paths. No arbitrary filesystem locations are searched and no files are changed. `/api/media/:id` references are checked against matching PostgreSQL media IDs, but even a found ID does not prove stored bytes are intact or importable.
 
 Responses show aggregate counts and opaque references for unsafe/missing paths, never path strings or full URLs. Private-history media is not made public. The report's visibility/upload/change counts remain zero because the preview has no media mutation methods.
+
+## Anonymized actionable diagnostics
+
+Role diagnostics are row-ordinal only. The backup validator permits `customer` or `admin`; the insert-only importer accepts a missing role (the source is already the customer collection) or exact `customer`, and rejects exact `admin` as `untrusted-role-not-imported`. No role alias is mapped and an admin identity is never demoted to a customer.
+
+For media rows missing explicit `isPublic`/`everPublic`, Preview associates only exact source URL or media-ID references from supported content relationships. It reports anonymous media ordinals and safe evidence classes (`public`, `private`, or mixed), but deliberately does not infer flags: current public use cannot establish historical `everPublic`, and private-only use cannot prove `neverPublic`. Such rows stay unsupported until explicit policy is provided.
+
+Local Lookbook/CMS/Hero video paths get anonymous collection/row/field references plus reason codes such as `public-static-file-not-found`, `media-signature-invalid`, `media-exceeds-size-limit`, `media-kind-mismatch-video-expected`, or `external-url-not-fetched`. Paths, URLs, filenames, identifiers and byte content are not included in diagnostics. Unsupported legacy standalone services get an ordinal and `no-direct-postgres-service-model`; this collection has no direct model and is not reinterpreted as current category data.
+
+Settings show field-comparison conflicts separately from the computed count of independent source children that have no existing exact counterpart. Existing settings remain authoritative; Preview proposes no writes, and Plan/Commit remain separate explicit operations.
 
 ## Report contract
 
