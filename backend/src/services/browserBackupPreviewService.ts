@@ -275,6 +275,16 @@ function validateBackup(value: unknown) {
   return { backup, data: parsedData, records, verifiedDigests, unavailableDigests };
 }
 
+export function parseBrowserBackupForImport(input: unknown) {
+  let parsed: ReturnType<typeof validateBackup>;
+  try { parsed = validateBackup(input); } catch (error) { if (error instanceof PreviewInputError) throw error; throw new PreviewInputError("INVALID_BACKUP"); }
+  const backup = parsed.backup as { metadata: { exportedAt: string }; data: { localStorage: Record<string, string> } };
+  if (parsed.unavailableDigests !== 0 || parsed.verifiedDigests !== Object.keys(backup.data.localStorage).length) {
+    throw new PreviewInputError("BACKUP_TAMPERED");
+  }
+  return { ...parsed, backup, backupSha256: sha256(JSON.stringify(backup)) };
+}
+
 type FieldMapping = {
   source: string;
   database?: string;
@@ -299,12 +309,12 @@ const SPECIALIST_FIELDS: FieldMapping[] = [
   { source: "daysOff", compare: (value, db) => normalized([...(value as string[])].sort()) === normalized((db.daysOff ?? []).map((item: DbRecord) => new Date(item.date).toISOString().slice(0, 10)).sort()) },
 ];
 const LOOKBOOK_FIELDS: FieldMapping[] = [
-  ...mappings([["titleFa", "titleFa"], ["titleEn", "titleEn"], ["description", "description"], ["categoryId", "categoryId"], ["subCategoryId", "subCategoryId"], ["mediaType", "mediaType"], ["featured", "featured"], ["isActive", "isActive"], ["order", "sortOrder"]]),
+  ...mappings([["titleFa", "titleFa"], ["titleEn", "titleEn"], ["description", "description"], ["categoryId", "categoryId"], ["subCategoryId", "subCategoryId"], ["mediaType", "mediaType"], ["imageMediaId", "imageMediaId"], ["beforeMediaId", "beforeMediaId"], ["afterMediaId", "afterMediaId"], ["thumbnailMediaId", "thumbnailMediaId"], ["videoMediaId", "videoMediaId"], ["featured", "featured"], ["isActive", "isActive"], ["order", "sortOrder"]]),
   ...[["image", "imageUrl"], ["beforeImage", "beforeImageUrl"], ["afterImage", "afterImageUrl"], ["videoUrl", "videoUrl"], ["videoThumbnail", "videoThumbnailUrl"]].map(([source, database]) => ({ source, database, verification: "reference-only" as const })),
   { source: "createdAt", database: "createdAt", normalize: "instant" },
 ];
 const SECTION_FIELDS: FieldMapping[] = [
-  ...mappings([["key", "key"], ["titleFa", "titleFa"], ["titleEn", "titleEn"], ["subtitle", "subtitle"], ["description", "description"], ["buttonText", "buttonText"], ["buttonLink", "buttonLink"], ["order", "sortOrder"], ["isActive", "isActive"], ["mode", "mode"], ["bgColor", "bgColor"]]),
+  ...mappings([["key", "key"], ["titleFa", "titleFa"], ["titleEn", "titleEn"], ["subtitle", "subtitle"], ["description", "description"], ["buttonText", "buttonText"], ["buttonLink", "buttonLink"], ["order", "sortOrder"], ["isActive", "isActive"], ["mode", "mode"], ["bgColor", "bgColor"], ["imageMediaId", "imageMediaId"], ["videoMediaId", "videoMediaId"]]),
   { source: "image", database: "imageUrl", verification: "reference-only" },
   { source: "video", database: "videoUrl", verification: "reference-only" },
 ];
@@ -322,13 +332,13 @@ const BOOKING_FIELDS: FieldMapping[] = [
   { source: "updatedAt", database: "updatedAt", normalize: "instant" },
 ];
 const HISTORY_FIELDS: FieldMapping[] = [
-  ...mappings([["customerId", "customerId"], ["bookingId", "bookingId"], ["categoryId", "categoryId"], ["jalaliDate", "jalaliDate"], ["specialistId", "specialistId"], ["specialistName", "specialistName"], ["serviceName", "serviceName"], ["description", "description"], ["pricePaid", "pricePaidToman"], ["status", "status"]]),
+  ...mappings([["customerId", "customerId"], ["bookingId", "bookingId"], ["categoryId", "categoryId"], ["jalaliDate", "jalaliDate"], ["specialistId", "specialistId"], ["specialistName", "specialistName"], ["serviceName", "serviceName"], ["description", "description"], ["pricePaid", "pricePaidToman"], ["status", "status"], ["beforeMediaId", "beforeMediaId"], ["afterMediaId", "afterMediaId"]]),
   { source: "date", database: "date", normalize: "date" },
   { source: "beforeImage", database: "beforeImageUrl", verification: "reference-only" },
   { source: "afterImage", database: "afterImageUrl", verification: "reference-only" },
 ];
 const MEDIA_FIELDS: FieldMapping[] = [
-  ...mappings([["filename", "originalName"], ["mimeType", "mimeType"], ["altText", "altText"]]),
+  ...mappings([["filename", "originalName"], ["mimeType", "mimeType"], ["altText", "altText"], ["isPublic", "isPublic"], ["everPublic", "everPublic"]]),
   { source: "uploadedAt", database: "createdAt", normalize: "instant" },
   { source: "url", verification: "unmapped" },
   { source: "sizeLabel", verification: "unmapped" },
@@ -750,7 +760,7 @@ export class PrismaBrowserBackupPreviewRepository implements BrowserBackupPrevie
       this.prisma.booking.findMany({ where: whereIds(q.bookingIds), select: { id: true, customerId: true, categoryId: true, subCategoryId: true, serviceId: true, specialistId: true, date: true, jalaliDate: true, timeSlot: true, durationMinutes: true, status: true, totalPriceToman: true, depositAmountToman: true, remainingToman: true, paymentStatus: true, customerName: true, customerPhone: true, customerEmail: true, notes: true, createdAt: true, updatedAt: true } }),
       this.prisma.customerServiceHistory.findMany({ where: whereIds(q.historyIds), select: { id: true, customerId: true, bookingId: true, categoryId: true, date: true, jalaliDate: true, specialistId: true, specialistName: true, serviceName: true, beforeImageUrl: true, afterImageUrl: true, description: true, pricePaidToman: true, status: true, beforeMediaId: true, afterMediaId: true } }),
       this.prisma.lookbookEntry.findMany({ where: whereIds(q.lookbookIds), select: { id: true, titleFa: true, titleEn: true, description: true, categoryId: true, subCategoryId: true, mediaType: true, imageUrl: true, beforeImageUrl: true, afterImageUrl: true, videoUrl: true, videoThumbnailUrl: true, featured: true, isActive: true, sortOrder: true, imageMediaId: true, beforeMediaId: true, afterMediaId: true, thumbnailMediaId: true } }),
-      this.prisma.mediaAsset.findMany({ where: whereIds(q.mediaIds), select: { id: true, originalName: true, mimeType: true, altText: true, createdAt: true } }),
+      this.prisma.mediaAsset.findMany({ where: whereIds(q.mediaIds), select: { id: true, originalName: true, mimeType: true, altText: true, isPublic: true, everPublic: true, createdAt: true } }),
       this.prisma.cmsSection.findMany({ where: orValues(q.sectionIds, "key", q.sectionKeys), select: { id: true, key: true, titleFa: true, titleEn: true, subtitle: true, description: true, imageUrl: true, videoUrl: true, buttonText: true, buttonLink: true, sortOrder: true, isActive: true, mode: true, bgColor: true, imageMediaId: true, videoMediaId: true } }),
       this.prisma.customerNotification.findMany({ where: whereIds(q.notificationIds), select: { id: true, customerId: true, title: true, message: true, read: true, type: true, createdAt: true } }),
       this.prisma.activityLog.findMany({ where: whereIds(q.auditIds), select: { id: true, action: true, entity: true, entityId: true, detail: true, createdAt: true } }),

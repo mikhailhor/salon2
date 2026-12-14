@@ -113,7 +113,9 @@ export interface BeautyHistory {
   specialistName: string;
   serviceName: string;
   beforeImage?: string;
+  beforeMediaId?: string | null;
   afterImage?: string;
+  afterMediaId?: string | null;
   description?: string;
   pricePaid: number;
   status: "completed" | "in_progress";
@@ -131,12 +133,17 @@ export interface LookbookItem {
   mediaType: LookbookMediaType;
   // single
   image?: string;
+  imageMediaId?: string | null;
   // beforeAfter
   beforeImage?: string;
+  beforeMediaId?: string | null;
   afterImage?: string;
+  afterMediaId?: string | null;
   // video
   videoUrl?: string;
+  videoMediaId?: string | null;
   videoThumbnail?: string;
+  thumbnailMediaId?: string | null;
   // legacy compat - keep optional for migration
   featured: boolean;
   isActive: boolean;
@@ -151,6 +158,7 @@ export interface MediaItem {
   altText: string;
   mimeType: string;
   sizeLabel?: string;
+  isPublic?: boolean;
   uploadedAt: string;
   usedIn: string[];
 }
@@ -163,7 +171,9 @@ export interface SiteSection {
   subtitle?: string;
   description?: string;
   image?: string;
+  imageMediaId?: string | null;
   video?: string;
+  videoMediaId?: string | null;
   buttonText?: string;
   buttonLink?: string;
   order: number;

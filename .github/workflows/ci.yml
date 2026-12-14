@@ -131,6 +131,15 @@ jobs:
             exit "$result"
           fi
           cat "$RUNNER_TEMP/backend-test-output.log"
+          if ! grep -q '^# skipped 0$' "$RUNNER_TEMP/backend-test-output.log"; then
+            echo "::error title=PostgreSQL integration tests skipped::All PostgreSQL integration tests must execute against the disposable CI service."
+            exit 1
+          fi
+          postgres_tests=$(grep -c '^ok [0-9][0-9]* .*PostgreSQL' "$RUNNER_TEMP/backend-test-output.log" || true)
+          if [ "$postgres_tests" -ne 10 ]; then
+            echo "::error title=PostgreSQL integration test count::$postgres_tests PostgreSQL tests executed; expected 10."
+            exit 1
+          fi
 
       - name: Root TypeScript check
         run: npx tsc --noEmit -p tsconfig.json

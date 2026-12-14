@@ -342,7 +342,7 @@ function CategoriesTab() {
                 <div className="grid gap-2 md:grid-cols-3">
                   <input value={form.nameFa} onChange={(e) => setForm({ ...form, nameFa: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="نام فارسی" />
                   <input value={form.nameEn} onChange={(e) => setForm({ ...form, nameEn: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="نام انگلیسی" />
-                  {cat.parentId ? <p className="self-center text-xs text-mist">زیردسته کاور ندارد</p> : <input value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="تصویر" />}
+                  {cat.parentId ? <p className="self-center text-xs text-mist">زیردسته کاور ندارد</p> : <input value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value, imageMediaId: null })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="تصویر" />}
                   <input value={form.descriptionFa} onChange={(e) => setForm({ ...form, descriptionFa: e.target.value })} className="md:col-span-3 rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" placeholder="توضیح" />
                   <input placeholder="قیمت (تومان)" value={form.price ?? 0} onChange={(e) => setForm({ ...form, price: Number(e.target.value) || 0 })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
                   <input placeholder="حداکثر قیمت (اختیاری)" value={form.priceMax ?? ""} onChange={(e) => setForm({ ...form, priceMax: e.target.value ? Number(e.target.value) : null })} className="rounded-lg border border-white/10 bg-ink-3 p-2 text-sm text-ivory" />
@@ -583,29 +583,29 @@ function LookbookTab() {
 
             {(form.mediaType === "single" || !form.mediaType) && (
               <>
-                <input placeholder="تصویر URL" value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
+                <input placeholder="تصویر URL" value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value, imageMediaId: null })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
                 <label className="rounded bg-ink-3 p-2 text-xs text-mist">آپلود تصویر<input type="file" accept="image/jpeg,image/png,image/webp,image/avif" onChange={(e) => e.target.files?.[0] && onFileToDataUrl(e.target.files[0], "image")} className="mt-1 block w-full text-xs" /></label>
               </>
             )}
             {form.mediaType === "beforeAfter" && (
               <>
-                <input placeholder="تصویر قبل URL" value={form.beforeImage || ""} onChange={(e) => setForm({ ...form, beforeImage: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
-                <input placeholder="تصویر بعد URL" value={form.afterImage || ""} onChange={(e) => setForm({ ...form, afterImage: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
+                <input placeholder="تصویر قبل URL" value={form.beforeImage || ""} onChange={(e) => setForm({ ...form, beforeImage: e.target.value, beforeMediaId: null })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
+                <input placeholder="تصویر بعد URL" value={form.afterImage || ""} onChange={(e) => setForm({ ...form, afterImage: e.target.value, afterMediaId: null })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
                 <label className="rounded bg-ink-3 p-2 text-xs text-mist">آپلود قبل<input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && onFileToDataUrl(e.target.files[0], "beforeImage")} className="mt-1 block w-full text-xs" /></label>
                 <label className="rounded bg-ink-3 p-2 text-xs text-mist">آپلود بعد<input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && onFileToDataUrl(e.target.files[0], "afterImage")} className="mt-1 block w-full text-xs" /></label>
               </>
             )}
             {form.mediaType === "video" && (
               <>
-                <input placeholder="آدرس ویدیو URL / مسیر" value={form.videoUrl || ""} onChange={(e) => setForm({ ...form, videoUrl: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
-                <input placeholder="کاور ویدیو URL" value={form.videoThumbnail || ""} onChange={(e) => setForm({ ...form, videoThumbnail: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
+                <input placeholder="آدرس ویدیو URL / مسیر" value={form.videoUrl || ""} onChange={(e) => setForm({ ...form, videoUrl: e.target.value, videoMediaId: null })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
+                <input placeholder="کاور ویدیو URL" value={form.videoThumbnail || ""} onChange={(e) => setForm({ ...form, videoThumbnail: e.target.value, thumbnailMediaId: null })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
                 <label className="rounded bg-ink-3 p-2 text-xs text-mist">آپلود ویدیو<input type="file" accept="video/*" onChange={(e) => e.target.files?.[0] && onFileToDataUrl(e.target.files[0], "videoUrl")} className="mt-1 block w-full text-xs" /></label>
                 <label className="rounded bg-ink-3 p-2 text-xs text-mist">آپلود کاور<input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && onFileToDataUrl(e.target.files[0], "videoThumbnail")} className="mt-1 block w-full text-xs" /></label>
               </>
             )}
           </div>
           <div className="mt-3 flex gap-2">
-            <button onClick={() => { addLookbook(form); setShowAdd(false); setForm({}); }} className="rounded bg-champagne px-4 py-1 text-xs font-bold text-ink">ذخیره</button>
+            <button onClick={async () => { if (await addLookbook(form)) { setShowAdd(false); setForm({}); } }} className="rounded bg-champagne px-4 py-1 text-xs font-bold text-ink">ذخیره</button>
             <button onClick={() => setShowAdd(false)} className="rounded border border-white/10 px-4 py-1 text-xs text-ivory">انصراف</button>
           </div>
         </div>
@@ -638,28 +638,28 @@ function LookbookTab() {
                   </select>
                   {(form.mediaType === "single" || !form.mediaType) && (
                     <>
-                      <input value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="تک‌عکس URL" />
+                      <input value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value, imageMediaId: null })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="تک‌عکس URL" />
                       <label className="rounded bg-ink-3 p-2 text-xs text-mist">آپلود<input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && onFileToDataUrl(e.target.files[0], "image")} className="mt-1 block w-full text-xs" /></label>
                     </>
                   )}
                   {form.mediaType === "beforeAfter" && (
                     <>
-                      <input value={form.beforeImage || ""} onChange={(e) => setForm({ ...form, beforeImage: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="قبل URL" />
-                      <input value={form.afterImage || ""} onChange={(e) => setForm({ ...form, afterImage: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="بعد URL" />
+                      <input value={form.beforeImage || ""} onChange={(e) => setForm({ ...form, beforeImage: e.target.value, beforeMediaId: null })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="قبل URL" />
+                      <input value={form.afterImage || ""} onChange={(e) => setForm({ ...form, afterImage: e.target.value, afterMediaId: null })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="بعد URL" />
                       <label className="rounded bg-ink-3 p-2 text-xs text-mist">آپلود قبل<input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && onFileToDataUrl(e.target.files[0], "beforeImage")} className="mt-1 block w-full text-xs" /></label>
                       <label className="rounded bg-ink-3 p-2 text-xs text-mist">آپلود بعد<input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && onFileToDataUrl(e.target.files[0], "afterImage")} className="mt-1 block w-full text-xs" /></label>
                     </>
                   )}
                   {form.mediaType === "video" && (
                     <>
-                      <input value={form.videoUrl || ""} onChange={(e) => setForm({ ...form, videoUrl: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="ویدیو URL" />
-                      <input value={form.videoThumbnail || ""} onChange={(e) => setForm({ ...form, videoThumbnail: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="کاور URL" />
+                      <input value={form.videoUrl || ""} onChange={(e) => setForm({ ...form, videoUrl: e.target.value, videoMediaId: null })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="ویدیو URL" />
+                      <input value={form.videoThumbnail || ""} onChange={(e) => setForm({ ...form, videoThumbnail: e.target.value, thumbnailMediaId: null })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="کاور URL" />
                       <label className="rounded bg-ink-3 p-2 text-xs text-mist">آپلود ویدیو<input type="file" accept="video/*" onChange={(e) => e.target.files?.[0] && onFileToDataUrl(e.target.files[0], "videoUrl")} className="mt-1 block w-full text-xs" /></label>
                       <label className="rounded bg-ink-3 p-2 text-xs text-mist">آپلود کاور<input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && onFileToDataUrl(e.target.files[0], "videoThumbnail")} className="mt-1 block w-full text-xs" /></label>
                     </>
                   )}
                   <div className="flex gap-2">
-                    <button onClick={() => { updateLookbook(item.id, form); setEditing(null); }} className="rounded bg-champagne px-3 py-1 text-xs font-bold text-ink">ذخیره</button>
+                    <button onClick={async () => { if (await updateLookbook(item.id, form)) setEditing(null); }} className="rounded bg-champagne px-3 py-1 text-xs font-bold text-ink">ذخیره</button>
                     <button onClick={() => setEditing(null)} className="rounded border border-white/10 px-3 py-1 text-xs text-ivory">انصراف</button>
                   </div>
                 </div>
@@ -746,7 +746,7 @@ function BookingsTab() {
       return <div key={b.id} className="rounded-xl border border-white/10 bg-ink-2 p-3">
         <div className="flex flex-wrap justify-between gap-2"><div><p className="text-sm font-bold text-ivory">{b.customerName} · {rowServiceName}</p><p className="text-xs text-ivory-2/80">{isoToJalaliDisplay(b.date)} ساعت {b.timeSlot} · متخصص: {assignedSpecialist?.name || "ثبت نشده"}</p><p className="text-xs text-champagne">{formatToman(b.totalPrice)} · بیعانه {formatToman(b.depositAmount)} · وضعیت پرداخت: {PAYMENT_STATUS_LABELS[b.paymentStatus]}</p></div><span className={cn("h-fit rounded-full border px-2 py-1 text-xs", BOOKING_STATUSES[b.status].color)}>وضعیت رزرو: {BOOKING_STATUSES[b.status].label}</span></div>
         {allowedTargets.length > 0 && <div className="mt-3 flex flex-wrap gap-1">{allowedTargets.filter((status) => status !== "completed").map((status) => <button key={status} disabled={saving === b.id} onClick={() => void updateStatus(b.id, status, b.status)} className="rounded-full border border-white/10 px-2 py-1 text-[11px] text-ivory">{BOOKING_STATUSES[status].label}</button>)}</div>}
-        <div className="mt-2 flex gap-2"><button onClick={() => setSelected(isSel ? null : b.id)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">جزئیات</button>{allowedTargets.includes("completed") && <button disabled={saving === b.id} onClick={() => { if (!confirm("آیا این رزرو به تاریخچه زیبایی مشتری اضافه شود؟")) return; void updateStatus(b.id, "completed", b.status).then((ok) => { if (ok && b.customerId) addHistory({ customerId: b.customerId, bookingId: b.id, categoryId: b.subCategoryId || b.categoryId, date: b.date, jalaliDate: b.jalaliDate, specialistId: b.specialistId, specialistName: assignedSpecialist?.name || "", serviceName: rowServiceName, description: `انجام ${rowServiceName}`, pricePaid: b.totalPrice, status: "completed" }); }); }} className="rounded bg-emerald-500/20 px-2 py-1 text-xs text-emerald-300">ثبت انجام‌شده</button>}<button onClick={() => alert("رزروها از سامانه حذف نمی‌شوند.")} className="rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">حذف</button></div>
+        <div className="mt-2 flex gap-2"><button onClick={() => setSelected(isSel ? null : b.id)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">جزئیات</button>{allowedTargets.includes("completed") && <button disabled={saving === b.id} onClick={() => { if (!confirm("آیا این رزرو به تاریخچه زیبایی مشتری اضافه شود؟")) return; void updateStatus(b.id, "completed", b.status).then(async (ok) => { if (!ok) return; if (!b.customerId) { alert("رزرو مهمان تکمیل شد، اما بدون حساب مشتری قابل‌اتصال، سابقه‌ای ساخته نشد."); return; } const historySaved = await addHistory({ customerId: b.customerId, bookingId: b.id, categoryId: b.subCategoryId || b.categoryId, date: b.date, jalaliDate: b.jalaliDate, specialistId: b.specialistId, specialistName: assignedSpecialist?.name || "", serviceName: rowServiceName, description: `انجام ${rowServiceName}`, pricePaid: b.totalPrice, status: "completed" }); if (!historySaved) alert("وضعیت رزرو تکمیل شد، اما ثبت سابقه ناموفق بود. سابقه را جداگانه بررسی کنید."); }); }} className="rounded bg-emerald-500/20 px-2 py-1 text-xs text-emerald-300">ثبت انجام‌شده</button>}<button onClick={() => alert("رزروها از سامانه حذف نمی‌شوند.")} className="rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">حذف</button></div>
         {isSel && <div className="mt-3 grid gap-2 rounded-lg bg-ink-3 p-3 text-xs sm:grid-cols-2">
           <p className="text-ivory">مشتری: {b.customerName || "ثبت نشده"}</p><p className="text-ivory">شماره موبایل: {b.customerPhone || "ثبت نشده"}</p><p className="text-ivory">ایمیل: {b.customerEmail || "ثبت نشده"}</p>
           <p className="text-ivory">دسته‌بندی اصلی: {primaryName}</p><p className="text-ivory">زیردسته: {b.subCategoryId ? categories.find((category) => category.id === b.subCategoryId)?.nameFa || "ثبت نشده" : "ندارد"}</p><p className="text-ivory">خدمت: {rowServiceName}</p>
@@ -846,7 +846,7 @@ function SpecialistsTab() {
         <input placeholder="نام انگلیسی" value={form.nameEn || ""} onChange={(e) => setForm({ ...form, nameEn: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
         <input placeholder="نقش" value={form.role || ""} onChange={(e) => setForm({ ...form, role: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
         <input placeholder="تلفن" value={form.phone || ""} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
-        <input placeholder="تصویر URL" value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
+        <input placeholder="تصویر URL" value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value, imageMediaId: null })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
         <input placeholder="ظرفیت رزرو هم‌زمان" type="number" min={1} max={50} value={form.capacityPerSlot ?? 1} onChange={(e) => setForm({ ...form, capacityPerSlot: Number(e.target.value) })} className="rounded bg-ink-3 p-2 text-sm text-ivory" />
         <input placeholder="بیو" value={form.bio || ""} onChange={(e) => setForm({ ...form, bio: e.target.value })} className="rounded bg-ink-3 p-2 md:col-span-2 text-sm text-ivory" />
       </div><div className="mt-2"><p className="text-xs text-mist">دسته‌های قابل ارائه (دسته یا زیردسته):</p><div className="mt-1 flex flex-wrap gap-1">{allowedCategories.map((c) => <label key={c.id} className="flex items-center gap-1 rounded bg-ink-3 px-2 py-1 text-xs text-ivory"><input type="checkbox" checked={form.categoryIds?.includes(c.id) || false} onChange={(e) => { const arr = form.categoryIds || []; setForm({ ...form, categoryIds: e.target.checked ? [...arr, c.id] : arr.filter((x: string) => x !== c.id) }); }} />{c.parentId ? `↳ ${c.nameFa}` : c.nameFa}</label>)}</div></div>
@@ -857,7 +857,7 @@ function SpecialistsTab() {
           <input value={form.nameEn || ""} onChange={(e) => setForm({ ...form, nameEn: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="نام انگلیسی" />
           <input value={form.role || ""} onChange={(e) => setForm({ ...form, role: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="نقش" />
           <input value={form.bio || ""} onChange={(e) => setForm({ ...form, bio: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="بیو" />
-          <input value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="تصویر URL" />
+          <input value={form.image || ""} onChange={(e) => setForm({ ...form, image: e.target.value, imageMediaId: null })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="تصویر URL" />
           <input value={form.phone || ""} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="تلفن" />
           <input value={form.capacityPerSlot ?? 1} onChange={(e) => setForm({ ...form, capacityPerSlot: Number(e.target.value) })} className="rounded bg-ink-3 p-2 text-sm text-ivory" placeholder="ظرفیت" type="number" min={1} max={50} />
           <div className="flex flex-wrap gap-1">{allowedCategories.map((category) => <label key={category.id} className="flex items-center gap-1 rounded bg-ink-3 px-2 py-1 text-xs text-ivory"><input type="checkbox" checked={(form.categoryIds || []).includes(category.id)} onChange={(e) => { const activeIds = new Set(allowedCategories.map((item) => item.id)); const ids = (form.categoryIds || []).filter((id: string) => activeIds.has(id)); setForm({ ...form, categoryIds: e.target.checked ? [...ids, category.id] : ids.filter((id: string) => id !== category.id) }); }} />{category.parentId ? `↳ ${category.nameFa}` : category.nameFa}</label>)}</div>
@@ -878,10 +878,14 @@ function MediaTab() {
   const [alt, setAlt] = useState("");
   const [preview, setPreview] = useState<string | null>(null);
 
-  const handleUpload = () => {
-    if (!url) return;
-    addMedia({ url, filename: url.split("/").pop() || "image.jpg", altText: alt || "تصویر", mimeType: "image/jpeg", usedIn: [] });
-    setUrl(""); setAlt("");
+  const handleUpload = async () => {
+    const match = /^data:([^;,]+);base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);
+    if (!match) { alert("برای انتقال واقعی به فضای پایدار، ابتدا یک فایل محلی انتخاب کنید؛ URL به‌تنهایی آپلود نیست."); return; }
+    const mimeType = match[1].toLowerCase();
+    const extension = ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/avif": "avif" } as Record<string, string>)[mimeType];
+    if (!extension) { alert("نوع فایل انتخاب‌شده پشتیبانی نمی‌شود."); return; }
+    const saved = await addMedia({ url, filename: `image-${Date.now()}.${extension}`, altText: alt || "تصویر", mimeType, isPublic: true, usedIn: [] });
+    if (saved) { setUrl(""); setAlt(""); setPreview(null); }
   };
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -921,6 +925,7 @@ function MediaTab() {
                 const newAlt = prompt("Alt جدید:", m.altText);
                 if (newAlt !== null) updateMedia(m.id, { altText: newAlt });
               }} className="rounded border border-white/10 px-2 py-1 text-[11px] text-ivory">ویرایش Alt</button>
+              <button onClick={() => { if (confirm(m.isPublic ? "رسانه خصوصی شود؟ اگر در محتوای عمومی استفاده شده باشد سرور رد می‌کند." : "رسانه عمومی شود؟ سابقه مشتری هرگز عمومی نمی‌شود.")) void updateMedia(m.id, { isPublic: !m.isPublic }).then((ok) => { if (!ok) alert("تغییر دسترسی ممکن نشد؛ وابستگی و سیاست محرمانگی بررسی شود."); }); }} className="rounded border border-white/10 px-2 py-1 text-[11px] text-ivory">{m.isPublic ? "عمومی" : "خصوصی"}</button>
               <button onClick={() => deleteMedia(m.id)} className="rounded bg-red-500/10 px-2 py-1 text-[11px] text-red-300">حذف</button>
             </div>
             <p className="mt-1 text-[11px] text-mist">استفاده: {m.usedIn.join(", ") || "—"}</p>
@@ -1054,8 +1059,8 @@ function SectionEditor({ section, media, onUpdate, onDelete }: { section: any; m
           <div className="md:col-span-2">
             <p className="text-xs text-mist">انتخاب از کتابخانه رسانه:</p>
             <div className="mt-1 flex gap-1 overflow-x-auto">
-              {media.slice(0, 8).map((m) => (
-                <img key={m.id} src={m.url} alt={m.altText} onClick={() => onUpdate(section.id, { image: m.url })} className="h-12 w-12 cursor-pointer rounded object-cover hover:ring-2 hover:ring-champagne" />
+              {media.filter((item) => item.isPublic).slice(0, 8).map((m) => (
+                <img key={m.id} src={m.url} alt={m.altText} onClick={() => onUpdate(section.id, { image: m.url, imageMediaId: m.id })} className="h-12 w-12 cursor-pointer rounded object-cover hover:ring-2 hover:ring-champagne" />
               ))}
             </div>
           </div>

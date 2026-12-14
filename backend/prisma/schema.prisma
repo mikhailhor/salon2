@@ -95,9 +95,25 @@ model ServiceCategory {
   lookbookEntries   LookbookEntry[] @relation("LookbookCategory")
   lookbookSubEntries LookbookEntry[] @relation("LookbookSubCategory")
   customerHistory   CustomerServiceHistory[]
+  legacyServices   LegacyService[]
 
   @@index([parentId, isActive, sortOrder])
   @@index([isActive, sortOrder])
+}
+
+// salon_services_v2 is a legacy independent collection, not interchangeable with
+// bookable ServiceCategory records. Keep its fields and optional explicit FK intact.
+model LegacyService {
+  id            String @id
+  name          String @default("")
+  nameFa        String @default("")
+  nameEn        String @default("")
+  categoryId    String?
+  price         Int?
+  durationMinutes Int?
+  category      ServiceCategory? @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+
+  @@index([categoryId])
 }
 
 model Specialist {
@@ -190,6 +206,7 @@ model AdminAccount {
   sessions     AdminSession[]
   uploadedMedia MediaAsset[]
   activityLogs  ActivityLog[]
+  browserDataImports BrowserDataImport[]
 }
 
 model AdminSession {
@@ -456,6 +473,7 @@ model LookbookEntry {
   beforeMediaId   String?
   afterMediaId    String?
   thumbnailMediaId String?
+  videoMediaId     String?
   featured        Boolean          @default(false)
   isActive        Boolean          @default(true)
   sortOrder       Int              @default(0)
@@ -468,6 +486,7 @@ model LookbookEntry {
   beforeMedia    MediaAsset? @relation("LookbookBeforeMedia", fields: [beforeMediaId], references: [id], onDelete: Restrict)
   afterMedia     MediaAsset? @relation("LookbookAfterMedia", fields: [afterMediaId], references: [id], onDelete: Restrict)
   thumbnailMedia MediaAsset? @relation("LookbookThumbnail", fields: [thumbnailMediaId], references: [id], onDelete: Restrict)
+  videoMedia     MediaAsset? @relation("LookbookVideo", fields: [videoMediaId], references: [id], onDelete: Restrict)
 
   @@index([isActive, sortOrder, createdAt])
   @@index([categoryId, subCategoryId, isActive])
@@ -483,6 +502,8 @@ model MediaAsset {
   altText          String   @default("")
   isPublic         Boolean  @default(false)
   everPublic       Boolean  @default(false)
+  legacyUsedIn     Json?
+  legacySizeLabel  String?
   uploadedByAdminId String?
   createdAt        DateTime @default(now()) @db.Timestamptz(3)
 
@@ -496,6 +517,7 @@ model MediaAsset {
   lookbookBefore   LookbookEntry[] @relation("LookbookBeforeMedia")
   lookbookAfter    LookbookEntry[] @relation("LookbookAfterMedia")
   lookbookThumbnails LookbookEntry[] @relation("LookbookThumbnail")
+  lookbookVideos   LookbookEntry[] @relation("LookbookVideo")
   historyBefore    CustomerServiceHistory[] @relation("HistoryBeforeMedia")
   historyAfter     CustomerServiceHistory[] @relation("HistoryAfterMedia")
 
@@ -517,11 +539,26 @@ model MediaUsage {
   @@index([entityType, entityId])
 }
 
+model BrowserDataImport {
+  id              String   @id @default(cuid())
+  backupSha256    String   @unique
+  schemaVersion   Int
+  exportedAt      DateTime @db.Timestamptz(3)
+  adminId         String
+  result          Json
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+
+  admin AdminAccount @relation(fields: [adminId], references: [id], onDelete: Restrict)
+
+  @@index([adminId, createdAt(sort: Desc)])
+}
+
 model ActivityLog {
   id              String   @id @default(cuid())
   actorType       String   @default("system")
   actorAdminId    String?
   actorCustomerId String?
+  legacyActorId   String?
   action          String
   entity          String
   entityId        String

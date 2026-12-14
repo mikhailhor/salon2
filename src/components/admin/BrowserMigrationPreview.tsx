@@ -5,7 +5,7 @@ const MAX_BACKUP_BYTES = 8 * 1024 * 1024;
 const ENTITY_LABELS: Record<string, string> = {
   categories: "دسته‌بندی‌ها", specialists: "متخصصان", bookings: "رزروها", customers: "مشتریان",
   history: "سوابق خدمات", lookbook: "Lookbook", media: "رسانه‌ها", sections: "بخش‌های CMS",
-  settings: "تنظیمات سایت", notifications: "اعلان‌ها", audit: "گزارش فعالیت", services: "خدمات قدیمی",
+  settings: "تنظیمات سایت", hero: "Hero سایت", notifications: "اعلان‌ها", audit: "گزارش فعالیت", services: "خدمات مستقل قدیمی",
   cmsContent: "کلید ترکیبی CMS", cleanupMarker: "نشانگر boot migration",
 };
 const REVIEW_LABELS: Record<string, string> = {
@@ -62,17 +62,29 @@ const fieldNamesFrom = (value: unknown): string[] => Array.isArray(value)
     ? value.fieldConflicts.filter((field): field is string => typeof field === "string")
     : [];
 
+type ImportCounts = { importable: number; imported: number; skipped: number; conflicting: number; unsupported: number };
+type ImportPlan = { backupSha256: string; planToken: string; expiresAt: string; alreadyImported: boolean; byEntity: Record<string, ImportCounts>; totals: ImportCounts; existingResult?: ImportResult; review: { supportedEntityGroups?: string[]; unsupportedReason?: string; reason?: string } };
+type ImportResult = { imported: number; skipped: number; conflicting: number; unsupported: number; alreadyImported?: boolean; byEntity: Record<string, ImportCounts> };
+
 export default function BrowserMigrationPreview() {
   const inputRef = useRef<HTMLInputElement>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [backup, setBackup] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<PreviewReport | null>(null);
+  const [importPlan, setImportPlan] = useState<ImportPlan | null>(null);
+  const [confirmation, setConfirmation] = useState("");
+  const [importResult, setImportResult] = useState<ImportResult | null>(null);
 
   const runPreview = async () => {
     const file = selectedFile;
     setError(null);
     setReport(null);
+    setImportPlan(null);
+    setImportResult(null);
+    setConfirmation("");
+    setBackup(null);
     if (!file) { setError("ابتدا فایل پشتیبان JSON را انتخاب کنید."); return; }
     if (file.size > MAX_BACKUP_BYTES) { setError("حجم فایل از سقف ۸ مگابایت بیشتر است."); return; }
 
@@ -99,8 +111,7 @@ export default function BrowserMigrationPreview() {
         body: text,
       });
       setReport(data);
-      setSelectedFile(null);
-      if (inputRef.current) inputRef.current.value = "";
+      setBackup(parsed);
     } catch {
       setError("پیش‌نمایش انجام نشد یا نشست مدیر معتبر نیست. دوباره تلاش کنید؛ هیچ تغییری در داده‌ها اعمال نشده است.");
     } finally {
@@ -108,8 +119,38 @@ export default function BrowserMigrationPreview() {
     }
   };
 
+  const createImportPlan = async () => {
+    if (!backup || !report) return;
+    setError(null); setImportPlan(null); setImportResult(null); setConfirmation(""); setBusy(true);
+    try {
+      const plan = await adminAuthRequest<ImportPlan>("/api/admin/migration-import/plan", { method: "POST", body: JSON.stringify({ backup }) });
+      setImportPlan(plan);
+    } catch {
+      setError("طرح واردسازی ساخته نشد یا نشست مدیر معتبر نیست. هیچ داده‌ای تغییر نکرده است.");
+    } finally { setBusy(false); }
+  };
+
+  const commitImport = async () => {
+    if (!backup || !importPlan || importPlan.alreadyImported || !confirmation.trim()) return;
+    const expected = `IMPORT ${importPlan.backupSha256.slice(0, 12)}`;
+    if (confirmation.trim() !== expected) { setError(`برای ادامه دقیقاً این عبارت را وارد کنید: ${expected}`); return; }
+    const accepted = window.confirm("واردسازی فقط ردیف‌هایی را درج می‌کند که طرح ایمن تشخیص داده است. ردیف موجود بازنویسی یا حذف نمی‌شود. ادامه می‌دهید؟");
+    if (!accepted) return;
+    setError(null); setBusy(true);
+    try {
+      const result = await adminAuthRequest<ImportResult>("/api/admin/migration-import/commit", {
+        method: "POST", body: JSON.stringify({ backup, planToken: importPlan.planToken, confirmation: confirmation.trim() }),
+      });
+      setImportResult(result);
+      setImportPlan(null);
+    } catch {
+      setError("واردسازی تأیید نشد. نتیجه را از پایگاه‌داده بررسی کنید و در صورت نیاز طرح را دوباره بسازید.");
+    } finally { setBusy(false); }
+  };
+
   const sourceCountFor = (key: string) => {
     if (key === "settings") return report?.auxiliarySourceCounts.settingsTopLevelFields;
+    if (key === "hero") return Number((report?.auxiliarySourceCounts as any).cmsHeroPresent ?? false);
     if (key === "services") return report?.auxiliarySourceCounts.services;
     if (key === "cmsContent") return (report?.auxiliarySourceCounts.cmsSections ?? 0) + Number(report?.auxiliarySourceCounts.cmsContentPresent ?? false);
     if (key === "cleanupMarker") return Number(report?.auxiliarySourceCounts.cleanupMarkerPresent ?? false);
@@ -138,7 +179,7 @@ export default function BrowserMigrationPreview() {
           type="file"
           accept=".json,application/json"
           disabled={busy}
-          onChange={(event) => { setError(null); setReport(null); setSelectedFile(event.target.files?.[0] ?? null); }}
+          onChange={(event) => { setError(null); setReport(null); setBackup(null); setImportPlan(null); setImportResult(null); setConfirmation(""); setSelectedFile(event.target.files?.[0] ?? null); }}
           className="block w-full rounded-xl border border-white/10 bg-ink-3 p-3 text-sm text-mist file:me-3 file:rounded-full file:border-0 file:bg-champagne file:px-4 file:py-2 file:font-bold file:text-ink"
         />
         <p className="text-xs leading-6 text-mist">قالب مورد انتظار: <span dir="ltr">salon2-browser-data-backup</span>، نسخهٔ ۱؛ حداکثر اندازه ۸ مگابایت.</p>
@@ -159,8 +200,27 @@ export default function BrowserMigrationPreview() {
         <div className="space-y-5 border-t border-white/10 pt-5" aria-live="polite">
           <div role="status" className="rounded-xl border border-emerald-300/20 bg-emerald-300/5 p-4 text-sm leading-7 text-emerald-100">
             اعتبارسنجی: {report.validation.status === "valid" ? "موفق" : "موفق با هشدارِ checksum ناموجود"}؛ SHA-256 تأییدشده: {formatNumber(report.validation.integrity.verifiedSha256)} از {formatNumber(report.validation.integrity.exportedValues)}.
-            <br />تأیید قطعی: <strong>{report.confirmation}</strong>. هیچ عملیات واردسازی پیشنهاد نشده است.
+            <br />تأیید قطعی: <strong>{report.confirmation}</strong>. این Preview فقط خواندنی است؛ برای مشاهدهٔ رکوردهای امن، طرح Import جداگانه بسازید.
           </div>
+
+          {!importPlan && !importResult && <button type="button" disabled={busy || !backup} onClick={() => void createImportPlan()} className="rounded-full border border-champagne/40 px-5 py-3 text-sm font-bold text-champagne disabled:opacity-50">{busy ? "در حال ساخت طرح…" : "ساخت طرح واردسازی امن"}</button>}
+
+          {importPlan && importPlan.alreadyImported && <div role="status" className="rounded-xl border border-sky-300/20 bg-sky-300/5 p-4 text-sm leading-7 text-sky-100">این پشتیبان قبلاً با همین SHA-256 پردازش شده است؛ هیچ ردیفی دوباره درج نمی‌شود. نتیجهٔ ثبت‌شده: {formatNumber(importPlan.existingResult?.imported ?? 0)} واردشده، {formatNumber(importPlan.existingResult?.conflicting ?? 0)} متعارض، {formatNumber(importPlan.existingResult?.unsupported ?? 0)} پشتیبانی‌نشده.</div>}
+
+          {importPlan && !importPlan.alreadyImported && <div className="space-y-4 rounded-xl border border-champagne/30 bg-champagne/5 p-4">
+            <h4 className="font-bold text-ivory">طرح واردسازی — بازبینی و تأیید نهایی</h4>
+            <p className="text-xs leading-6 text-mist">این طرح کوتاه‌عمر و به همین مدیر و SHA-256 فایل متصل است. هر ردیف فقط در صورت نگاشت کامل، روابط معتبر و نبود تعارض درج می‌شود. رمز legacy وارد نمی‌شود؛ رابطهٔ booking مهمان حدس زده نمی‌شود. دادهٔ فایل فقط از data URL معتبر با بایت، MIME و hash تأییدشده پذیرفته می‌شود و خصوصی باقی می‌ماند. عملیات تراکنشی و insert-only است.</p>
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+              {[["قابل درج", importPlan.totals.importable], ["ردشده", importPlan.totals.skipped], ["متعارض", importPlan.totals.conflicting], ["پشتیبانی‌نشده", importPlan.totals.unsupported]].map(([label, value]) => <div key={String(label)} className="rounded-lg bg-ink-3 p-3 text-center"><p className="text-xs text-mist">{label}</p><p className="mt-1 text-lg font-bold text-ivory">{formatNumber(value)}</p></div>)}
+            </div>
+            <div className="overflow-x-auto rounded-lg border border-white/10"><table className="w-full text-right text-xs"><thead className="bg-white/5 text-mist"><tr><th className="p-2">مجموعه</th><th className="p-2">قابل درج</th><th className="p-2">ردشده</th><th className="p-2">متعارض</th><th className="p-2">پشتیبانی‌نشده</th></tr></thead><tbody>{Object.entries(importPlan.byEntity).map(([key, counts]) => <tr key={key} className="border-t border-white/5 text-ivory"><td className="p-2">{ENTITY_LABELS[key] || key}</td><td className="p-2">{formatNumber(counts.importable)}</td><td className="p-2">{formatNumber(counts.skipped)}</td><td className="p-2">{formatNumber(counts.conflicting)}</td><td className="p-2">{formatNumber(counts.unsupported)}</td></tr>)}</tbody></table></div>
+            {importPlan.review.unsupportedReason && <p className="rounded-lg bg-ink-3 p-3 text-xs leading-6 text-amber-100">{importPlan.review.unsupportedReason}</p>}
+            <label className="block text-sm text-ivory">برای تأیید، این عبارت را دقیقاً وارد کنید: <code dir="ltr" className="mx-1 rounded bg-ink px-2 py-1">IMPORT {importPlan.backupSha256.slice(0, 12)}</code><input value={confirmation} onChange={(event) => setConfirmation(event.target.value)} dir="ltr" autoComplete="off" className="mt-2 w-full rounded-lg border border-white/10 bg-ink-3 p-3 font-mono text-sm text-ivory" /></label>
+            <button type="button" disabled={busy || !confirmation.trim()} onClick={() => void commitImport()} className="rounded-full bg-champagne px-5 py-3 text-sm font-bold text-ink disabled:opacity-50">{busy ? "در حال ثبت تراکنش…" : "تأیید نهایی و واردسازی"}</button>
+            <p className="text-[11px] text-mist">انقضای طرح: {new Date(importPlan.expiresAt).toLocaleString("fa-IR")}. پس از انقضا، Preview و طرح باید دوباره اجرا شوند.</p>
+          </div>}
+
+          {importResult && <div role="status" className="rounded-xl border border-emerald-300/30 bg-emerald-300/5 p-4 text-sm leading-7 text-emerald-100"><p className="font-bold">{importResult.alreadyImported ? "این backup قبلاً وارد شده بود؛ هیچ درج تکراری انجام نشد." : "پاسخ تراکنش پایگاه‌داده دریافت شد."}</p><p>واردشده: {formatNumber(importResult.imported)} · ردشده: {formatNumber(importResult.skipped)} · متعارض: {formatNumber(importResult.conflicting)} · پشتیبانی‌نشده: {formatNumber(importResult.unsupported)}</p><p className="text-xs">موفقیت فقط پس از پاسخ موفق commit اعلام شده است.</p></div>}
 
           <div>
             <h4 className="mb-2 font-bold text-ivory">مقایسهٔ مجموعه‌ها</h4>
@@ -219,7 +279,7 @@ export default function BrowserMigrationPreview() {
             {report.recordsCannotYetBeSafelyMapped.length > 0 && <p className="mt-2">نیازمند بررسی: {report.recordsCannotYetBeSafelyMapped.map((key) => REVIEW_LABELS[key] ?? "نگاشت نامشخص").join("، ")}.</p>}
           </div>
 
-          <p className="text-xs leading-6 text-mist">این گزارش صرفاً مقایسهٔ فنی است؛ تطابق شناسه به‌تنهایی به معنی ایمن‌بودن رکورد برای واردسازی نیست. مرحلهٔ Import باید در PR جداگانه با سیاست تعارض، هش رمز، مدیریت رسانه و بازیابیِ تأییدشده بررسی شود.</p>
+          <p className="text-xs leading-6 text-mist">Preview به‌تنهایی هیچ تغییری نمی‌دهد. plan برای دسته‌بندی، خدمت قدیمی مستقل، مشتری بدون اعتبارنامه، متخصص و زمان‌بندی، رزرو، سابقه، Lookbook، رسانهٔ دارای بایت، CMS، تنظیمات، اعلان و audit نگاشت جدا دارد؛ هر ردیف فاقد رابطه یا فایل قابل‌تأیید در شمارندهٔ رد/تعارض/پشتیبانی‌نشده می‌ماند.</p>
         </div>
       )}
     </section>

@@ -25,13 +25,13 @@ import AuthModal from "@/components/auth/AuthModal";
 
 export default function App() {
   return (
-    <DataProvider>
-      <AuthProvider>
+    <AuthProvider>
+      <DataProvider>
         <SalonProvider>
           <Root />
         </SalonProvider>
-      </AuthProvider>
-    </DataProvider>
+      </DataProvider>
+    </AuthProvider>
   );
 }
 

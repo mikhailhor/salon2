@@ -119,9 +119,9 @@ export class PersistentDataService {
   }
 
   async updateSiteConfiguration(input: unknown, adminId: AdminId) {
-    const keys = ["brandName", "brandShort", "tagline", "statement", "city", "location", "locationShort", "whatsapp", "whatsappDisplay", "mapsQuery", "currency", "workingHoursNote", "seoTitle", "seoDescription", "phones", "socialLinks"];
+    const keys = ["brandName", "brandShort", "tagline", "statement", "city", "location", "locationShort", "whatsapp", "whatsappDisplay", "mapsQuery", "currency", "workingHoursNote", "seoTitle", "seoDescription", "phones", "socialLinks", "depositGlobalEnabled", "depositGlobalType", "depositGlobalValue", "holidays"];
     const obj = assertOnlyKeys(input, keys, ["brandName", "brandShort", "tagline", "statement", "city", "location", "locationShort", "whatsapp", "whatsappDisplay", "mapsQuery", "currency", "phones", "socialLinks"]);
-    const scalarKeys = keys.filter((key) => !["phones", "socialLinks"].includes(key));
+    const scalarKeys = keys.filter((key) => !["phones", "socialLinks", "depositGlobalEnabled", "depositGlobalType", "depositGlobalValue", "holidays"].includes(key));
     const scalar: Record<string, unknown> = {};
     for (const key of scalarKeys) {
       const max = key === "seoDescription" ? 2000 : key === "location" || key === "statement" ? 4000 : 300;
@@ -141,16 +141,27 @@ export class PersistentDataService {
     });
     for (const [index, item] of phones.entries()) item.sortOrder = index;
     for (const [index, item] of socialLinks.entries()) item.sortOrder = index;
+    const depositData: Record<string, unknown> = {};
+    for (const key of ["depositGlobalEnabled", "depositGlobalType", "depositGlobalValue"]) if (key in obj) depositData[key] = obj[key];
+    if ("depositGlobalEnabled" in depositData && typeof depositData.depositGlobalEnabled !== "boolean" || "depositGlobalType" in depositData && !["fixed", "percent"].includes(String(depositData.depositGlobalType)) || "depositGlobalValue" in depositData && (!Number.isSafeInteger(depositData.depositGlobalValue) || Number(depositData.depositGlobalValue) < 0 || Number(depositData.depositGlobalValue) > 100_000_000)) throw new ApiError(400, "INVALID_DEPOSIT_SETTINGS", "Global deposit settings are invalid");
+    const depositDefaults = { depositGlobalEnabled: false, depositGlobalType: "percent", depositGlobalValue: 0 };
+    const holidays = obj.holidays ?? [];
+    if (!Array.isArray(holidays) || holidays.length > 5000 || holidays.some((date) => typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(`${date}T00:00:00.000Z`)) || new Date(`${date}T00:00:00.000Z`).toISOString().slice(0, 10) !== date) || new Set(holidays).size !== holidays.length) throw new ApiError(400, "INVALID_HOLIDAYS", "Holidays must be unique valid ISO calendar dates");
     const result = await this.prisma.$transaction(async (tx) => {
       const site = await tx.siteConfiguration.upsert({ where: { id: "site" }, create: { id: "site", ...scalar }, update: scalar });
       await tx.sitePhone.deleteMany({ where: { siteConfigurationId: "site" } });
       await tx.siteSocialLink.deleteMany({ where: { siteConfigurationId: "site" } });
       if (phones.length) await tx.sitePhone.createMany({ data: phones.map((p) => ({ ...p, siteConfigurationId: "site" })) });
       if (socialLinks.length) await tx.siteSocialLink.createMany({ data: socialLinks.map((link) => ({ ...link, siteConfigurationId: "site" })) });
+      if (Object.keys(depositData).length) await tx.salonSettings.upsert({ where: { id: "salon" }, create: { id: "salon", ...depositDefaults, ...depositData }, update: depositData });
+      if ("holidays" in obj) {
+        await tx.holiday.deleteMany({ where: {} });
+        if (holidays.length) await tx.holiday.createMany({ data: holidays.map((date: string) => ({ date: new Date(`${date}T00:00:00.000Z`), label: null })) });
+      }
       await tx.activityLog.create({ data: { actorType: "admin", actorAdminId: adminId, action: "update", entity: "siteConfiguration", entityId: "site" } });
       return site;
     });
-    return result;
+    return { ...(await this.getPublicCms()), siteConfiguration: result };
   }
 
   private validateArray<T>(value: unknown, field: string, max: number, allowed: string[], map: (entry: Record<string, unknown>) => T): T[] {
@@ -269,7 +280,7 @@ export class PersistentDataService {
   async listLookbook(publicOnly = false, page = 1, pageSize = 24, categoryId?: string): Promise<Page<any>> {
     const paging = pageArgs(page, pageSize), where = { ...(publicOnly ? { isActive: true } : {}), ...(categoryId ? { OR: [{ categoryId }, { subCategoryId: categoryId }] } : {}) };
     const [rows, total] = await Promise.all([
-      this.prisma.lookbookEntry.findMany({ where, include: { imageMedia: true, beforeMedia: true, afterMedia: true, thumbnailMedia: true }, orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }], ...paging }),
+      this.prisma.lookbookEntry.findMany({ where, include: { imageMedia: true, beforeMedia: true, afterMedia: true, thumbnailMedia: true, videoMedia: true }, orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }], ...paging }),
       this.prisma.lookbookEntry.count({ where }),
     ]);
     return pageResult(rows.map((row: any) => ({ ...row,
@@ -277,11 +288,12 @@ export class PersistentDataService {
       beforeImage: row.beforeMedia?.isPublic ? `/api/media/${row.beforeMedia.id}` : row.beforeImageUrl,
       afterImage: row.afterMedia?.isPublic ? `/api/media/${row.afterMedia.id}` : row.afterImageUrl,
       videoThumbnail: row.thumbnailMedia?.isPublic ? `/api/media/${row.thumbnailMedia.id}` : row.videoThumbnailUrl,
-      imageMedia: undefined, beforeMedia: undefined, afterMedia: undefined, thumbnailMedia: undefined,
+      videoUrl: row.videoMedia?.isPublic ? `/api/media/${row.videoMedia.id}` : row.videoUrl,
+      imageMedia: undefined, beforeMedia: undefined, afterMedia: undefined, thumbnailMedia: undefined, videoMedia: undefined,
     })), total, page, pageSize);
   }
   private async validateLookbook(input: unknown, creating: boolean, id?: string) {
-    const allowed = ["titleFa", "titleEn", "description", "categoryId", "subCategoryId", "mediaType", "imageUrl", "beforeImageUrl", "afterImageUrl", "videoUrl", "videoThumbnailUrl", "imageMediaId", "beforeMediaId", "afterMediaId", "thumbnailMediaId", "featured", "isActive", "sortOrder"];
+    const allowed = ["titleFa", "titleEn", "description", "categoryId", "subCategoryId", "mediaType", "imageUrl", "beforeImageUrl", "afterImageUrl", "videoUrl", "videoThumbnailUrl", "imageMediaId", "beforeMediaId", "afterMediaId", "thumbnailMediaId", "videoMediaId", "featured", "isActive", "sortOrder"];
     const obj = assertOnlyKeys(input, allowed, creating ? ["titleFa", "categoryId", "mediaType"] : []);
     if (!creating && !Object.keys(obj).length) throw new ApiError(400, "EMPTY_UPDATE", "At least one lookbook field is required");
     const data: Record<string, unknown> = {};
@@ -290,7 +302,7 @@ export class PersistentDataService {
     if ("mediaType" in obj) { if (typeof obj.mediaType !== "string" || !lookbookTypes.has(obj.mediaType)) throw new ApiError(400, "INVALID_LOOKBOOK_TYPE", "mediaType is invalid"); data.mediaType = obj.mediaType; }
     if ("sortOrder" in obj) data.sortOrder = cleanOrder(obj.sortOrder);
     for (const key of ["featured", "isActive"]) if (key in obj) { if (typeof obj[key] !== "boolean") throw new ApiError(400, "INVALID_LOOKBOOK_FLAG", `${key} must be boolean`); data[key] = obj[key]; }
-    const mediaFields = ["imageMediaId", "beforeMediaId", "afterMediaId", "thumbnailMediaId"];
+    const mediaFields = ["imageMediaId", "beforeMediaId", "afterMediaId", "thumbnailMediaId", "videoMediaId"];
     for (const key of mediaFields) if (key in obj) data[key] = cleanId(obj[key], key, true);
     let existing: { categoryId: string; subCategoryId: string | null } | null = null;
     if (!creating) {
@@ -307,18 +319,14 @@ export class PersistentDataService {
         if (!sub || sub.parentId !== category.id) throw new ApiError(422, "INVALID_LOOKBOOK_SUBCATEGORY", "Subcategory must belong to selected category");
       }
     }
-    const mediaIds = mediaFields.map((key) => data[key]).filter(Boolean);
-    if (mediaIds.length) {
-      const rows = await this.prisma.mediaAsset.findMany({ where: { id: { in: mediaIds } }, select: { id: true, isPublic: true } });
-      if (rows.length !== new Set(mediaIds).size || rows.some((row: any) => !row.isPublic)) throw new ApiError(422, "MEDIA_NOT_PUBLIC", "Public lookbook items can only reference public media assets");
-    }
     return data;
   }
   async createLookbook(input: unknown, adminId: AdminId) {
     const data = await this.validateLookbook(input, true);
     return await this.prisma.$transaction(async (tx) => {
+      await this.lockAndValidateMedia(tx, [data.imageMediaId as string | null, data.beforeMediaId as string | null, data.afterMediaId as string | null, data.thumbnailMediaId as string | null, data.videoMediaId as string | null], "public");
       const row = await tx.lookbookEntry.create({ data });
-      await this.syncMediaUsages(tx, "lookbook", row.id, { image: row.imageMediaId, before: row.beforeMediaId, after: row.afterMediaId, thumbnail: row.thumbnailMediaId });
+      await this.syncMediaUsages(tx, "lookbook", row.id, { image: row.imageMediaId, before: row.beforeMediaId, after: row.afterMediaId, thumbnail: row.thumbnailMediaId, video: row.videoMediaId });
       await tx.activityLog.create({ data: { actorType: "admin", actorAdminId: adminId, action: "create", entity: "lookbook", entityId: row.id } });
       return row;
     });
@@ -327,8 +335,9 @@ export class PersistentDataService {
     const data = await this.validateLookbook(input, false, id);
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await this.lockAndValidateMedia(tx, [data.imageMediaId as string | null | undefined, data.beforeMediaId as string | null | undefined, data.afterMediaId as string | null | undefined, data.thumbnailMediaId as string | null | undefined, data.videoMediaId as string | null | undefined], "public");
         const row = await tx.lookbookEntry.update({ where: { id }, data });
-        await this.syncMediaUsages(tx, "lookbook", row.id, { image: row.imageMediaId, before: row.beforeMediaId, after: row.afterMediaId, thumbnail: row.thumbnailMediaId });
+        await this.syncMediaUsages(tx, "lookbook", row.id, { image: row.imageMediaId, before: row.beforeMediaId, after: row.afterMediaId, thumbnail: row.thumbnailMediaId, video: row.videoMediaId });
         await tx.activityLog.create({ data: { actorType: "admin", actorAdminId: adminId, action: "update", entity: "lookbook", entityId: id } });
         return row;
       });
@@ -410,10 +419,10 @@ export class PersistentDataService {
   async adminCustomerHistory(customerId: string, page: number, pageSize: number): Promise<Page<any>> {
     const paging = pageArgs(page, pageSize), where = { customerId };
     const [data, total] = await Promise.all([
-      this.prisma.customerServiceHistory.findMany({ where, include: { category: { select: { id: true, nameFa: true } }, specialist: { select: { id: true, name: true } } }, orderBy: { date: "desc" }, ...paging }),
+      this.prisma.customerServiceHistory.findMany({ where, include: { category: { select: { id: true, nameFa: true } }, specialist: { select: { id: true, name: true } }, beforeMedia: true, afterMedia: true }, orderBy: { date: "desc" }, ...paging }),
       this.prisma.customerServiceHistory.count({ where }),
     ]);
-    return pageResult(data.map((row: any) => ({ ...row, date: row.date.toISOString().slice(0, 10) })), total, page, pageSize);
+    return pageResult(data.map((row: any) => ({ ...row, date: row.date.toISOString().slice(0, 10), beforeImage: row.beforeMediaId ? `/api/admin/media/${row.beforeMediaId}/content` : row.beforeImageUrl, afterImage: row.afterMediaId ? `/api/admin/media/${row.afterMediaId}/content` : row.afterImageUrl, beforeMedia: undefined, afterMedia: undefined })), total, page, pageSize);
   }
   async createHistory(customerId: string, input: unknown, adminId: AdminId) {
     const allowed = ["bookingId", "categoryId", "specialistId", "date", "jalaliDate", "specialistName", "serviceName", "description", "pricePaidToman", "status", "beforeImageUrl", "afterImageUrl", "beforeMediaId", "afterMediaId"];
@@ -437,10 +446,7 @@ export class PersistentDataService {
       if (![booking.categoryId, booking.serviceId].includes(categoryId) || (specialistId && booking.specialistId !== specialistId) || booking.date.toISOString().slice(0, 10) !== date) throw new ApiError(422, "HISTORY_BOOKING_MISMATCH", "History category, specialist, and date must match the linked booking");
     }
     const historyMediaIds = [cleanId(obj.beforeMediaId, "beforeMediaId", true), cleanId(obj.afterMediaId, "afterMediaId", true)].filter(Boolean);
-    if (historyMediaIds.length) {
-      const media = await this.prisma.mediaAsset.findMany({ where: { id: { in: historyMediaIds } }, select: { id: true, isPublic: true, everPublic: true } });
-      if (media.length !== new Set(historyMediaIds).size || media.some((asset: any) => asset.isPublic || asset.everPublic)) throw new ApiError(422, "HISTORY_MEDIA_PRIVATE_REQUIRED", "Customer history media must be private and must never have been public");
-    }
+    if (new Set(historyMediaIds).size !== historyMediaIds.length) throw new ApiError(400, "DUPLICATE_HISTORY_MEDIA", "Before and after media must be distinct assets");
     const data = {
       customerId, bookingId, categoryId, specialistId,
       date: new Date(`${date}T00:00:00.000Z`), jalaliDate: cleanText(obj.jalaliDate, "jalaliDate", 20, true)!,
@@ -450,6 +456,7 @@ export class PersistentDataService {
       beforeMediaId: cleanId(obj.beforeMediaId, "beforeMediaId", true), afterMediaId: cleanId(obj.afterMediaId, "afterMediaId", true),
     };
     return await this.prisma.$transaction(async (tx) => {
+      await this.lockAndValidateMedia(tx, historyMediaIds as Array<string | null>, "private");
       const row = await tx.customerServiceHistory.create({ data });
       await this.syncMediaUsages(tx, "customerHistory", row.id, { before: row.beforeMediaId, after: row.afterMediaId });
       await tx.activityLog.create({ data: { actorType: "admin", actorAdminId: adminId, action: "create", entity: "customerHistory", entityId: row.id } });
@@ -550,7 +557,7 @@ export class PersistentDataService {
             tx.customerServiceHistory.count({ where: { OR: [{ beforeMediaId: id }, { afterMediaId: id }] } }),
             tx.cmsSection.count({ where: { OR: [{ imageMediaId: id }, { videoMediaId: id }] } }),
             tx.cmsHero.count({ where: { OR: [{ imageMediaId: id }, { videoMediaId: id }] } }),
-            tx.lookbookEntry.count({ where: { OR: [{ imageMediaId: id }, { beforeMediaId: id }, { afterMediaId: id }, { thumbnailMediaId: id }] } }),
+            tx.lookbookEntry.count({ where: { OR: [{ imageMediaId: id }, { beforeMediaId: id }, { afterMediaId: id }, { thumbnailMediaId: id }, { videoMediaId: id }] } }),
           ]);
           const privateHistory = historyCount > 0 || usages.some((usage: any) => usage.entityType === "customerHistory");
           const publicContent = sectionCount + heroCount + lookbookCount > 0 || usages.some((usage: any) => ["cmsSection", "cmsHero", "lookbook"].includes(usage.entityType));

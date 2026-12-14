@@ -144,6 +144,15 @@ test("PostgreSQL customer accounts, history privacy, CMS/Lookbook media dependen
   const lookbookUpdate = await data.updateLookbook(lookbook.id, { titleFa: "CI Lookbook Updated" }, adminId!);
   assert.equal(lookbookUpdate.imageMediaId, cmsImage);
   assert.equal((await data.listLookbook(false)).data.some((row) => row.id === lookbook.id), true);
+  const videoBytes = Buffer.concat([Buffer.alloc(4), Buffer.from("ftypisom"), Buffer.alloc(4)]);
+  const videoAsset = await data.uploadMedia({ bytes: videoBytes, mimeType: "video/mp4", filename: "lookbook.mp4", isPublic: true }, adminId!);
+  mediaIds.push(videoAsset.id);
+  const videoLookbook = await data.createLookbook({ titleFa: "CI Lookbook Video", categoryId, mediaType: "video", videoMediaId: videoAsset.id }, adminId!);
+  lookbookIds.push(videoLookbook.id);
+  assert.equal((await prisma.mediaUsage.findFirst({ where: { mediaId: videoAsset.id, entityType: "lookbook", field: "video" } }))?.entityId, videoLookbook.id);
+  const videoDto = (await data.listLookbook(false)).data.find((row) => row.id === videoLookbook.id);
+  assert.equal(videoDto?.videoUrl, `/api/media/${videoAsset.id}`);
+  await assert.rejects(data.updateMedia(videoAsset.id, { isPublic: false }, adminId!), (error: any) => error?.code === "MEDIA_VISIBILITY_IN_USE");
   assert.equal((await app.inject({ method: "GET", url: `/api/media/${cmsImage}` })).statusCode, 200, "public CMS media must still be served after visibility checks");
   await data.deleteLookbook(lookbook.id, adminId!);
   await data.deleteSection(section.id, adminId!);
