@@ -357,7 +357,7 @@ export class BrowserBackupImportService {
     const storedObjects: StoredObject[] = [];
     try {
       return await this.prisma.$transaction(async (tx) => {
-        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${parsed.backupSha256}, 0))`;
+        await tx.$queryRaw`WITH lock AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended(${parsed.backupSha256}, 0))) SELECT 1::integer FROM lock`;
         const repeated = await tx.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 } });
         if (repeated) return { ...(repeated.result as ImportResult), alreadyImported: true };
         const rows = plan.candidates;
