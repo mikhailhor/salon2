@@ -210,7 +210,10 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   assert.equal(overLimitPlan.bytesAvailable, false);
   assert.equal(overLimitPlan.sourceBytesAvailable, true);
   assert.equal(overLimitPlan.reasonCode, "bytes-over-limit");
-  assert.ok(plan.items.filter((item: any) => item.kind === "lookbook-video").every((item: any) => item.bytesAvailable === false && item.sourceBytesAvailable === true));
+  const videoPlanItems = plan.items.filter((item: any) => item.kind === "lookbook-video");
+  assert.ok(videoPlanItems.every((item: any) => item.sourceBytesAvailable === true));
+  assert.equal(videoPlanItems.find((item: any) => item.sourceRef === "lookbook-001").bytesAvailable, true, "the already stored and verified exact asset is available");
+  assert.equal(videoPlanItems.find((item: any) => item.sourceRef === "lookbook-002").bytesAvailable, false, "the not-yet-copied source is available but not stored");
   assert.equal(await prisma.mediaRecoveryImport.count({ where: { sourceBackupSha256: backupDigest } }), 0, "Plan performs no database writes");
 
   const preexistingUse = await app.inject({ method: "GET", url: "/api/admin/quarantined-media", headers: { cookie: adminCookie } });
