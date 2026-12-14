@@ -29,6 +29,13 @@ test("business state loads only from the API and exposes outage instead of local
   assert.match(provider, /\/api\/lookbook/);
   assert.match(provider, /\/api\/cms\/sections/);
   assert.match(provider, /\/api\/site-configuration/);
+  assert.match(provider, /site\?\.hero/);
+  assert.match(provider, /setHero\(apiHero/);
+  const publicPage = await readFile(new URL("../src/components/StandardPage.tsx", import.meta.url), "utf8");
+  assert.match(publicPage, /const \{ hero \} = useData\(\)/);
+  assert.match(publicPage, /hero\?\.image \|\| IMAGES\.hero/);
+  assert.match(publicPage, /videoSrc=\{hero\?\.video \|\| CINEMATIC_VIDEO\}/);
+  assert.match(publicPage, /hero\?\.titleFa/);
   assert.match(provider, /دریافت داده‌های پایدار از PostgreSQL ممکن نشد/);
   assert.doesNotMatch(provider, /loadFromStorage|saveToStorage|runBootMigrations|seedCategories|seedSections/);
   assert.doesNotMatch(provider, /localStorage\.(?:setItem|removeItem|clear)/);

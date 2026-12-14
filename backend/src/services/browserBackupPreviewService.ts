@@ -743,7 +743,7 @@ export class BrowserBackupPreviewService {
       references: { ...references, invalidMediaIdReferenceCount: missingMediaIds.length },
       duplicateIdentifiers: duplicateCounts,
       customerIdentityConflicts: { count: customerReport.identityConflictCount, refs: customerReport.identityConflicts, automaticMergeProposed: false },
-      passwordMigration: { eligibleCredentialRecordCount: customerReport.eligibleCredentialRecordCount, plaintextValuesReturned: false, futurePolicy: "Separate approved phase only: use the existing server-side scrypt implementation or an explicitly approved password-reset flow." },
+      passwordMigration: { eligibleCredentialRecordCount: customerReport.eligibleCredentialRecordCount, plaintextValuesReturned: false, importPolicy: "در Commit فقط هش scrypt نمک‌دار و سازگار با ورود ساخته می‌شود؛ رمز خالی، غایب یا بیش از ۱۰۲۴ نویسه پشتیبانی نمی‌شود. متن‌خام هرگز در پاسخ یا پایگاه‌داده ذخیره نمی‌شود." },
       mediaPathAnalysis: { ...assetCounts, relationships: mediaRelationships, checkedPathRefs: assetRefs.slice(0, 100), omittedPathRefs: Math.max(0, assetRefs.length - 100), externalNetworkRequestsMade: 0, fileUploadsMade: 0, visibilityChangesProposed: 0 },
       unknownFields,
       unknownLocalStorageKeyCount: (requireObject(requireObject(parsed.backup.inventory).localStorage).unresolvedKeys as unknown[]).length,

@@ -116,21 +116,23 @@ function MezonFrame() {
 
 export function StorySections() {
   const { openBooking, navigateTo, reducedMotion } = useSalon();
+  const { hero } = useData();
+  const heroImage = hero?.image || IMAGES.hero;
 
   return (
     <>
       <section id="home" className="relative flex min-h-[100svh] min-h-[100dvh] items-end overflow-hidden bg-ink md:min-h-screen md:items-center">
-        <img src={IMAGES.hero} alt="پرتره ادیتوریال از مهمان لیندا" className="absolute inset-0 h-full w-full object-cover" style={{ objectPosition: "center 18%" }} fetchPriority="high" />
-        <HeroVideo reducedMotion={reducedMotion} />
+        <img src={heroImage} alt="پرتره ادیتوریال از مهمان لیندا" className="absolute inset-0 h-full w-full object-cover" style={{ objectPosition: "center 18%" }} fetchPriority="high" />
+        <HeroVideo reducedMotion={reducedMotion} videoSrc={hero?.video || CINEMATIC_VIDEO} poster={heroImage} />
         <div className="absolute inset-0 bg-gradient-to-t from-ink via-ink/50 to-transparent sm:bg-gradient-to-l sm:from-ink/82 sm:via-ink/40 sm:to-transparent" />
         <div className="vignette absolute inset-0 opacity-60 sm:opacity-100" />
         <div className="relative z-10 w-full max-w-[1440px] px-4 py-10 pb-[calc(5rem+env(safe-area-inset-bottom,0px))] text-right sm:px-6 sm:py-24 md:mr-auto md:px-16 md:pb-24 lg:px-24">
-          <SectionLabel className="mb-3 text-[11px] sm:mb-6 sm:text-[13px]">آرامش زیبایی تهران</SectionLabel>
-          <h1 className="max-w-[12ch] font-serif text-[1.9rem] leading-[1.15] font-light text-ivory text-[2.1rem] sm:text-5xl md:text-6xl lg:text-7xl xl:text-8xl">زیبایی، از نو تعریف می‌شود.</h1>
-          <p className="mt-4 max-w-[28ch] text-[13px] leading-7 text-ivory-2/95 sm:mt-8 sm:max-w-md sm:text-sm sm:leading-relaxed md:text-base">مزونی خصوصی برای مو، رنگ، پوست و میکاپ؛ هر سیتینگ با آرامش و نگاه ادیتوریال، کاملاً برای شما طراحی می‌شود.</p>
+          <SectionLabel className="mb-3 text-[11px] sm:mb-6 sm:text-[13px]">{hero?.subtitle || "آرامش زیبایی تهران"}</SectionLabel>
+          <h1 className="max-w-[12ch] font-serif text-[1.9rem] leading-[1.15] font-light text-ivory text-[2.1rem] sm:text-5xl md:text-6xl lg:text-7xl xl:text-8xl">{hero?.titleFa || "زیبایی، از نو تعریف می‌شود."}</h1>
+          <p className="mt-4 max-w-[28ch] text-[13px] leading-7 text-ivory-2/95 sm:mt-8 sm:max-w-md sm:text-sm sm:leading-relaxed md:text-base">{hero?.description || "مزونی خصوصی برای مو، رنگ، پوست و میکاپ؛ هر سیتینگ با آرامش و نگاه ادیتوریال، کاملاً برای شما طراحی می‌شود."}</p>
           <div className="mt-6 flex flex-col gap-3 sm:mt-10 sm:flex-row sm:flex-wrap">
-            <GoldButton type="button" onClick={() => openBooking()} className="w-full justify-center py-3.5 text-sm sm:w-auto">رزرو نوبت</GoldButton>
-            <GhostButton type="button" onClick={() => navigateTo("services")} className="w-full justify-center py-3.5 text-sm sm:w-auto">مشاهده خدمات</GhostButton>
+            <GoldButton type="button" onClick={() => openBooking()} className="w-full justify-center py-3.5 text-sm sm:w-auto">{hero?.ctaPrimary || "رزرو نوبت"}</GoldButton>
+            <GhostButton type="button" onClick={() => navigateTo("services")} className="w-full justify-center py-3.5 text-sm sm:w-auto">{hero?.ctaSecondary || "مشاهده خدمات"}</GhostButton>
           </div>
           <div className="mt-6 flex items-center gap-2 text-xs text-ivory/60 sm:mt-8">
             <span className="h-px w-6 bg-champagne/50" />
@@ -160,7 +162,7 @@ export function StorySections() {
   );
 }
 
-function HeroVideo({ reducedMotion }: { reducedMotion: boolean }) {
+function HeroVideo({ reducedMotion, videoSrc, poster }: { reducedMotion: boolean; videoSrc: string; poster: string }) {
   const { loaded } = useSalon();
   const ref = useRef<HTMLVideoElement | null>(null);
   const [ready, setReady] = useState(false);
@@ -186,8 +188,8 @@ function HeroVideo({ reducedMotion }: { reducedMotion: boolean }) {
   return (
     <video
       ref={ref}
-      src={CINEMATIC_VIDEO}
-      poster={IMAGES.hero}
+      src={videoSrc}
+      poster={poster}
       muted
       loop
       playsInline

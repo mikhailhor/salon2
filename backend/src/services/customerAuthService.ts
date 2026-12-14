@@ -27,6 +27,14 @@ async function hashPassword(password: string): Promise<string> {
   const key = await derive(password, salt, 64);
   return `scrypt$32768$8$1$${salt.toString("base64url")}$${key.toString("base64url")}`;
 }
+
+/** Hash an explicitly supplied legacy customer credential using the exact format accepted by login. */
+export async function hashLegacyCustomerPassword(password: string): Promise<string> {
+  if (typeof password !== "string" || password.length < 1 || password.length > 1024) {
+    throw new ApiError(400, "INVALID_LEGACY_CUSTOMER_CREDENTIAL", "Legacy customer credentials must be between 1 and 1024 characters.");
+  }
+  return hashPassword(password);
+}
 async function verifyPassword(password: string, encoded: string): Promise<boolean> {
   const parts = encoded.split("$");
   if (parts.length !== 6 || parts[0] !== "scrypt" || parts[1] !== "32768" || parts[2] !== "8" || parts[3] !== "1") return false;

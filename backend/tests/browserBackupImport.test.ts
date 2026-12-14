@@ -59,6 +59,7 @@ function fakePrisma(seed: { categories?: any[]; customers?: any[]; specialists?:
       db[name].push(row);
       return row;
     },
+    update: async ({ where, data }: any) => { const row = db[name].find((item: any) => Object.entries(where).every(([key, value]) => item[key] === value)); if (!row) throw new Error("not found"); Object.assign(row, data); return row; },
     createMany: async ({ data }: any) => { for (const row of data) await delegate(name).create({ data: row }); return { count: data.length }; },
   });
   const prisma: any = {
@@ -87,6 +88,11 @@ test("import planning validates exact versioned digests and performs no database
   assert.equal(plan.totals.importable, 2);
   assert.equal(plan.byEntity.categories.importable, 1);
   assert.equal(plan.byEntity.customers.importable, 1);
+  const customerReview = plan.review.records.find((record: any) => record.entity === "customers");
+  assert.equal(customerReview.status, "importable");
+  assert.equal(customerReview.reasonCode, "customer-profile-and-credential-importable-scrypt-hash");
+  assert.deepEqual(customerReview.fields, ["password"]);
+  assert.equal(JSON.stringify(plan.review).includes("NEVER_IMPORT_PLAINTEXT_PASSWORD"), false);
   assert.equal(db.creates, 0);
   const broken = structuredClone(source);
   broken.data.localStorage[BACKUP_KEYS.categories] = JSON.stringify([category("cat-tampered", "cat-tampered")]);
@@ -94,7 +100,20 @@ test("import planning validates exact versioned digests and performs no database
   assert.equal(db.creates, 0);
 });
 
-test("explicit insert-only commit preserves source IDs, ignores plaintext credentials, reports unsupported entities, and is idempotent", async () => {
+test("untrusted customer role is classified unsupported and cannot create an admin identity", async () => {
+  const { prisma, db } = fakePrisma();
+  const source = backup({ [BACKUP_KEYS.customers]: [{ ...customer("cust-role-admin", "+15550109"), role: "admin" }] });
+  const plan = await new BrowserBackupImportService(prisma).createPlan(source, "admin-fixture");
+  assert.equal(plan.byEntity.customers.unsupported, 1);
+  assert.equal(plan.byEntity.customers.importable, 0);
+  const customerReview = plan.review.records.find((record: any) => record.entity === "customers");
+  assert.deepEqual({ status: customerReview.status, reasonCode: customerReview.reasonCode, fields: customerReview.fields }, {
+    status: "unsupported", reasonCode: "untrusted-role-not-imported", fields: ["role"],
+  });
+  assert.equal(db.customers.length, 0);
+});
+
+test("explicit insert-only commit preserves IDs, hashes legacy customer passwords, reports unsupported entities, and is idempotent", async () => {
   const { prisma, db } = fakePrisma();
   const service = new BrowserBackupImportService(prisma);
   const source = backup({
@@ -109,11 +128,15 @@ test("explicit insert-only commit preserves source IDs, ignores plaintext creden
   const confirmation = `IMPORT ${plan.backupSha256.slice(0, 12)}`;
   const result = await service.commit(source, "admin-fixture", plan.planToken, confirmation);
   assert.equal(result.imported, 3);
+  assert.equal(result.verification?.status, "verified");
+  assert.ok((result.verification?.checksTotal ?? 0) >= 2);
   assert.deepEqual(db.categories.map((row) => row.id).sort(), ["cat-child", "cat-root"]);
   assert.equal(db.categories.find((row) => row.id === "cat-child").parentId, "cat-root");
   assert.equal(db.customers[0].id, "cust-safe");
   assert.equal("password" in db.customers[0], false);
   assert.equal("role" in db.customers[0], false);
+  assert.match(db.customers[0].credential.create.passwordHash, /^scrypt\$32768\$8\$1\$/);
+  assert.equal(db.customers[0].credential.create.passwordHash.includes("NEVER_IMPORT_PLAINTEXT_PASSWORD"), false);
   assert.equal(result.unsupported, 0);
   const repeated = await service.commit(source, "admin-fixture", plan.planToken, confirmation);
   assert.equal(repeated.alreadyImported, true);

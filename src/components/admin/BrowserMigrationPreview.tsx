@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { adminAuthRequest } from "@/lib/adminAuthApi";
+import { cn } from "@/utils/cn";
 
 const MAX_BACKUP_BYTES = 8 * 1024 * 1024;
 const ENTITY_LABELS: Record<string, string> = {
@@ -40,7 +41,7 @@ type PreviewReport = {
   entities: Record<string, PreviewEntity>;
   duplicateIdentifiers: Record<string, number>;
   customerIdentityConflicts: { count: number; automaticMergeProposed: boolean };
-  passwordMigration: { eligibleCredentialRecordCount: number; plaintextValuesReturned: boolean; futurePolicy: string };
+  passwordMigration: { eligibleCredentialRecordCount: number; plaintextValuesReturned: boolean; importPolicy: string };
   mediaPathAnalysis: { applicationRelative: number; external: number; dataUrl: number; unsafe: number; checkedStatic: number; foundStatic: number; missingStatic: number; serverMediaReferences: number; externalNetworkRequestsMade: number };
   unknownFields: Record<string, string[]>;
   unknownLocalStorageKeyCount: number;
@@ -66,7 +67,7 @@ type ImportCounts = { importable: number; imported: number; skipped: number; con
 type PlanRecordReview = { sourceRef: string; entity: string; status: string; reasonCode: string; fields: string[] };
 type SettingsReview = Record<string, { source: number; importable: number; conflicting: number; unsupported: number; skipped: number; reasonCodes: string[] }>;
 type ImportPlan = { backupSha256: string; planToken: string; expiresAt: string; alreadyImported: boolean; byEntity: Record<string, ImportCounts>; totals: ImportCounts; existingResult?: ImportResult; review: { supportedEntityGroups?: string[]; unsupportedReason?: string; reason?: string; records?: PlanRecordReview[]; recordReviewOmitted?: number; settings?: SettingsReview } };
-type ImportResult = { imported: number; skipped: number; conflicting: number; unsupported: number; alreadyImported?: boolean; byEntity: Record<string, ImportCounts> };
+type ImportResult = { imported: number; skipped: number; conflicting: number; unsupported: number; alreadyImported?: boolean; byEntity: Record<string, ImportCounts>; verification?: { status: "verified" | "pending" | "not-applicable"; checksPassed: number; checksTotal: number; failedCheckGroups: string[]; verifiedAt: string | null } };
 
 export default function BrowserMigrationPreview() {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -224,7 +225,7 @@ export default function BrowserMigrationPreview() {
             <p className="text-[11px] text-mist">انقضای طرح: {new Date(importPlan.expiresAt).toLocaleString("fa-IR")}. پس از انقضا، Preview و طرح باید دوباره اجرا شوند.</p>
           </div>}
 
-          {importResult && <div role="status" className="rounded-xl border border-emerald-300/30 bg-emerald-300/5 p-4 text-sm leading-7 text-emerald-100"><p className="font-bold">{importResult.alreadyImported ? "این backup قبلاً وارد شده بود؛ هیچ درج تکراری انجام نشد." : "پاسخ تراکنش پایگاه‌داده دریافت شد."}</p><p>واردشده: {formatNumber(importResult.imported)} · ردشده: {formatNumber(importResult.skipped)} · متعارض: {formatNumber(importResult.conflicting)} · پشتیبانی‌نشده: {formatNumber(importResult.unsupported)}</p><p className="text-xs">موفقیت فقط پس از پاسخ موفق commit اعلام شده است.</p></div>}
+          {importResult && <div role="status" aria-live="polite" className={cn("rounded-xl border p-4 text-sm leading-7", importResult.verification?.status === "verified" ? "border-emerald-300/30 bg-emerald-300/5 text-emerald-100" : "border-amber-300/30 bg-amber-300/5 text-amber-100")}><p className="font-bold">{importResult.verification?.status === "verified" ? "Commit و راستی‌آزمایی پس از ثبت موفق شدند." : importResult.verification?.status === "not-applicable" ? "ردیف قابل‌درجی نبود؛ مهاجرت کامل محسوب نمی‌شود." : "Commit انجام شده، اما راستی‌آزمایی پس از ثبت کامل نشده است؛ مهاجرت را کامل تلقی نکنید."}</p><p>واردشده: {formatNumber(importResult.imported)} · ردشده: {formatNumber(importResult.skipped)} · متعارض: {formatNumber(importResult.conflicting)} · پشتیبانی‌نشده: {formatNumber(importResult.unsupported)}</p><p>بررسی هدف‌های ثبت‌شده: {formatNumber(importResult.verification?.checksPassed)} از {formatNumber(importResult.verification?.checksTotal)}.</p>{Boolean(importResult.verification?.failedCheckGroups.length) && <p className="text-xs">گروه‌های نیازمند بررسی: {importResult.verification?.failedCheckGroups.join("، ")}</p>}<p className="text-xs">این وضعیت فقط برای همین فایل با SHA-256 ثبت‌شده معتبر است؛ LocalStorage پاک یا تغییر داده نمی‌شود.</p></div>}
 
           <div>
             <h4 className="mb-2 font-bold text-ivory">مقایسهٔ مجموعه‌ها</h4>
@@ -264,6 +265,7 @@ export default function BrowserMigrationPreview() {
               <h4 className="font-bold text-ivory">مشتریان و اعتبارنامه‌ها</h4>
               <p>تعارض‌های هویتی نیازمند بازبینی: {formatNumber(report.customerIdentityConflicts.count)}؛ merge خودکار: خیر.</p>
               <p>رکورد دارای رمز قدیمیِ غیرخالی: {formatNumber(report.passwordMigration.eligibleCredentialRecordCount)}؛ مقدار رمز در پاسخ: خیر.</p>
+              <p>{report.passwordMigration.importPolicy}</p>
               <p>تلفن/ایمیل برای تطبیق صرفاً جهت کشف تعارض بررسی شده‌اند؛ مقادیرشان در گزارش نیست.</p>
             </div>
             <div className="rounded-xl border border-white/10 p-4 text-sm leading-7 text-mist">

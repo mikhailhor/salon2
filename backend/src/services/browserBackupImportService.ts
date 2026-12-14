@@ -5,6 +5,7 @@ import { BACKUP_KEYS, parseBrowserBackupForImport, PreviewInputError } from "./b
 import { MAX_MEDIA_BYTES, safeOriginalFilename, verifyMediaSignature, type LocalMediaStorageService, type StoredObject } from "./mediaStorageService.js";
 import { insertSettingsParts, mapBooking, mapHero, mapHistory, mapLegacyActivity, mapLegacyService, mapLookbook, mapNotification, mapSection, mapSpecialist } from "./browserBackupImportMappings.js";
 import { PublicStaticAssetResolver, type ResolvedPublicAsset } from "./publicStaticAssetResolver.js";
+import { hashLegacyCustomerPassword } from "./customerAuthService.js";
 
 const PLAN_TTL_MS = 10 * 60 * 1000;
 const MAX_PLAN_STATIC_BYTES = 128 * 1024 * 1024;
@@ -13,7 +14,8 @@ type Entity = typeof entityKeys[number];
 type Row = Record<string, any> & { id: string };
 type Counts = { importable: number; imported: number; skipped: number; conflicting: number; unsupported: number };
 type PlanInternal = { backupSha256: string; adminId: string; expiresAt: number; token: string; candidates: Record<string, Row[]>; byEntity: Record<Entity, Counts>; exportedAt: string };
-export type ImportResult = { backupSha256: string; imported: number; skipped: number; conflicting: number; unsupported: number; byEntity: Record<Entity, Counts>; committedAt: string; alreadyImported?: boolean };
+export type ImportVerification = { status: "verified" | "pending" | "not-applicable"; checksPassed: number; checksTotal: number; failedCheckGroups: string[]; verifiedAt: string | null };
+export type ImportResult = { backupSha256: string; imported: number; skipped: number; conflicting: number; unsupported: number; byEntity: Record<Entity, Counts>; committedAt: string; verification?: ImportVerification; alreadyImported?: boolean };
 
 function count(): Counts { return { importable: 0, imported: 0, skipped: 0, conflicting: 0, unsupported: 0 }; }
 function validId(value: unknown): value is string { return typeof value === "string" && value.length >= 1 && value.length <= 200 && /^[A-Za-z0-9_-]+$/.test(value); }
@@ -188,7 +190,9 @@ export class BrowserBackupImportService {
           continue;
         }
         if (unsupported.length) { byEntity[entity].unsupported++; continue; }
-        // Legacy passwords are deliberately ignored; no credential value reaches the database.
+        // An account is importable only when its own customer credential can be secured with
+        // the login-compatible scrypt format; malformed/missing credentials are never guessed.
+        if (entity === "customers" && (typeof row.password !== "string" || row.password.length < 1 || row.password.length > 1024)) { byEntity.customers.unsupported++; continue; }
         if (entity === "customers" && row.role !== undefined && row.role !== "customer") { byEntity.customers.unsupported++; continue; }
         accepted.push(row);
       }
@@ -701,8 +705,19 @@ export class BrowserBackupImportService {
           reviewRecords.push({ sourceRef, entity, status: importableParts ? "importable" : rejectedParts ? (components.some(([, detail]) => detail.conflicting > 0) ? "conflicting" : "unsupported") : "skipped", reasonCode: unknownSettingFields.length ? "unknown-settings-fields-discarded" : reasonCodes[0] ?? (importableParts ? "independent-settings-components-planned" : "no-settings-components"), fields: unknownSettingFields });
           continue;
         }
+        if (entity === "customers" && row.role !== undefined && row.role !== "customer") {
+          reviewRecords.push({ sourceRef, entity, status: "unsupported", reasonCode: "untrusted-role-not-imported", fields: ["role"] });
+          continue;
+        }
+        if (entity === "customers" && (typeof row.password !== "string" || row.password.length < 1 || row.password.length > 1024)) {
+          reviewRecords.push({ sourceRef, entity, status: "unsupported", reasonCode: "customer-credential-missing-or-invalid-length", fields: ["password"] });
+          continue;
+        }
         if (typeof row.id === "string" && candidateIds.has(row.id)) {
-          reviewRecords.push({ sourceRef, entity, status: "importable", reasonCode: "validated-insert-only", fields: [] });
+          // Only a scrypt password hash is persisted; the plaintext backup value remains
+          // transient and is never returned by Plan, Commit, logs, or customer projections.
+          const hasLegacyPassword = entity === "customers" && typeof row.password === "string";
+          reviewRecords.push({ sourceRef, entity, status: "importable", reasonCode: hasLegacyPassword ? "customer-profile-and-credential-importable-scrypt-hash" : "validated-insert-only", fields: hasLegacyPassword ? ["password"] : [] });
           continue;
         }
         const unknownFields = Object.keys(row).filter((field) => !allowedKeys(entity).has(field)).map((field) => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(field) ? field : "unknown-field");
@@ -776,7 +791,8 @@ export class BrowserBackupImportService {
     const recordLimit = 2000;
     const review = {
       insertOnly: true, existingRowsOverwritten: 0, rowsDeleted: 0, guestBookingIdentityInference: false,
-      passwordFieldsImported: false, authenticatedCustomerCredentialCreated: false,
+      passwordFieldsImported: false, authenticatedCustomerCredentialCreated: candidates.customers.some((row) => typeof row.password === "string"),
+      credentialPolicy: "Eligible customer passwords are converted to the login-compatible salted scrypt hash during Commit; plaintext is never persisted or returned.",
       supportedEntityGroups: entityKeys.filter((entity) => byEntity[entity].importable > 0),
       unsupportedReason: "فقط داده‌های نگاشت‌شده با شناسه دقیق و رسانهٔ دارای بایت و سیاست قابل‌تأیید منتقل می‌شوند؛ موارد دیگر در شمارندهٔ پشتیبانی‌نشده باقی می‌مانند.",
       records: reviewRecords.slice(0, recordLimit), recordReviewOmitted: Math.max(0, reviewRecords.length - recordLimit),
@@ -891,6 +907,59 @@ export class BrowserBackupImportService {
     }
   }
 
+  private async verifyCommittedTargets(rows: Record<string, Row[]>, importedCount: number): Promise<ImportVerification> {
+    if (importedCount === 0) return { status: "not-applicable", checksPassed: 0, checksTotal: 0, failedCheckGroups: [], verifiedAt: null };
+    let checksTotal = 0;
+    let checksPassed = 0;
+    const failedCheckGroups: string[] = [];
+    const delegates: Record<string, string> = {
+      categories: "serviceCategory", services: "legacyService", customers: "customerProfile", specialists: "specialist",
+      bookings: "booking", history: "customerServiceHistory", lookbook: "lookbookEntry", media: "mediaAsset",
+      sections: "cmsSection", hero: "cmsHero", notifications: "customerNotification", audit: "activityLog",
+    };
+    try {
+      for (const [entity, delegateName] of Object.entries(delegates)) {
+        const targets = rows[entity] ?? [];
+        if (!targets.length) continue;
+        checksTotal++;
+        const targetIds = targets.map((row) => entity === "hero" ? "hero" : row.id);
+        const found = await (this.prisma as any)[delegateName].findMany({ where: { id: { in: targetIds } }, select: { id: true } });
+        if (found.length === targetIds.length && targetIds.every((targetId) => found.some((row: any) => row.id === targetId))) checksPassed++;
+        else failedCheckGroups.push(entity);
+      }
+      const settingsParts = rows.settings?.[0]?.__parts;
+      if (settingsParts?.createSite) {
+        checksTotal++;
+        if (await (this.prisma as any).siteConfiguration.findUnique({ where: { id: "site" } })) checksPassed++; else failedCheckGroups.push("siteConfiguration");
+      }
+      if (settingsParts?.phones?.length) {
+        checksTotal++;
+        const found = await (this.prisma as any).sitePhone.findMany({ where: { siteConfigurationId: "site" } });
+        if (settingsParts.phones.every((expected: any) => found.some((actual: any) => actual.label === expected.label && actual.value === expected.value && actual.telephone === expected.telephone && actual.whatsapp === expected.whatsapp && actual.sortOrder === expected.sortOrder))) checksPassed++; else failedCheckGroups.push("sitePhones");
+      }
+      if (settingsParts?.socialLinks?.length) {
+        checksTotal++;
+        const found = await (this.prisma as any).siteSocialLink.findMany({ where: { siteConfigurationId: "site" } });
+        if (settingsParts.socialLinks.every((expected: any) => found.some((actual: any) => actual.platform === expected.platform && actual.url === expected.url && actual.icon === expected.icon && actual.sortOrder === expected.sortOrder))) checksPassed++; else failedCheckGroups.push("siteSocialLinks");
+      }
+      if (settingsParts?.salon) {
+        checksTotal++;
+        const actual = await (this.prisma as any).salonSettings.findUnique({ where: { id: "salon" } });
+        if (actual && actual.depositGlobalEnabled === settingsParts.salon.depositGlobalEnabled && actual.depositGlobalType === settingsParts.salon.depositGlobalType && actual.depositGlobalValue === settingsParts.salon.depositGlobalValue) checksPassed++; else failedCheckGroups.push("salonSettings");
+      }
+      if (settingsParts?.holidays?.length) {
+        checksTotal++;
+        const expectedDates = settingsParts.holidays.map(dateOnly);
+        const found = await (this.prisma as any).holiday.findMany({ where: { date: { in: expectedDates } }, select: { date: true } });
+        if (found.length === expectedDates.length) checksPassed++; else failedCheckGroups.push("holidays");
+      }
+      return { status: checksPassed === checksTotal ? "verified" : "pending", checksPassed, checksTotal, failedCheckGroups, verifiedAt: checksPassed === checksTotal ? this.now().toISOString() : null };
+    } catch {
+      failedCheckGroups.push("verification-query-error");
+      return { status: "pending", checksPassed, checksTotal, failedCheckGroups, verifiedAt: null };
+    }
+  }
+
   async commit(input: unknown, adminId: string, planToken: string, confirmation: string): Promise<ImportResult> {
     let parsed: ReturnType<typeof parseBrowserBackupForImport>;
     try { parsed = parseBrowserBackupForImport(input); }
@@ -901,8 +970,9 @@ export class BrowserBackupImportService {
     if (!plan || plan.adminId !== adminId || plan.backupSha256 !== parsed.backupSha256 || plan.expiresAt <= this.now().getTime() || !this.checkToken(planToken, parsed.backupSha256, adminId, createHash("sha256").update(JSON.stringify({ byEntity: plan.byEntity, candidateIds: Object.fromEntries(Object.entries(plan.candidates).map(([key, rows]) => [key, rows.map((row) => row.id).sort()])) })).digest("hex"))) throw apiError("IMPORT_PLAN_INVALID", "طرح واردسازی معتبر نیست یا منقضی شده است.", 409);
     if (confirmation !== `IMPORT ${parsed.backupSha256.slice(0, 12)}`) throw apiError("IMPORT_CONFIRMATION_REQUIRED", "عبارت تأیید واردسازی درست نیست.", 400);
     const storedObjects: StoredObject[] = [];
+    let committedResult: ImportResult;
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      committedResult = await this.prisma.$transaction(async (tx) => {
         await tx.$queryRaw`WITH lock AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended(${parsed.backupSha256}, 0))) SELECT 1::integer FROM lock`;
         const repeated = await tx.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 } });
         if (repeated) return { ...(repeated.result as ImportResult), alreadyImported: true };
@@ -932,7 +1002,16 @@ export class BrowserBackupImportService {
           if (!progressed) throw apiError("IMPORT_RELATION_CHANGED", "رابطه دسته‌بندی‌ها پس از تهیه طرح تغییر کرده است.");
         }
         for (const row of rows.services ?? []) await tx.legacyService.create({ data: mapLegacyService(row) });
-        for (const row of rows.customers ?? []) { const [first, ...rest] = row.fullName.trim().split(/\s+/); await tx.customerProfile.create({ data: { id: row.id, fullName: row.fullName.trim().replace(/\s+/g, " "), name: row.name || first, familyName: row.familyName ?? rest.join(" "), phone: row.phone, email: row.email ?? null, avatarUrl: row.avatar ?? null, notes: row.notes ?? null, isActive: true } }); }
+        for (const row of rows.customers ?? []) {
+          const [first, ...rest] = row.fullName.trim().split(/\s+/);
+          const passwordHash = await hashLegacyCustomerPassword(row.password);
+          await tx.customerProfile.create({ data: {
+            id: row.id, fullName: row.fullName.trim().replace(/\s+/g, " "), name: row.name || first,
+            familyName: row.familyName ?? rest.join(" "), phone: row.phone, email: row.email ?? null,
+            avatarUrl: row.avatar ?? null, notes: row.notes ?? null, isActive: true,
+            credential: { create: { passwordHash } },
+          } });
+        }
         for (const row of rows.specialists ?? []) await tx.specialist.create({ data: mapSpecialist(row) });
         for (const row of rows.bookings ?? []) { const linkedCustomer = row.customerId ? await tx.customerProfile.findUnique({ where: { id: row.customerId }, select: { id: true } }) : null; await tx.booking.create({ data: mapBooking(row, linkedCustomer?.id ?? null) }); }
         for (const row of rows.media ?? []) {
@@ -951,7 +1030,7 @@ export class BrowserBackupImportService {
         if (mediaUsages.length) await tx.mediaUsage.createMany({ data: mediaUsages });
         for (const row of rows.notifications ?? []) await tx.customerNotification.create({ data: mapNotification(row) });
         for (const row of rows.audit ?? []) await tx.activityLog.create({ data: mapLegacyActivity(row) });
-        const result: ImportResult = { backupSha256: parsed.backupSha256, imported: safeTotals(plan.byEntity).importable, skipped: safeTotals(plan.byEntity).skipped, conflicting: safeTotals(plan.byEntity).conflicting, unsupported: safeTotals(plan.byEntity).unsupported, byEntity: structuredClone(plan.byEntity), committedAt: this.now().toISOString() };
+        const result: ImportResult = { backupSha256: parsed.backupSha256, imported: safeTotals(plan.byEntity).importable, skipped: safeTotals(plan.byEntity).skipped, conflicting: safeTotals(plan.byEntity).conflicting, unsupported: safeTotals(plan.byEntity).unsupported, byEntity: structuredClone(plan.byEntity), committedAt: this.now().toISOString(), verification: { status: "pending", checksPassed: 0, checksTotal: 0, failedCheckGroups: [], verifiedAt: null } };
         for (const entity of entityKeys) result.byEntity[entity].imported = result.byEntity[entity].importable;
         await tx.browserDataImport.create({ data: { backupSha256: result.backupSha256, schemaVersion: 1, exportedAt: new Date(plan.exportedAt), adminId, result } });
         await tx.activityLog.create({ data: { actorType: "admin", actorAdminId: adminId, action: "browserDataImport", entity: "browserBackup", entityId: result.backupSha256, detail: JSON.stringify({ imported: result.imported, skipped: result.skipped, conflicting: result.conflicting, unsupported: result.unsupported }) } });
@@ -962,5 +1041,16 @@ export class BrowserBackupImportService {
       if (error instanceof ApiError) throw error;
       throw apiError("IMPORT_TRANSACTION_FAILED", "تراکنش واردسازی انجام نشد؛ هیچ تغییری ثبت نشد.");
     }
+
+    const verification = await this.verifyCommittedTargets(plan.candidates, committedResult.imported);
+    const verifiedResult: ImportResult = { ...committedResult, verification };
+    try {
+      await (this.prisma as any).browserDataImport.update({ where: { backupSha256: parsed.backupSha256 }, data: { result: verifiedResult } });
+    } catch {
+      // The transaction is already committed. Keep the durable ledger's pending status;
+      // callers must not interpret the insert as complete until verification is stored.
+      return { ...committedResult, verification: { status: "pending", checksPassed: verification.checksPassed, checksTotal: verification.checksTotal, failedCheckGroups: [...verification.failedCheckGroups, "ledger-status-update-failed"], verifiedAt: null } };
+    }
+    return verifiedResult;
   }
 }

@@ -19,6 +19,7 @@ export function fakeImportPrisma(seed: Record<string, any[]> = {}) {
       if (db[name].some((row: any) => (data.id !== undefined && row.id === data.id) || (name === "imports" && row.backupSha256 === data.backupSha256) || (name === "sections" && row.key === data.key))) throw Object.assign(new Error("duplicate"), { code: "P2002" });
       const row = structuredClone(data); db[name].push(row); return row;
     },
+    update: async ({ where, data }: any) => { const row = db[name].find((item: any) => matches(item, where)); if (!row) throw new Error("not found"); Object.assign(row, structuredClone(data)); return row; },
     createMany: async ({ data }: any) => { for (const row of data) await delegate(name).create({ data: row }); return { count: data.length }; },
   });
   const prisma: any = {
