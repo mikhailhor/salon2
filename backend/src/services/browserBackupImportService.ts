@@ -6,6 +6,7 @@ import { MAX_MEDIA_BYTES, safeOriginalFilename, verifyMediaSignature, type Local
 import { insertSettingsParts, mapBooking, mapHero, mapHistory, mapLegacyActivity, mapLegacyService, mapLookbook, mapNotification, mapSection, mapSpecialist } from "./browserBackupImportMappings.js";
 import { PublicStaticAssetResolver, type ResolvedPublicAsset } from "./publicStaticAssetResolver.js";
 import { hashLegacyCustomerPassword, verifyCustomerPasswordHash } from "./customerAuthService.js";
+import { settingsPhoneKey, settingsSocialKey, strictSettingsDate, validSettingsSalonDeposit, validSettingsPhone, validSettingsSocialLink } from "./browserBackupSettingsPolicy.js";
 
 const PLAN_TTL_MS = 10 * 60 * 1000;
 const MAX_PLAN_STATIC_BYTES = 128 * 1024 * 1024;
@@ -126,17 +127,6 @@ function allowedKeys(entity: Entity): Set<string> {
     audit: "id userId action entity entityId detail timestamp",
   };
   return new Set(values[entity].split(" "));
-}
-function isValidSettings(row: Row): boolean {
-  const allowed = allowedKeys("settings");
-  if (Object.keys(row).some((key) => !allowed.has(key))) return false;
-  for (const key of ["brandName", "brandShort", "tagline", "statement", "city", "location", "locationShort", "whatsapp", "whatsappDisplay", "mapsQuery", "currency", "workingHoursNote", "seoTitle", "seoDescription"]) if (row[key] !== undefined && !safeText(row[key], 10_000)) return false;
-  if (row.phones !== undefined && (!Array.isArray(row.phones) || row.phones.length > 50 || row.phones.some((item: any) => !item || !safeText(item.label, 500) || !safeText(item.value, 500) || !safeText(item.tel, 500) || item.wa !== undefined && !safeText(item.wa, 500) || Object.keys(item).some((key) => !["label", "value", "tel", "wa"].includes(key))))) return false;
-  if (row.socialLinks !== undefined && (!Array.isArray(row.socialLinks) || row.socialLinks.length > 100 || row.socialLinks.some((item: any) => !item || !safeText(item.platform, 200) || !safeText(item.url, 2048) || !safeText(item.icon, 200) || Object.keys(item).some((key) => !["platform", "url", "icon"].includes(key))))) return false;
-  if (row.holidays !== undefined && (!Array.isArray(row.holidays) || row.holidays.length > 5000 || row.holidays.some((date: unknown) => !strictDate(date)) || new Set(row.holidays).size !== row.holidays.length)) return false;
-  if (row.depositGlobalEnabled !== undefined && typeof row.depositGlobalEnabled !== "boolean") return false;
-  if (row.depositGlobalType !== undefined && !["fixed", "percent"].includes(row.depositGlobalType)) return false;
-  return row.depositGlobalValue === undefined || Number.isSafeInteger(row.depositGlobalValue) && row.depositGlobalValue >= 0;
 }
 function isValidHero(row: Row): boolean {
   return ["titleFa", "subtitle", "description", "image", "video", "ctaPrimary", "ctaSecondary"].every((key) => safeText(row[key], 20_000) && !row[key].startsWith("data:")) && (row.titleEn === undefined || safeText(row.titleEn, 2000)) && ["imageMediaId", "videoMediaId"].every((key) => row[key] == null || validId(row[key])) && Object.keys(row).every((key) => allowedKeys("hero").has(key));
@@ -448,8 +438,8 @@ export class BrowserBackupImportService {
       ]);
       const phoneList = Array.isArray(existingPhones) ? existingPhones : [];
       const socialList = Array.isArray(existingSocials) ? existingSocials : [];
-      const phoneKey = (row: any) => JSON.stringify([row.label, row.value, row.telephone ?? row.tel, row.whatsapp ?? row.wa ?? null]);
-      const socialKey = (row: any) => JSON.stringify([row.platform, row.url, row.icon]);
+      const phoneKey = settingsPhoneKey;
+      const socialKey = settingsSocialKey;
       const phoneSeen = new Set<string>(), socialSeen = new Set<string>();
       const phoneCandidates: Array<{ label: string; value: string; telephone: string; whatsapp: string | null; sortOrder: number }> = [];
       const socialCandidates: Array<{ platform: string; url: string; icon: string; sortOrder: number }> = [];
@@ -466,7 +456,7 @@ export class BrowserBackupImportService {
       settingsBreakdown.phones.source = phonePropertyPresent ? (Array.isArray(settingsSource.phones) ? phoneSource.length : 1) : 0;
       if (phonePropertyPresent && !Array.isArray(settingsSource.phones)) { settingsBreakdown.phones.unsupported++; settingsBreakdown.phones.reasonCodes.push("phones-not-an-array"); }
       for (const phone of phoneSource) {
-        const valid = phone && safeText(phone.label, 500) && safeText(phone.value, 500) && safeText(phone.tel, 500) && (phone.wa === undefined || safeText(phone.wa, 500)) && Object.keys(phone).every((key) => ["label", "value", "tel", "wa"].includes(key));
+        const valid = validSettingsPhone(phone);
         if (!valid) { settingsBreakdown.phones.unsupported++; continue; }
         const key = phoneKey(phone);
         if (existingPhoneKeys.has(key) || phoneSeen.has(key)) { settingsBreakdown.phones.conflicting++; continue; }
@@ -476,7 +466,7 @@ export class BrowserBackupImportService {
       settingsBreakdown.socialLinks.source = socialPropertyPresent ? (Array.isArray(settingsSource.socialLinks) ? socialSource.length : 1) : 0;
       if (socialPropertyPresent && !Array.isArray(settingsSource.socialLinks)) { settingsBreakdown.socialLinks.unsupported++; settingsBreakdown.socialLinks.reasonCodes.push("social-links-not-an-array"); }
       for (const link of socialSource) {
-        const valid = link && safeText(link.platform, 200) && safeText(link.url, 2048) && safeText(link.icon, 200) && Object.keys(link).every((key) => ["platform", "url", "icon"].includes(key));
+        const valid = validSettingsSocialLink(link);
         if (!valid) { settingsBreakdown.socialLinks.unsupported++; continue; }
         const key = socialKey(link);
         if (existingSocialKeys.has(key) || socialSeen.has(key)) { settingsBreakdown.socialLinks.conflicting++; continue; }
@@ -487,11 +477,11 @@ export class BrowserBackupImportService {
       settingsBreakdown.salonSettings.source = Number(depositPresent);
       let salonCandidate: { depositGlobalEnabled: boolean; depositGlobalType: "fixed" | "percent"; depositGlobalValue: number } | null = null;
       if (depositPresent && salon) { settingsBreakdown.salonSettings.conflicting++; settingsBreakdown.salonSettings.reasonCodes.push("salon-settings-exists-preserved"); }
-      else if (depositPresent && (settingsSource.depositGlobalEnabled !== undefined && typeof settingsSource.depositGlobalEnabled !== "boolean" || settingsSource.depositGlobalType !== undefined && !["fixed", "percent"].includes(settingsSource.depositGlobalType) || settingsSource.depositGlobalValue !== undefined && (!Number.isSafeInteger(settingsSource.depositGlobalValue) || settingsSource.depositGlobalValue < 0))) {
+      else if (depositPresent && !validSettingsSalonDeposit(settingsSource)) {
         settingsBreakdown.salonSettings.unsupported++; settingsBreakdown.salonSettings.reasonCodes.push("invalid-deposit-fields");
       } else if (depositPresent) salonCandidate = { depositGlobalEnabled: settingsSource.depositGlobalEnabled ?? false, depositGlobalType: settingsSource.depositGlobalType ?? "percent", depositGlobalValue: settingsSource.depositGlobalValue ?? 0 };
 
-      const holidayDates = holidaySource.filter((date: unknown): date is string => strictDate(date));
+      const holidayDates = holidaySource.filter(strictSettingsDate);
       settingsBreakdown.holidays.source = holidayPropertyPresent ? (Array.isArray(settingsSource.holidays) ? holidaySource.length : 1) : 0;
       settingsBreakdown.holidays.unsupported += Array.isArray(settingsSource.holidays) ? holidaySource.length - holidayDates.length : Number(holidayPropertyPresent);
       if (holidayPropertyPresent && !Array.isArray(settingsSource.holidays)) settingsBreakdown.holidays.reasonCodes.push("holidays-not-an-array");
@@ -507,7 +497,7 @@ export class BrowserBackupImportService {
       if (existingHolidayDates.size) settingsBreakdown.holidays.reasonCodes.push("holiday-already-exists-preserved");
 
       const needsSiteParent = phoneCandidates.length > 0 || socialCandidates.length > 0;
-      if (!config && !createSite && needsSiteParent && siteInvalidFields.length === 0) createSite = true;
+      if (!config && !createSite && needsSiteParent) createSite = true;
       if (needsSiteParent && !config && !siteFieldsPresent) settingsBreakdown.siteConfiguration.source = 1;
       if (createSite && siteInvalidFields.length) {
         // Preserve valid independent children by creating only the empty parent row they require.
@@ -545,7 +535,7 @@ export class BrowserBackupImportService {
         reviewHolidaySeen.add(date);
       }
       if (holidayPropertyPresent && !Array.isArray(settingsSource.holidays)) record("holidays-not-an-array", "unsupported", ["holidays"]);
-      for (const date of Array.isArray(settingsSource.holidays) ? settingsSource.holidays : []) if (!strictDate(date)) record("invalid-holiday-date", "unsupported", ["holidays"]);
+      for (const date of Array.isArray(settingsSource.holidays) ? settingsSource.holidays : []) if (!strictSettingsDate(date)) record("invalid-holiday-date", "unsupported", ["holidays"]);
       if (phonePropertyPresent && !Array.isArray(settingsSource.phones)) record("phones-not-an-array", "unsupported", ["phones"]);
       if (socialPropertyPresent && !Array.isArray(settingsSource.socialLinks)) record("social-links-not-an-array", "unsupported", ["socialLinks"]);
       settingsBreakdown.siteConfiguration.importable = Number(createSite && (siteFieldsPresent || needsSiteParent));
@@ -851,8 +841,8 @@ export class BrowserBackupImportService {
       tx.sitePhone.findMany({ where: { siteConfigurationId: "site" } }),
       tx.siteSocialLink.findMany({ where: { siteConfigurationId: "site" } }),
     ]);
-    const phoneKey = (row: any) => JSON.stringify([row.label, row.value, row.telephone ?? row.tel, row.whatsapp ?? row.wa ?? null]);
-    const socialKey = (row: any) => JSON.stringify([row.platform, row.url, row.icon]);
+    const phoneKey = settingsPhoneKey;
+    const socialKey = settingsSocialKey;
     const phoneExisting = new Set(phones.map(phoneKey));
     const socialExisting = new Set(socials.map(socialKey));
     if (parts.phones.some((row: any) => phoneExisting.has(phoneKey(row))) || parts.socialLinks.some((row: any) => socialExisting.has(socialKey(row)))) throw apiError("IMPORT_RELATION_CHANGED", "تلفن یا شبکه اجتماعی پیش از ثبت اضافه شده و حفظ شد.");

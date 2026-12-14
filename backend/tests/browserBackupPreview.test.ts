@@ -466,11 +466,20 @@ test("Preview diagnoses missing, invalid-signature, and oversized local Lookbook
   assert.equal(report.mediaPathAnalysis.externalNetworkRequestsMade, 0);
 });
 
-test("Preview returns an anonymized collection label and reason code for the unresolved legacy services mapping", async () => {
-  const backup = makeBackup({ [BACKUP_KEYS.services]: [{ id: "synthetic-legacy-service-id", name: "secret-like service label", categoryId: category.id, price: 123 }] });
-  const report = await new BrowserBackupPreviewService(new FixtureRepository(), new FixtureAssets()).preview(backup);
-  assert.ok(report.mappingDiagnostics.some((entry: any) => entry.collection === "legacy-services" && entry.sourceRef === "services-001" && entry.reasonCode === "no-direct-postgres-service-model"));
-  assert.doesNotMatch(JSON.stringify(report.mappingDiagnostics), /synthetic-legacy-service-id|secret-like service label/);
+test("Preview classifies LegacyService rows using the planner contract and keeps the model distinct from bookable categories", async () => {
+  const backup = makeBackup({ [BACKUP_KEYS.services]: [
+    { id: "synthetic-valid-service", name: "synthetic service", categoryId: category.id, price: 123 },
+    { id: "synthetic-existing-service", name: "existing" },
+    { id: "synthetic-existing-service", name: "duplicate" },
+    { id: "synthetic-invalid-service", name: "invalid", price: "not-a-number" },
+  ] });
+  const report = await new BrowserBackupPreviewService(new FixtureRepository(makeSnapshot({ legacyServiceIds: ["synthetic-existing-service"] })), new FixtureAssets()).preview(backup);
+  assert.equal(report.entities.services.comparisonStatusCounts.importable, 1);
+  assert.equal(report.entities.services.comparisonStatusCounts.conflicting, 2);
+  assert.equal(report.entities.services.comparisonStatusCounts.skipped, 1);
+  assert.equal(report.entities.services.recordsNotSafelyMapped, 1);
+  assert.equal(report.entities.services.mapping, "LegacyService records are imported separately from bookable ServiceCategory records.");
+  assert.doesNotMatch(JSON.stringify(report.mappingDiagnostics), /no-direct-postgres-service-model|synthetic-existing-service|synthetic-invalid-service|synthetic service/);
 });
 
 test("Preview distinguishes settings comparison field conflicts from independently importable child items", async () => {

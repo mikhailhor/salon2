@@ -5,6 +5,7 @@ import { dirname, relative, resolve, sep } from "node:path";
 import { MAX_MEDIA_BYTES, verifyMediaSignature } from "./mediaStorageService.js";
 import { fileURLToPath } from "node:url";
 import type { PrismaClientLike } from "../repositories/prismaTypes.js";
+import { planHolidaySettings, planPhoneSettings, planSocialLinkSettings, validSettingsSalonDeposit } from "./browserBackupSettingsPolicy.js";
 
 export const BROWSER_BACKUP_MAX_BYTES = 8 * 1024 * 1024;
 export const BROWSER_BACKUP_FORMAT = "salon2-browser-data-backup";
@@ -38,7 +39,7 @@ export interface BrowserBackupPreviewQuery {
   lookbookIds: string[]; mediaIds: string[]; sectionIds: string[]; sectionKeys: string[];
   notificationIds: string[]; auditIds: string[]; categoryReferenceIds: string[];
   specialistReferenceIds: string[]; customerReferenceIds: string[]; bookingReferenceIds: string[];
-  mediaReferenceIds: string[]; holidayDates: string[];
+  mediaReferenceIds: string[]; legacyServiceIds: string[]; holidayDates: string[];
 }
 
 export interface BrowserBackupPreviewSnapshot {
@@ -48,7 +49,7 @@ export interface BrowserBackupPreviewSnapshot {
   notifications: DbRecord[]; audit: DbRecord[]; siteConfiguration: DbRecord | null; salonSettings: DbRecord | null;
   phones: DbRecord[]; socialLinks: DbRecord[]; holidays: DbRecord[]; cmsHero: DbRecord | null;
   categoryReferenceIds: string[]; specialistReferenceIds: string[]; customerReferenceIds: string[];
-  bookingReferenceIds: string[]; mediaReferenceIds: string[];
+  bookingReferenceIds: string[]; mediaReferenceIds: string[]; legacyServiceIds?: string[];
 }
 export interface BrowserBackupPreviewRepository { readSnapshot(query: BrowserBackupPreviewQuery): Promise<BrowserBackupPreviewSnapshot> }
 export class PreviewInputError extends Error {
@@ -586,7 +587,7 @@ function customerRoleDiagnostics(customers: SourceRecord[]) {
     : []);
 }
 function unresolvedMappingDiagnostics(serviceRows: JsonRecord[], cms: JsonRecord) {
-  const result: Array<{ collection: string; sourceRef: string; reasonCode: string }> = serviceRows.slice(0, 100).map((_, index) => ({ collection: "legacy-services", sourceRef: `services-${String(index + 1).padStart(3, "0")}`, reasonCode: "no-direct-postgres-service-model" }));
+  const result: Array<{ collection: string; sourceRef: string; reasonCode: string }> = [];
   if (Object.keys(cms).length) result.push({ collection: "compound-cms", sourceRef: "cms-content-001", reasonCode: "compound-cms-is-not-a-single-persisted-entity" });
   return result;
 }
@@ -607,22 +608,15 @@ function assessSettingsImportability(source: JsonRecord, snapshot: BrowserBackup
   if (duplicateSourceConflict) return { comparisonConflictFieldCount, independentlyImportableCount: 0, components: { siteConfiguration: 0, phones: 0, socialLinks: 0, salonSettings: 0, holidays: 0 }, existingValuesPreserved: true, noOverwriteProposed: true, duplicateSourceConflict: true };
   const siteKeys = ["brandName", "brandShort", "tagline", "statement", "city", "location", "locationShort", "whatsapp", "whatsappDisplay", "mapsQuery", "currency", "workingHoursNote", "seoTitle", "seoDescription"];
   const hasSiteValues = siteKeys.some((field) => Object.hasOwn(source, field));
-  const phoneRows = Array.isArray(source.phones) ? source.phones.filter(isObject) : [];
-  const socialRows = Array.isArray(source.socialLinks) ? source.socialLinks.filter(isObject) : [];
-  const phoneKey = (row: JsonRecord) => JSON.stringify([row.label, row.value, row.tel, row.wa ?? null]);
-  const socialKey = (row: JsonRecord) => JSON.stringify([row.platform, row.url, row.icon]);
-  const existingPhoneKeys = new Set(snapshot.phones.map((row) => JSON.stringify([row.label, row.value, row.telephone, row.whatsapp ?? null])));
-  const existingSocialKeys = new Set(snapshot.socialLinks.map((row) => JSON.stringify([row.platform, row.url, row.icon])));
-  const seenPhones = new Set<string>(), seenSocials = new Set<string>();
-  const importablePhones = phoneRows.filter((row) => { const key = phoneKey(row); if (existingPhoneKeys.has(key) || seenPhones.has(key)) return false; seenPhones.add(key); return true; }).length;
-  const importableSocialLinks = socialRows.filter((row) => { const key = socialKey(row); if (existingSocialKeys.has(key) || seenSocials.has(key)) return false; seenSocials.add(key); return true; }).length;
-  const validDates = Array.isArray(source.holidays) ? source.holidays.filter((date): date is string => isString(date) && /^\d{4}-\d{2}-\d{2}$/.test(date)) : [];
+  const validSiteValues = siteKeys.every((field) => !Object.hasOwn(source, field) || typeof source[field] === "string" && source[field].length <= 10_000);
+  const phones = planPhoneSettings(Array.isArray(source.phones) ? source.phones : [], snapshot.phones);
+  const socials = planSocialLinkSettings(Array.isArray(source.socialLinks) ? source.socialLinks : [], snapshot.socialLinks);
   const existingDates = new Set(snapshot.holidays.map((row) => new Date(row.date).toISOString().slice(0, 10)));
-  const importableHolidays = [...new Set(validDates)].filter((date) => !existingDates.has(date)).length;
+  const holidays = planHolidaySettings(Array.isArray(source.holidays) ? source.holidays : [], existingDates);
   const depositSpecified = ["depositGlobalEnabled", "depositGlobalType", "depositGlobalValue"].some((field) => Object.hasOwn(source, field));
-  const salonSettings = Number(depositSpecified && !snapshot.salonSettings);
-  const siteConfiguration = Number(!snapshot.siteConfiguration && (hasSiteValues || importablePhones > 0 || importableSocialLinks > 0));
-  const components = { siteConfiguration, phones: importablePhones, socialLinks: importableSocialLinks, salonSettings, holidays: importableHolidays };
+  const salonSettings = Number(depositSpecified && !snapshot.salonSettings && validSettingsSalonDeposit(source));
+  const siteConfiguration = Number(!snapshot.siteConfiguration && (phones.candidates.length > 0 || socials.candidates.length > 0 || validSiteValues && hasSiteValues));
+  const components = { siteConfiguration, phones: phones.candidates.length, socialLinks: socials.candidates.length, salonSettings, holidays: holidays.candidates.length };
   const independentlyImportableCount = Object.values(components).reduce((sum, count) => sum + count, 0);
   return { comparisonConflictFieldCount, independentlyImportableCount, components, existingValuesPreserved: true, noOverwriteProposed: true };
 }
@@ -762,11 +756,11 @@ export class BrowserBackupPreviewService {
       customerIds: customers.map((row) => row.id), customerPhones: customers.map((row) => getString(row, "phone")).filter(Boolean), customerEmails: customers.map((row) => getString(row, "email")).filter(Boolean),
       bookingIds: records.bookings.map((row) => row.id), historyIds: records.history.map((row) => row.id), lookbookIds: records.lookbook.map((row) => row.id), mediaIds: records.media.map((row) => row.id),
       sectionIds: records.sections.map((row) => row.id), sectionKeys: records.sections.map((row) => getString(row, "key")), notificationIds: records.notifications.map((row) => row.id), auditIds: records.audit.map((row) => row.id),
-      categoryReferenceIds: [...new Set([...records.categories.map((row) => row.parentId), ...records.specialists.flatMap((row) => row.categoryIds as string[]), ...records.bookings.flatMap((row) => [row.categoryId, row.subCategoryId, row.serviceId]), ...records.history.map((row) => row.categoryId), ...records.lookbook.flatMap((row) => [row.categoryId, row.subCategoryId])].filter(isString))],
+      categoryReferenceIds: [...new Set([...records.categories.map((row) => row.parentId), ...serviceRows.map((row) => row.categoryId), ...records.specialists.flatMap((row) => row.categoryIds as string[]), ...records.bookings.flatMap((row) => [row.categoryId, row.subCategoryId, row.serviceId]), ...records.history.map((row) => row.categoryId), ...records.lookbook.flatMap((row) => [row.categoryId, row.subCategoryId])].filter(isString))],
       specialistReferenceIds: [...new Set([...specialistIds, ...records.bookings.map((row) => row.specialistId), ...records.history.map((row) => row.specialistId)].filter(isString))],
       customerReferenceIds: [...new Set([...customers.map((row) => row.id), ...records.bookings.map((row) => row.customerId), ...records.history.map((row) => row.customerId), ...records.notifications.map((row) => row.customerId)].filter(isString))],
       bookingReferenceIds: [...new Set([...records.bookings.map((row) => row.id), ...records.history.map((row) => row.bookingId)].filter(isString))],
-      mediaReferenceIds: [...new Set([...records.media.map((row) => row.id), ...collectMediaIds(data), ...serverMediaPathIds])], holidayDates,
+      mediaReferenceIds: [...new Set([...records.media.map((row) => row.id), ...collectMediaIds(data), ...serverMediaPathIds])], legacyServiceIds: serviceRows.map((row) => getString(row, "id")).filter(Boolean), holidayDates,
     };
     const snapshot = await this.repository.readSnapshot(query);
     const unknownFields: Record<string, string[]> = {};
@@ -833,6 +827,22 @@ export class BrowserBackupPreviewService {
     const mediaPolicyDiagnostics = mediaRelationEvidence(data, records.media);
     const roleDiagnostics = customerRoleDiagnostics(records.customers);
     const mappingDiagnostics = unresolvedMappingDiagnostics(serviceRows, cms);
+    const allowedServiceFields = new Set(["id", "name", "nameFa", "nameEn", "categoryId", "price", "durationMinutes"]);
+    const seenServiceIds = new Set<string>();
+    const existingServiceIds = new Set(snapshot.legacyServiceIds ?? []);
+    const serviceStatusCounts = { importable: 0, conflicting: 0, skipped: 0 };
+    for (const row of serviceRows) {
+      const id = row.id;
+      const valid = typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id)
+        && Object.keys(row).every((key) => allowedServiceFields.has(key))
+        && ["name", "nameFa", "nameEn"].every((key) => row[key] === undefined || typeof row[key] === "string" && row[key].length <= 1000)
+        && ["price", "durationMinutes"].every((key) => row[key] == null || Number.isSafeInteger(row[key]))
+        && (row.categoryId == null || typeof row.categoryId === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(row.categoryId) && (records.categories.some((category) => category.id === row.categoryId) || snapshot.categoryReferenceIds.includes(row.categoryId)));
+      if (!valid) serviceStatusCounts.skipped++;
+      else if (existingServiceIds.has(id) || seenServiceIds.has(id)) serviceStatusCounts.conflicting++;
+      else serviceStatusCounts.importable++;
+      if (typeof id === "string") seenServiceIds.add(id);
+    }
     const settingsImportabilityAssessment = assessSettingsImportability(settings, snapshot, settingsReport.fieldConflictCount, duplicateSettingsConflict);
 
     const duplicateCounts: Record<string, number> = {};
@@ -880,7 +890,7 @@ export class BrowserBackupPreviewService {
         settings: settingsReport,
         notifications: { ...notificationResult, emptySourcePolicy: "An empty browser collection never deletes PostgreSQL notifications." },
         audit: { ...auditResult, emptySourcePolicy: "An empty browser collection never deletes PostgreSQL activity logs." },
-        services: { sourceCount: serviceRows.length, existingPostgresCount: 0, recordsNotSafelyMapped: serviceRows.length, unverifiedRecordCount: serviceRows.length, unverifiedFields: [...new Set(serviceRows.flatMap((row) => Object.keys(row).map(safeProperty)))].sort(), comparisonStatusCounts: { unmappedOrUnsupported: serviceRows.length }, importability: "not-assessed", mapping: "Dormant legacy key; current catalog is ServiceCategory. No separate PostgreSQL service model is mapped." },
+        services: { sourceCount: serviceRows.length, existingPostgresCount: existingServiceIds.size, recordsNotSafelyMapped: serviceStatusCounts.skipped, unverifiedRecordCount: 0, unverifiedFields: [], comparisonStatusCounts: { ...serviceStatusCounts, unmappedOrUnsupported: 0 }, importability: "assessed-by-import-planner", mapping: "LegacyService records are imported separately from bookable ServiceCategory records." },
         cmsContent: { sourcePresent: Object.hasOwn(data, BACKUP_KEYS.cmsContent), recordsNotSafelyMapped: Object.keys(cms).length ? 1 : 0, unverifiedFields: Object.keys(cms).map(safeProperty).sort(), comparisonStatusCounts: { unmappedOrUnsupported: Object.keys(cms).length ? 1 : 0 }, exactFieldMatchCount: 0, importability: "not-assessed", sections: { ...cmsSectionMatches, recordsWithoutId: cmsSectionsWithoutIdCount }, hero: { sourcePresent: Object.hasOwn(cms, "hero"), existingPostgresCount: snapshot.cmsHero ? 1 : 0, fieldConflictCount: heroFieldConflicts.length, fieldConflicts: heroFieldConflicts, unverifiedFields: [...new Set(cmsHeroUnverifiedFields)], exactFieldMatchCount: 0, noImportProposed: true, importability: "not-assessed" }, nestedSettings: cmsSettingsReport, mapping: "Compound CMS content has no direct table; sections/settings/hero are compared to their own PostgreSQL models, but no compound import mapping is approved." },
         cleanupMarker: { sourcePresent: cleanupPresent, existingPostgresCount: 0, includedAsProvenanceOnly: true },
       },
@@ -894,8 +904,8 @@ export class BrowserBackupPreviewService {
       settingsImportabilityAssessment,
       unknownFields,
       unknownLocalStorageKeyCount: (requireObject(requireObject(parsed.backup.inventory).localStorage).unresolvedKeys as unknown[]).length,
-      unmappedRecordCounts: { services: serviceRows.length, cmsContent: Object.keys(cms).length ? 1 : 0, customerHistoryMediaUrlOnly: records.history.filter((row) => Boolean(row.beforeImage || row.afterImage)).length },
-      recordsCannotYetBeSafelyMapped: [...(serviceRows.length ? ["services"] : []), ...(Object.keys(cms).length ? ["cmsContent"] : []), ...(settingsReport.unknownFields.length ? ["unknown-site-settings"] : []), ...(specialistResult.fieldConflictCount ? ["specialist-field-conflicts"] : []), ...(categoryResult.fieldConflictCount ? ["category-field-conflicts"] : []), ...(categoryUniqueConflicts ? ["category-slug-unique-conflicts"] : []), ...(customerReport.identityConflictCount ? ["customer-identity-conflicts"] : []), ...(customerReport.idMatchIncompleteCount ? ["customer-comparison-incomplete"] : []), ...(bookingResult.idMatchIncompleteCount ? ["booking-comparison-incomplete"] : []), ...(historyResult.idMatchIncompleteCount ? ["history-comparison-incomplete"] : []), ...(mediaResult.idMatchIncompleteCount ? ["media-comparison-incomplete"] : []), ...(auditResult.idMatchIncompleteCount ? ["audit-comparison-incomplete"] : []), ...(assetCounts.unsafe ? ["unsafe-media-paths"] : []), ...(assetCounts.missingStatic ? ["missing-static-media-paths"] : []), ...(missingMediaIds.length ? ["unresolved-media-id-references"] : []), ...(settingsReport.fieldConflictCount ? ["site-settings-conflicts"] : [])],
+      unmappedRecordCounts: { services: 0, cmsContent: Object.keys(cms).length ? 1 : 0, customerHistoryMediaUrlOnly: records.history.filter((row) => Boolean(row.beforeImage || row.afterImage)).length },
+      recordsCannotYetBeSafelyMapped: [ ...(Object.keys(cms).length ? ["cmsContent"] : []), ...(settingsReport.unknownFields.length ? ["unknown-site-settings"] : []), ...(specialistResult.fieldConflictCount ? ["specialist-field-conflicts"] : []), ...(categoryResult.fieldConflictCount ? ["category-field-conflicts"] : []), ...(categoryUniqueConflicts ? ["category-slug-unique-conflicts"] : []), ...(customerReport.identityConflictCount ? ["customer-identity-conflicts"] : []), ...(customerReport.idMatchIncompleteCount ? ["customer-comparison-incomplete"] : []), ...(bookingResult.idMatchIncompleteCount ? ["booking-comparison-incomplete"] : []), ...(historyResult.idMatchIncompleteCount ? ["history-comparison-incomplete"] : []), ...(mediaResult.idMatchIncompleteCount ? ["media-comparison-incomplete"] : []), ...(auditResult.idMatchIncompleteCount ? ["audit-comparison-incomplete"] : []), ...(assetCounts.unsafe ? ["unsafe-media-paths"] : []), ...(assetCounts.missingStatic ? ["missing-static-media-paths"] : []), ...(missingMediaIds.length ? ["unresolved-media-id-references"] : []), ...(settingsReport.fieldConflictCount ? ["site-settings-conflicts"] : [])],
       noImportProposed: true, noDatabaseWritesPerformed: true, confirmation: "No database writes performed",
       privacy: { customerNamesReturned: false, phonesReturned: false, emailsReturned: false, passwordsReturned: false, fullMediaUrlsReturned: false, requestBodyLogged: false, cacheControl: "no-store" },
     };
@@ -907,7 +917,7 @@ export class PrismaBrowserBackupPreviewRepository implements BrowserBackupPrevie
   async readSnapshot(q: BrowserBackupPreviewQuery): Promise<BrowserBackupPreviewSnapshot> {
     const whereIds = (ids: string[]) => ids.length ? { id: { in: ids } } : { id: "__preview_empty__" };
     const orValues = (ids: string[], uniqueField?: string, values: string[] = []) => { const OR: any[] = []; if (ids.length) OR.push({ id: { in: ids } }); if (uniqueField && values.length) OR.push({ [uniqueField]: { in: values } }); return OR.length ? { OR } : { id: "__preview_empty__" }; };
-    const [counts, categories, specialists, customers, bookings, history, lookbook, media, sections, notifications, audit, siteConfiguration, salonSettings, phones, socialLinks, holidays, cmsHero, categoryReferences, specialistReferences, customerReferences, bookingReferences, mediaReferences] = await Promise.all([
+    const [counts, categories, specialists, customers, bookings, history, lookbook, media, sections, notifications, audit, siteConfiguration, salonSettings, phones, socialLinks, holidays, cmsHero, categoryReferences, specialistReferences, customerReferences, bookingReferences, mediaReferences, legacyServiceRows] = await Promise.all([
       Promise.all([this.prisma.serviceCategory.count(), this.prisma.specialist.count(), this.prisma.booking.count(), this.prisma.customerProfile.count(), this.prisma.customerServiceHistory.count(), this.prisma.lookbookEntry.count(), this.prisma.mediaAsset.count(), this.prisma.cmsSection.count(), this.prisma.customerNotification.count(), this.prisma.activityLog.count(), this.prisma.holiday.count()]).then(([categoriesCount, specialistsCount, bookingsCount, customersCount, historyCount, lookbookCount, mediaCount, sectionsCount, notificationsCount, auditCount, holidayCount]) => ({ categories: categoriesCount, specialists: specialistsCount, bookings: bookingsCount, customers: customersCount, history: historyCount, lookbook: lookbookCount, media: mediaCount, sections: sectionsCount, notifications: notificationsCount, audit: auditCount, holidays: holidayCount })),
       this.prisma.serviceCategory.findMany({ where: orValues(q.categoryIds, "slug", q.categorySlugs), select: { id: true, slug: true, nameFa: true, nameEn: true, descriptionFa: true, descriptionEn: true, image: true, icon: true, parentId: true, sortOrder: true, isActive: true, color: true, priceToman: true, priceMaxToman: true, durationMinutes: true, depositEnabled: true, depositType: true, depositValue: true } }),
       this.prisma.specialist.findMany({ where: whereIds(q.specialistIds), select: { id: true, name: true, nameEn: true, role: true, bio: true, image: true, phone: true, isActive: true, capacityPerSlot: true, categoryLinks: { select: { categoryId: true } }, workingHours: { select: { dayOfWeek: true, isWorking: true, startMinute: true, endMinute: true, breaks: { select: { startMinute: true, endMinute: true } } }, orderBy: { dayOfWeek: "asc" } }, daysOff: { select: { date: true }, orderBy: { date: "asc" } } } }),
@@ -930,7 +940,8 @@ export class PrismaBrowserBackupPreviewRepository implements BrowserBackupPrevie
       q.customerReferenceIds.length ? this.prisma.customerProfile.findMany({ where: { id: { in: q.customerReferenceIds } }, select: { id: true } }).then((rows) => rows.map((row) => row.id)) : Promise.resolve([]),
       q.bookingReferenceIds.length ? this.prisma.booking.findMany({ where: { id: { in: q.bookingReferenceIds } }, select: { id: true } }).then((rows) => rows.map((row) => row.id)) : Promise.resolve([]),
       q.mediaReferenceIds.length ? this.prisma.mediaAsset.findMany({ where: { id: { in: q.mediaReferenceIds } }, select: { id: true } }).then((rows) => rows.map((row) => row.id)) : Promise.resolve([]),
+      this.prisma.legacyService.findMany({ where: whereIds(q.legacyServiceIds), select: { id: true } }),
     ]);
-    return { counts, categories, specialists, customers, bookings, history, lookbook, media, sections, notifications, audit, siteConfiguration, salonSettings, phones, socialLinks, holidays, cmsHero, categoryReferenceIds: categoryReferences, specialistReferenceIds: specialistReferences, customerReferenceIds: customerReferences, bookingReferenceIds: bookingReferences, mediaReferenceIds: mediaReferences };
+    return { counts, categories, specialists, customers, bookings, history, lookbook, media, sections, notifications, audit, siteConfiguration, salonSettings, phones, socialLinks, holidays, cmsHero, categoryReferenceIds: categoryReferences, specialistReferenceIds: specialistReferences, customerReferenceIds: customerReferences, bookingReferenceIds: bookingReferences, mediaReferenceIds: mediaReferences, legacyServiceIds: legacyServiceRows.map((row) => row.id) };
   }
 }
