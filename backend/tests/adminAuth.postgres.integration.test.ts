@@ -254,6 +254,12 @@ test("PostgreSQL additive migration adds only admin tables and leaves pre-existi
   assert.match(lookbookMediaSql, /FOREIGN KEY \(\"videoMediaId\"\) REFERENCES \"MediaAsset\"\(\"id\"\) ON DELETE RESTRICT/);
   assert.doesNotMatch(lookbookMediaSql, /^\s*(?:DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
 
+  const phase2MediaSql = await readFile(new URL("../prisma/migrations/20261218000000_phase2_media_recovery/migration.sql", import.meta.url), "utf8");
+  assert.deepEqual([...phase2MediaSql.matchAll(/CREATE TABLE \"([^\"]+)\"/g)].map((match) => match[1]).sort(), ["MediaRecoveryImport", "QuarantinedMediaAsset"]);
+  assert.match(phase2MediaSql, /CREATE TYPE \"QuarantinedMediaVisibilityStatus\" AS ENUM \('unknown'\)/);
+  assert.match(phase2MediaSql, /CREATE TYPE \"QuarantinedMediaBytesStatus\" AS ENUM \('stored', 'unavailable', 'overLimit'\)/);
+  assert.doesNotMatch(phase2MediaSql, /^\s*(?:ALTER TABLE|DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
+
   const initialTables = await prisma.$queryRaw`
     SELECT table_name::text AS table_name FROM information_schema.tables
     WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name <> '_prisma_migrations'
@@ -262,7 +268,7 @@ test("PostgreSQL additive migration adds only admin tables and leaves pre-existi
   assert.deepEqual(initialTables.map((row) => row.table_name), [
     "ActivityLog", "AdminAccount", "AdminSession", "Booking", "BrowserDataImport", "CmsHero", "CmsSection", "CustomerCredential",
     "CustomerNotification", "CustomerPreference", "CustomerProfile", "CustomerServiceHistory", "CustomerSession",
-    "Holiday", "LegacyService", "LookbookEntry", "MediaAsset", "MediaUsage", "SalonSettings", "ServiceCategory",
+    "Holiday", "LegacyService", "LookbookEntry", "MediaAsset", "MediaRecoveryImport", "MediaUsage", "QuarantinedMediaAsset", "SalonSettings", "ServiceCategory",
     "SiteConfiguration", "SitePhone", "SiteSocialLink", "Specialist", "SpecialistCategory", "SpecialistDayOff",
     "WorkingBreak", "WorkingHour",
   ]);
