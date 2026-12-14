@@ -3,7 +3,7 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { basename, join, resolve } from "node:path";
 import { ApiError } from "../domain/errors.js";
 
-export const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
+export const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
 const MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif", "image/heic", "video/mp4", "video/quicktime", "video/webm"]);
 
 export function safeOriginalFilename(value: string): string {
@@ -41,7 +41,7 @@ export class LocalMediaStorageService {
 
   async put(bytes: Buffer): Promise<StoredObject> {
     if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new ApiError(400, "EMPTY_MEDIA", "فایل خالی است.");
-    if (bytes.length > MAX_MEDIA_BYTES) throw new ApiError(413, "MEDIA_TOO_LARGE", "حداکثر اندازه فایل ۲۵ مگابایت است.");
+    if (bytes.length > MAX_MEDIA_BYTES) throw new ApiError(413, "MEDIA_TOO_LARGE", "حداکثر اندازه فایل ۵۰ مگابایت است.");
     const storageKey = randomUUID();
     const target = this.objectPath(storageKey);
     try {

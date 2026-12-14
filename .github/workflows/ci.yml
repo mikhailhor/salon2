@@ -135,6 +135,10 @@ jobs:
             echo "::error title=PostgreSQL integration tests skipped::All PostgreSQL integration tests must execute against the disposable CI service."
             exit 1
           fi
+          if ! grep -Fq '# Subtest: PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces admin/Phase1 policies, resumes pending verification, rolls back, and remains idempotent' "$RUNNER_TEMP/backend-test-output.log"; then
+            echo "::error title=Phase 2 PostgreSQL integration missing::The Phase 2 PostgreSQL test did not run in this CI job."
+            exit 1
+          fi
           tests=$(awk '$1 == "#" && $2 == "tests" { print $3 }' "$RUNNER_TEMP/backend-test-output.log")
           passed=$(awk '$1 == "#" && $2 == "pass" { print $3 }' "$RUNNER_TEMP/backend-test-output.log")
           skipped=$(awk '$1 == "#" && $2 == "skipped" { print $3 }' "$RUNNER_TEMP/backend-test-output.log")

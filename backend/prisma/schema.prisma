@@ -64,6 +64,16 @@ enum CustomerPreferenceKey {
   performance
 }
 
+enum QuarantinedMediaVisibilityStatus {
+  unknown
+}
+
+enum QuarantinedMediaBytesStatus {
+  stored
+  unavailable
+  overLimit
+}
+
 model ServiceCategory {
   id               String   @id @default(cuid())
   slug             String   @unique
@@ -207,6 +217,7 @@ model AdminAccount {
   uploadedMedia MediaAsset[]
   activityLogs  ActivityLog[]
   browserDataImports BrowserDataImport[]
+  mediaRecoveryImports MediaRecoveryImport[]
 }
 
 model AdminSession {
@@ -551,6 +562,51 @@ model BrowserDataImport {
   admin AdminAccount @relation(fields: [adminId], references: [id], onDelete: Restrict)
 
   @@index([adminId, createdAt(sort: Desc)])
+}
+
+model MediaRecoveryImport {
+  id                 String   @id @default(cuid())
+  sourceBackupSha256 String
+  recoveryStage      String
+  adminId            String
+  status              String
+  result              Json
+  createdAt           DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime @updatedAt @db.Timestamptz(3)
+
+  admin              AdminAccount           @relation(fields: [adminId], references: [id], onDelete: Restrict)
+  quarantinedAssets  QuarantinedMediaAsset[]
+
+  @@unique([sourceBackupSha256, recoveryStage])
+  @@index([adminId, createdAt(sort: Desc)])
+}
+
+model QuarantinedMediaAsset {
+  id                      String                          @id @default(cuid())
+  originalSourceId        String
+  sourceBackupSha256      String
+  sourceOrdinal           Int
+  originalFilename        String
+  mimeType                String?
+  byteSize                BigInt?
+  sha256                  String?
+  storageKey              String?                         @unique
+  sourceReferenceHash    String?
+  sourceReferenceKind    String
+  originalMetadata        Json
+  legacyUsedIn            Json?
+  visibilityStatus        QuarantinedMediaVisibilityStatus @default(unknown)
+  bytesStatus             QuarantinedMediaBytesStatus      @default(unavailable)
+  recoveryImportId        String
+  createdAt               DateTime                        @default(now()) @db.Timestamptz(3)
+
+  recoveryImport MediaRecoveryImport @relation(fields: [recoveryImportId], references: [id], onDelete: Restrict)
+
+  @@unique([sourceBackupSha256, sourceOrdinal])
+  @@index([sourceBackupSha256, originalSourceId])
+  @@index([createdAt(sort: Desc)])
+  @@index([bytesStatus, visibilityStatus])
+  @@index([sha256])
 }
 
 model ActivityLog {
