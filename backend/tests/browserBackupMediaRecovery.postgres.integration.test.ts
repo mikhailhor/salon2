@@ -324,7 +324,7 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
     assert.ok(source);
     const bytes = await originalGet(asset.storageKey);
     assert.equal(bytes.length, source.byteSize);
-    assert.equal(asset.byteSize, source.byteSize);
+    assert.equal(Number(asset.byteSize), source.byteSize);
     assert.equal(asset.sha256, source.sha256);
     assert.equal(sha256(bytes), source.sha256);
     assert.equal(asset.isPublic, true);
