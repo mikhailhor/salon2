@@ -45,6 +45,8 @@ export interface PrismaClientLike {
   mediaUsage: PrismaDelegate;
   activityLog: PrismaDelegate;
   browserDataImport: PrismaDelegate;
+  mediaRecoveryImport: PrismaDelegate;
+  quarantinedMediaAsset: PrismaDelegate;
   $queryRaw(strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown>;
   $executeRaw(strings: TemplateStringsArray, ...values: unknown[]): Promise<number>;
   $transaction<T>(

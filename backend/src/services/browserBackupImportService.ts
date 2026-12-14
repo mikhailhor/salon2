@@ -9,7 +9,7 @@ import { hashLegacyCustomerPassword, verifyCustomerPasswordHash } from "./custom
 import { settingsPhoneKey, settingsSocialKey, strictSettingsDate, validSettingsSalonDeposit, validSettingsPhone, validSettingsSocialLink } from "./browserBackupSettingsPolicy.js";
 
 const PLAN_TTL_MS = 10 * 60 * 1000;
-const MAX_PLAN_STATIC_BYTES = 128 * 1024 * 1024;
+export const MAX_PLAN_STATIC_BYTES = 128 * 1024 * 1024;
 const entityKeys = ["categories", "services", "customers", "specialists", "bookings", "history", "lookbook", "media", "sections", "settings", "hero", "notifications", "audit"] as const;
 type Entity = typeof entityKeys[number];
 type Row = Record<string, any> & { id: string };
@@ -51,10 +51,10 @@ function mediaIdFromStoredPath(value: unknown): string | null {
 function isLocalPublicPath(value: unknown): value is string {
   return typeof value === "string" && (value.startsWith("/") || value.startsWith("./")) && !value.startsWith("//") && !value.startsWith("/api/");
 }
-function staticMediaId(path: string, sha256: string): string {
+export function staticMediaId(path: string, sha256: string): string {
   return `public-${createHash("sha256").update(`${path}\n${sha256}`).digest("hex").slice(0, 40)}`;
 }
-function staticReferenceKey(path: string): string {
+export function staticReferenceKey(path: string): string {
   let decoded = path;
   try { decoded = decodeURIComponent(path); } catch { return path; }
   return decoded.startsWith("/") ? decoded.slice(1) : decoded.startsWith("./") ? decoded.slice(2) : decoded;

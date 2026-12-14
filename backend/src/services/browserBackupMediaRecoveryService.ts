@@ -1,0 +1,397 @@
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { ApiError } from "../domain/errors.js";
+import type { PrismaClientLike } from "../repositories/prismaTypes.js";
+import { BACKUP_KEYS, parseBrowserBackupForImport, PreviewInputError } from "./browserBackupPreviewService.js";
+import { MAX_MEDIA_BYTES, safeOriginalFilename, verifyMediaSignature, type LocalMediaStorageService, type StoredObject } from "./mediaStorageService.js";
+import { MAX_PLAN_STATIC_BYTES, staticMediaId, staticReferenceKey } from "./browserBackupImportService.js";
+import { mapLookbook } from "./browserBackupImportMappings.js";
+import { PublicStaticAssetResolver, type ResolvedPublicAsset } from "./publicStaticAssetResolver.js";
+
+export const MEDIA_RECOVERY_STAGE = "phase2-media-preservation-v1";
+export const MEDIA_RECOVERY_TTL_MS = 10 * 60 * 1000;
+export const PRE_PHASE2_MEDIA_LIMIT_BYTES = 25 * 1024 * 1024;
+const PHASE1_VERIFY_LIMIT = 50 * 1024 * 1024;
+const mediaIdPattern = /^[A-Za-z0-9_-]{1,200}$/;
+type Row = Record<string, any>;
+type VideoPlanItem = { sourceIndex: number; source: Row; sourceRef: string; sourcePath: string; mediaId: string; bytes: Buffer; mimeType: string; byteSize: number; sha256: string; lookbookData: Row; reusedAsset: boolean };
+type QuarantinePlanItem = { sourceIndex: number; source: Row; sourceRef: string; originalSourceId: string; filename: string; sourceReferenceKind: string; sourceReferenceHash: string | null; metadata: Record<string, unknown>; usedIn: string[]; bytes: Buffer | null; mimeType: string | null; sha256: string | null; byteSize: number | null; bytesStatus: "stored" | "unavailable" | "overLimit"; reason: string | null };
+type PlanInternal = { backupSha256: string; adminId: string; token: string; expiresAt: number; videos: VideoPlanItem[]; quarantine: QuarantinePlanItem[]; totalBytes: number; budgetExceeded: boolean };
+export type MediaRecoveryVerification = { status: "verified" | "pending"; checksPassed: number; checksTotal: number; failedCheckGroups: string[]; verifiedAt: string | null };
+export type MediaRecoveryResult = { sourceBackupSha256: string; recoveryStage: string; preservedLookbookVideos: number; quarantinedRecords: number; bytesStored: number; committedAt: string; verification: MediaRecoveryVerification; alreadyCommitted?: boolean };
+
+const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+const isRecord = (value: unknown): value is Row => typeof value === "object" && value !== null && !Array.isArray(value);
+const isLocalPath = (value: unknown): value is string => typeof value === "string" && (value.startsWith("/") || value.startsWith("./")) && !value.startsWith("//") && !value.startsWith("/api/");
+const parseDataUrl = (value: unknown) => {
+  if (typeof value !== "string") return null;
+  const match = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(value);
+  if (!match) return null;
+  const bytes = Buffer.from(match[2], "base64");
+  if (!bytes.length || bytes.toString("base64") !== match[2]) return null;
+  return { bytes, mimeType: match[1].toLowerCase() };
+};
+const isVideoMime = (mime: string) => ["video/mp4", "video/quicktime", "video/webm"].includes(mime);
+const confirmationFor = (digest: string) => `RECOVER MEDIA ${digest.slice(0, 12)}`;
+function pathKind(reference: string) {
+  if (reference.startsWith("data:")) return "data-url";
+  if (/^https?:\/\//i.test(reference) || reference.startsWith("//")) return "external-reference-not-fetched";
+  if (/^\/api\/(?:admin\/)?media\/[A-Za-z0-9_-]{1,200}(?:\/content)?$/.test(reference)) return "server-media-reference";
+  if (isLocalPath(reference)) return "public-static-path";
+  return "unresolved-reference";
+}
+function safeReferenceHash(reference: string) { return sha256(reference); }
+function normalizeCategoryPair(categoryId: unknown, subCategoryId: unknown, rows: Map<string, Row>) {
+  if (typeof categoryId !== "string" || !mediaIdPattern.test(categoryId)) return false;
+  const root = rows.get(categoryId);
+  if (!root || root.parentId != null) return false;
+  if (subCategoryId == null) return true;
+  return typeof subCategoryId === "string" && rows.get(subCategoryId)?.parentId === categoryId;
+}
+function decodeSourceMetadata(row: Row) {
+  const uploadedAt = typeof row.uploadedAt === "string" && /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z)?$/.test(row.uploadedAt) ? row.uploadedAt : "";
+  const sourceMimeType = typeof row.mimeType === "string" && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(row.mimeType) ? row.mimeType.toLowerCase() : "";
+  const sizeLabel = typeof row.sizeLabel === "string" && /^\d+(?:\.\d+)?\s*(?:B|KB|MB|GB|بایت|کیلوبایت|مگابایت)$/i.test(row.sizeLabel.trim()) ? row.sizeLabel.trim().slice(0, 40) : "";
+  return { uploadedAt, sizeLabel, sourceMimeType };
+}
+
+/** Phase 2 is a distinct digest-bound recovery lane; it never calls the Phase 1 importer. */
+export class BrowserBackupMediaRecoveryService {
+  private readonly plans = new Map<string, PlanInternal>();
+  private readonly key = randomBytes(32);
+
+  constructor(
+    private readonly prisma: PrismaClientLike,
+    private readonly mediaStorage: LocalMediaStorageService,
+    private readonly staticAssets: Pick<PublicStaticAssetResolver, "read"> = new PublicStaticAssetResolver(),
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  private issueToken(digest: string, adminId: string, expiresAt: number) {
+    const payload = `${digest}\n${MEDIA_RECOVERY_STAGE}\n${adminId}\n${expiresAt}`;
+    return `${Buffer.from(payload).toString("base64url")}.${createHmac("sha256", this.key).update(payload).digest("base64url")}`;
+  }
+  private verifyToken(token: string, digest: string, adminId: string) {
+    try {
+      const [encoded, signature] = token.split(".");
+      const payload = Buffer.from(encoded, "base64url").toString("utf8");
+      const expected = createHmac("sha256", this.key).update(payload).digest();
+      const supplied = Buffer.from(signature, "base64url");
+      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return false;
+      const [signedDigest, stage, signedAdmin, expiresAt] = payload.split("\n");
+      return signedDigest === digest && stage === MEDIA_RECOVERY_STAGE && signedAdmin === adminId && Number(expiresAt) > this.now().getTime();
+    } catch { return false; }
+  }
+
+  private async bytesForLegacyRow(row: Row): Promise<{ bytes: Buffer; mimeType: string | null; verifiedMime: boolean } | null> {
+    const url = row.url;
+    let bytes: Buffer | null = null;
+    let claimedMime: string | null = typeof row.mimeType === "string" ? row.mimeType.toLowerCase() : null;
+    if (typeof url !== "string") return null;
+    const dataUrl = parseDataUrl(url);
+    if (dataUrl) { bytes = dataUrl.bytes; claimedMime = dataUrl.mimeType; }
+    else if (isLocalPath(url)) {
+      const asset = await this.staticAssets.read(url);
+      if (asset) { bytes = asset.bytes; claimedMime = asset.mimeType; }
+    } else {
+      const id = /^\/api\/(?:admin\/)?media\/([A-Za-z0-9_-]{1,200})(?:\/content)?$/.exec(url)?.[1];
+      if (id) {
+        const existing = await this.prisma.mediaAsset.findUnique({ where: { id }, select: { storageKey: true, mimeType: true } });
+        if (existing?.storageKey) {
+          bytes = await this.mediaStorage.get(existing.storageKey).catch(() => null);
+          claimedMime = typeof existing.mimeType === "string" ? existing.mimeType : claimedMime;
+        }
+      }
+      // External URLs are intentionally not fetched.
+    }
+    if (!bytes || !bytes.length) return null;
+    if (bytes.length > MAX_MEDIA_BYTES) return { bytes, mimeType: null, verifiedMime: false };
+    const verifiedMime = Boolean(claimedMime && verifyMediaSignature(bytes, claimedMime));
+    return { bytes, mimeType: verifiedMime ? claimedMime : null, verifiedMime };
+  }
+
+  async createPlan(backupInput: unknown, adminId: string) {
+    const parsed = parseBrowserBackupForImport(backupInput);
+    const existingLedger = await this.prisma.mediaRecoveryImport.findUnique({ where: { sourceBackupSha256_recoveryStage: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE } } });
+    if (existingLedger) return { ...existingLedger.result as object, alreadyCommitted: true };
+    const phase1 = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { backupSha256: true } });
+    if (!phase1) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "This backup has no completed Phase 1 import ledger; media recovery is unavailable.");
+    const lookbookRows: Row[] = Array.isArray(parsed.data[BACKUP_KEYS.lookbook]) ? parsed.data[BACKUP_KEYS.lookbook] as Row[] : [];
+    const mediaRows: Row[] = Array.isArray(parsed.data[BACKUP_KEYS.media]) ? parsed.data[BACKUP_KEYS.media] as Row[] : [];
+    const legacyUnknown = mediaRows.map((row, index) => ({ row, index })).filter(({ row }) => row.isPublic === undefined && row.everPublic === undefined);
+    if (legacyUnknown.length !== 5) throw new ApiError(409, "QUARANTINE_SOURCE_COUNT_MISMATCH", "The source does not contain exactly five unknown-visibility media records.");
+
+    const categories = parsed.records.categories;
+    const categoryIds = [...new Set(lookbookRows.flatMap((row) => [row.categoryId, row.subCategoryId]).filter((id): id is string => typeof id === "string"))];
+    const categoryDb = categoryIds.length ? await this.prisma.serviceCategory.findMany({ where: { id: { in: categoryIds } }, select: { id: true, parentId: true } }) : [];
+    const categoryMap = new Map<string, Row>(categoryDb.map((row: Row) => [row.id, row]));
+    for (const row of categories) if (typeof row.id === "string" && !categoryMap.has(row.id)) categoryMap.set(row.id, row);
+
+    const staticVideos: VideoPlanItem[] = [];
+    const videoSources = lookbookRows.map((source, sourceIndex) => ({ source, sourceIndex })).filter(({ source }) => source.mediaType === "video" && isLocalPath(source.videoUrl));
+    for (const { source, sourceIndex } of videoSources) {
+      const asset = await this.staticAssets.read(source.videoUrl);
+      if (!asset || asset.byteSize <= PRE_PHASE2_MEDIA_LIMIT_BYTES) continue;
+      const sourceRef = `lookbook-${String(sourceIndex + 1).padStart(3, "0")}`;
+      if (!mediaIdPattern.test(String(source.id)) || !isVideoMime(asset.mimeType) || !verifyMediaSignature(asset.bytes, asset.mimeType)) {
+        throw new ApiError(409, "LOOKBOOK_VIDEO_UNSUPPORTED", "A candidate video failed safe ID or media signature validation.");
+      }
+      if (asset.byteSize > PHASE1_VERIFY_LIMIT) throw new ApiError(413, "LOOKBOOK_VIDEO_TOO_LARGE", "A source video exceeds the configured 50 MiB preservation limit.");
+      if (!normalizeCategoryPair(source.categoryId, source.subCategoryId, categoryMap)) throw new ApiError(409, "LOOKBOOK_CATEGORY_CHANGED", "A candidate video has an invalid category relationship.");
+      const urlKey = staticReferenceKey(source.videoUrl);
+      const mediaId = staticMediaId(urlKey, asset.sha256);
+      if (source.videoMediaId != null && source.videoMediaId !== mediaId) throw new ApiError(409, "LOOKBOOK_MEDIA_ID_MISMATCH", "A candidate source media reference does not match its verified file.");
+      const mapped = mapLookbook(source as Row & { id: string });
+      const lookbookData = { ...mapped, videoUrl: null, videoMediaId: mediaId };
+      staticVideos.push({ sourceIndex, source, sourceRef, sourcePath: source.videoUrl, mediaId, bytes: asset.bytes, mimeType: asset.mimeType, byteSize: asset.byteSize, sha256: asset.sha256, lookbookData, reusedAsset: false });
+    }
+    if (staticVideos.length !== 2) throw new ApiError(409, "LOOKBOOK_VIDEO_CANDIDATE_COUNT_MISMATCH", "Expected exactly two oversized Lookbook videos; no rows were changed.");
+    const duplicateLookbookIds = new Set(lookbookRows.filter((row) => staticVideos.some((item) => item.source.id === row.id)).map((row) => row.id).filter((id, _, all) => all.filter((value) => value === id).length > 1));
+    if (duplicateLookbookIds.size) throw new ApiError(409, "LOOKBOOK_DUPLICATE_SOURCE_ID", "A candidate Lookbook ID is duplicated in the backup.");
+    const occupiedLookbook = await this.prisma.lookbookEntry.findMany({ where: { id: { in: staticVideos.map((item) => item.source.id) } }, select: { id: true } });
+    if (occupiedLookbook.length) throw new ApiError(409, "LOOKBOOK_RECOVERY_CONFLICT", "A Phase 2 Lookbook ID already exists; existing entries will not be changed.");
+    const assets = await this.prisma.mediaAsset.findMany({ where: { id: { in: staticVideos.map((item) => item.mediaId) } }, select: { id: true, storageKey: true, byteSize: true, sha256: true, mimeType: true, isPublic: true, everPublic: true } });
+    for (const item of staticVideos) {
+      const existing = assets.find((asset: Row) => asset.id === item.mediaId);
+      if (!existing) continue;
+      if (existing.sha256 !== item.sha256 || Number(existing.byteSize) !== item.byteSize || existing.mimeType !== item.mimeType || existing.isPublic !== true || existing.everPublic !== true) throw new ApiError(409, "LOOKBOOK_MEDIA_RECOVERY_CONFLICT", "An existing media ID does not match the exact public source bytes.");
+      const storedBytes = await this.mediaStorage.get(existing.storageKey);
+      if (storedBytes.length !== item.byteSize || sha256(storedBytes) !== item.sha256) throw new ApiError(409, "LOOKBOOK_MEDIA_STORED_BYTES_MISMATCH", "An existing media object failed exact-byte verification.");
+      item.reusedAsset = true;
+    }
+
+    const quarantine: QuarantinePlanItem[] = [];
+    for (const { row, index } of legacyUnknown) {
+      if (!mediaIdPattern.test(String(row.id))) throw new ApiError(409, "QUARANTINE_SOURCE_ID_INVALID", "A quarantine source identifier is invalid.");
+      const reference = typeof row.url === "string" ? row.url : "";
+      const bytesInfo = reference ? await this.bytesForLegacyRow(row) : null;
+      const overLimit = Boolean(bytesInfo && bytesInfo.bytes.length > MAX_MEDIA_BYTES);
+      const bytesStatus: QuarantinePlanItem["bytesStatus"] = overLimit ? "overLimit" : bytesInfo ? "stored" : "unavailable";
+      const bytes = bytesStatus === "stored" ? bytesInfo!.bytes : null;
+      const sourceByteSize = bytesInfo?.bytes.length ?? null;
+      const sourceSha256 = bytesInfo ? sha256(bytesInfo.bytes) : null;
+      const filename = safeOriginalFilename(typeof row.filename === "string" ? row.filename : "legacy-media");
+      quarantine.push({
+        sourceIndex: index, source: { id: row.id, url: row.url, mimeType: row.mimeType }, sourceRef: `media-${String(index + 1).padStart(3, "0")}`, 
+        originalSourceId: row.id, filename, sourceReferenceKind: pathKind(reference), sourceReferenceHash: reference ? safeReferenceHash(reference) : null,
+        metadata: { ...decodeSourceMetadata(row), bytesStatusReason: overLimit ? "source-bytes-exceed-50-mib-cap" : bytesInfo ? null : "source-bytes-not-locally-available" },
+        usedIn: Array.isArray(row.usedIn) ? row.usedIn.filter((value: unknown): value is string => typeof value === "string") : [],
+        bytes, mimeType: bytesInfo?.mimeType ?? null, sha256: sourceSha256, byteSize: sourceByteSize, bytesStatus,
+        reason: overLimit ? "bytes-over-limit" : bytesInfo ? null : "bytes-unavailable",
+      });
+    }
+
+    const uniqueVideoBytes = new Map<string, VideoPlanItem>();
+    for (const item of staticVideos) if (!item.reusedAsset && !uniqueVideoBytes.has(item.mediaId)) uniqueVideoBytes.set(item.mediaId, item);
+    const totalBytes = [...uniqueVideoBytes.values()].reduce((sum, item) => sum + item.byteSize, 0) + quarantine.reduce((sum, item) => sum + (item.byteSize ?? 0), 0);
+    const budgetExceeded = totalBytes > MAX_PLAN_STATIC_BYTES;
+    const blockedByPerFileLimit = quarantine.some((item) => item.bytesStatus === "overLimit");
+    const canCommit = !budgetExceeded && !blockedByPerFileLimit;
+    const expiresAt = this.now().getTime() + MEDIA_RECOVERY_TTL_MS;
+    const token = canCommit ? this.issueToken(parsed.backupSha256, adminId, expiresAt) : "";
+    if (canCommit) {
+      const internal: PlanInternal = { backupSha256: parsed.backupSha256, adminId, token, expiresAt, videos: staticVideos, quarantine, totalBytes, budgetExceeded };
+      this.plans.set(parsed.backupSha256, internal);
+    }
+    return {
+      sourceBackupSha256: parsed.backupSha256,
+      recoveryStage: MEDIA_RECOVERY_STAGE,
+      expiresAt: canCommit ? new Date(expiresAt).toISOString() : null,
+      planToken: canCommit ? token : null,
+      confirmationPhrase: confirmationFor(parsed.backupSha256),
+      eligibleLookbookVideoCount: staticVideos.length,
+      quarantineRecordCount: quarantine.length,
+      totalPlanBytes: totalBytes,
+      aggregateLimitBytes: MAX_PLAN_STATIC_BYTES,
+      aggregateWithinLimit: !budgetExceeded,
+      canCommit,
+      blockedReason: budgetExceeded ? "aggregate-128-mib-budget-exceeded" : blockedByPerFileLimit ? "quarantine-file-exceeds-50-mib-per-file-limit" : null,
+      stagedStrategy: budgetExceeded ? [
+        { stage: "lookbook-video-preservation", reason: "Keep the existing 128 MiB cap and plan videos as their own bounded stage." },
+        { stage: "unknown-visibility-quarantine", reason: "Plan quarantine rows separately; keep unknown visibility and avoid public relations." },
+      ] : [],
+      items: [
+        ...staticVideos.map((item) => ({ sourceRef: item.sourceRef, kind: "lookbook-video", status: item.reusedAsset ? "verified-existing-public-asset" : "eligible", bytesAvailable: true, byteSize: item.byteSize, sha256: item.sha256 })),
+        ...quarantine.map((item) => ({ sourceRef: item.sourceRef, kind: "unknown-visibility-quarantine", filename: item.sourceRef, mimeType: item.mimeType, status: item.bytesStatus === "stored" ? "bytes-ready-for-quarantine" : item.bytesStatus === "overLimit" ? "bytes-available-over-limit" : "bytesUnavailable", bytesAvailable: item.bytesStatus !== "unavailable", byteSize: item.byteSize, sha256: item.sha256, usedInCount: item.usedIn.length })),
+      ],
+      noRawUrlsReturned: true,
+      noDatabaseWritesPerformed: true,
+      noLocalStorageChanged: true,
+    };
+  }
+
+  async commit(backupInput: unknown, adminId: string, planToken: string, confirmation: string): Promise<MediaRecoveryResult> {
+    const parsed = parseBrowserBackupForImport(backupInput);
+    const prior = await this.prisma.mediaRecoveryImport.findUnique({ where: { sourceBackupSha256_recoveryStage: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE } } });
+    if (prior) return { ...(prior.result as MediaRecoveryResult), alreadyCommitted: true };
+    const plan = this.plans.get(parsed.backupSha256);
+    if (!plan || plan.adminId !== adminId || !this.verifyToken(planToken, parsed.backupSha256, adminId) || plan.token !== planToken || plan.expiresAt <= this.now().getTime()) throw new ApiError(409, "MEDIA_RECOVERY_PLAN_EXPIRED", "A fresh Phase 2 media recovery plan is required.");
+    if (plan.budgetExceeded) throw new ApiError(413, "MEDIA_RECOVERY_BUDGET_EXCEEDED", "The aggregate media recovery plan exceeds the existing 128 MiB cap.");
+    if (plan.quarantine.some((item) => item.bytesStatus === "overLimit")) throw new ApiError(413, "MEDIA_RECOVERY_PER_FILE_LIMIT_EXCEEDED", "At least one quarantine source exceeds the existing 50 MiB per-file cap.");
+    if (confirmation !== confirmationFor(parsed.backupSha256)) throw new ApiError(409, "MEDIA_RECOVERY_CONFIRMATION_REQUIRED", "The exact displayed Phase 2 confirmation phrase is required.");
+    if (sha256(JSON.stringify(parsed.backup)) !== parsed.backupSha256) throw new PreviewInputError("BACKUP_TAMPERED");
+
+    const freshVideos: VideoPlanItem[] = [];
+    for (const item of plan.videos) {
+      const asset = await this.staticAssets.read(item.sourcePath);
+      if (!asset || asset.byteSize !== item.byteSize || asset.sha256 !== item.sha256 || asset.mimeType !== item.mimeType || !verifyMediaSignature(asset.bytes, asset.mimeType)) throw new ApiError(409, "MEDIA_RECOVERY_SOURCE_CHANGED", "A Lookbook video source changed after planning; no data was stored.");
+      freshVideos.push({ ...item, bytes: asset.bytes });
+    }
+    const freshQuarantine: QuarantinePlanItem[] = [];
+    for (const item of plan.quarantine) {
+      const reference = typeof item.source.url === "string" ? item.source.url : "";
+      const bytesInfo = reference ? await this.bytesForLegacyRow(item.source) : null;
+      if (item.bytesStatus === "stored" && (!bytesInfo || bytesInfo.bytes.length !== item.byteSize || sha256(bytesInfo.bytes) !== item.sha256)) throw new ApiError(409, "MEDIA_RECOVERY_SOURCE_CHANGED", "A quarantine source changed after planning; no data was stored.");
+      if (item.bytesStatus === "unavailable" && bytesInfo && bytesInfo.bytes.length <= MAX_MEDIA_BYTES) throw new ApiError(409, "MEDIA_RECOVERY_SOURCE_CHANGED", "A previously unavailable quarantine source changed after planning.");
+      freshQuarantine.push({ ...item, bytes: item.bytesStatus === "stored" ? bytesInfo!.bytes : null });
+    }
+
+    const objects: StoredObject[] = [];
+    let transactionCommitted = false;
+    const videoStored = new Map<string, StoredObject>();
+    const quarantineStored = new Map<string, StoredObject>();
+    try {
+      for (const item of freshVideos) {
+        if (item.reusedAsset || videoStored.has(item.mediaId)) continue;
+        const stored = await this.mediaStorage.put(item.bytes);
+        objects.push(stored);
+        if (stored.byteSize !== item.byteSize || stored.sha256 !== item.sha256 || sha256(item.bytes) !== stored.sha256) throw new ApiError(500, "MEDIA_RECOVERY_STORAGE_MISMATCH", "Stored video bytes failed exact size/SHA-256 verification.");
+        videoStored.set(item.mediaId, stored);
+      }
+      for (const item of freshQuarantine) if (item.bytes && !quarantineStored.has(item.sourceRef)) {
+        const stored = await this.mediaStorage.put(item.bytes);
+        objects.push(stored);
+        if (stored.byteSize !== item.byteSize || stored.sha256 !== item.sha256 || sha256(item.bytes) !== stored.sha256) throw new ApiError(500, "MEDIA_RECOVERY_STORAGE_MISMATCH", "Stored quarantine bytes failed exact size/SHA-256 verification.");
+        quarantineStored.set(item.sourceRef, stored);
+      }
+
+      const initialResult: MediaRecoveryResult = {
+        sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE,
+        preservedLookbookVideos: freshVideos.length, quarantinedRecords: freshQuarantine.length,
+        bytesStored: objects.reduce((sum, item) => sum + item.byteSize, 0), committedAt: this.now().toISOString(),
+        verification: { status: "pending", checksPassed: 0, checksTotal: 9, failedCheckGroups: [], verifiedAt: null },
+      };
+      await this.prisma.$transaction(async (tx) => {
+        const phase1 = await tx.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { id: true } });
+        if (!phase1) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "The Phase 1 ledger is required for Phase 2 recovery.");
+        const existingRecovery = await tx.mediaRecoveryImport.findUnique({ where: { sourceBackupSha256_recoveryStage: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE } } });
+        if (existingRecovery) throw new ApiError(409, "MEDIA_RECOVERY_ALREADY_COMMITTED", "This recovery stage already has a result.");
+
+        const categoryIds = [...new Set(freshVideos.flatMap((item) => [item.source.categoryId, item.source.subCategoryId]).filter((id): id is string => typeof id === "string"))];
+        for (const id of [...categoryIds].sort()) await tx.$queryRaw`SELECT "id" FROM "ServiceCategory" WHERE "id" = ${id} FOR UPDATE`;
+        const currentCategories = categoryIds.length ? await tx.serviceCategory.findMany({ where: { id: { in: categoryIds } }, select: { id: true, parentId: true } }) : [];
+        const categoryMap = new Map<string, Row>(currentCategories.map((row: Row) => [row.id, row]));
+        for (const item of freshVideos) if (!normalizeCategoryPair(item.source.categoryId, item.source.subCategoryId, categoryMap)) throw new ApiError(409, "LOOKBOOK_CATEGORY_CHANGED", "A Lookbook category relation changed after planning.");
+
+        for (const item of freshVideos) {
+          await tx.$queryRaw`SELECT "id" FROM "LookbookEntry" WHERE "id" = ${item.source.id} FOR UPDATE`;
+          if (await tx.lookbookEntry.findUnique({ where: { id: item.source.id }, select: { id: true } })) throw new ApiError(409, "LOOKBOOK_RECOVERY_CONFLICT", "A target Lookbook ID now exists; existing rows are never updated.");
+          await tx.$queryRaw`SELECT "id" FROM "MediaAsset" WHERE "id" = ${item.mediaId} FOR UPDATE`;
+          const existing = await tx.mediaAsset.findUnique({ where: { id: item.mediaId }, select: { id: true, storageKey: true, byteSize: true, sha256: true, mimeType: true, isPublic: true, everPublic: true } });
+          if (existing) {
+            if (existing.sha256 !== item.sha256 || Number(existing.byteSize) !== item.byteSize || existing.mimeType !== item.mimeType || existing.isPublic !== true || existing.everPublic !== true) throw new ApiError(409, "LOOKBOOK_MEDIA_RECOVERY_CONFLICT", "The existing media row no longer matches the verified public source.");
+            const storedBytes = await this.mediaStorage.get(existing.storageKey);
+            if (storedBytes.length !== item.byteSize || sha256(storedBytes) !== item.sha256) throw new ApiError(409, "LOOKBOOK_MEDIA_STORED_BYTES_MISMATCH", "Existing media bytes changed after planning.");
+          } else {
+            const stored = videoStored.get(item.mediaId);
+            if (!stored) throw new ApiError(500, "MEDIA_RECOVERY_STORAGE_MISSING", "A required video object was not stored.");
+            await tx.mediaAsset.create({ data: { id: item.mediaId, ...stored, originalName: safeOriginalFilename(item.sourcePath.split("/").at(-1) ?? "lookbook-video"), mimeType: item.mimeType, altText: "", isPublic: true, everPublic: true, createdAt: new Date(parsed.backup.metadata.exportedAt), uploadedByAdminId: adminId } });
+          }
+        }
+        const recovery = await tx.mediaRecoveryImport.create({ data: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE, adminId, status: "committed-pending-verification", result: initialResult } });
+        for (const item of freshVideos) {
+          await tx.lookbookEntry.create({ data: item.lookbookData });
+          await tx.mediaUsage.create({ data: { mediaId: item.mediaId, entityType: "lookbook", entityId: item.source.id, field: "video" } });
+        }
+        for (const item of freshQuarantine) {
+          const stored = quarantineStored.get(item.sourceRef);
+          await tx.quarantinedMediaAsset.create({ data: {
+            originalSourceId: item.originalSourceId, sourceBackupSha256: parsed.backupSha256, sourceOrdinal: item.sourceIndex + 1,
+            originalFilename: item.filename, mimeType: item.mimeType, byteSize: stored?.byteSize ?? (item.bytesStatus === "overLimit" ? item.byteSize : null), sha256: stored?.sha256 ?? (item.bytesStatus === "overLimit" ? item.sha256 : null),
+            storageKey: stored?.storageKey ?? null, sourceReferenceHash: item.sourceReferenceHash, sourceReferenceKind: item.sourceReferenceKind,
+            originalMetadata: item.metadata, legacyUsedIn: item.usedIn, visibilityStatus: "unknown", bytesStatus: stored ? "stored" : item.bytesStatus === "overLimit" ? "overLimit" : "unavailable", recoveryImportId: recovery.id,
+          } });
+        }
+      }, { maxWait: 5000, timeout: 60_000, isolationLevel: "Serializable" });
+      transactionCommitted = true;
+
+      const verification = await this.verifyCommitted(parsed.backupSha256, freshVideos, freshQuarantine);
+      const result: MediaRecoveryResult = { ...initialResult, verification };
+      await this.prisma.mediaRecoveryImport.update({ where: { sourceBackupSha256_recoveryStage: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE } }, data: { status: verification.status, result } });
+      this.plans.delete(parsed.backupSha256);
+      return result;
+    } catch (error) {
+      if (!transactionCommitted) await Promise.all(objects.map((stored) => this.mediaStorage.remove(stored.storageKey).catch(() => undefined)));
+      if (error instanceof ApiError || error instanceof PreviewInputError) throw error;
+      const raced = await this.prisma.mediaRecoveryImport.findUnique({ where: { sourceBackupSha256_recoveryStage: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE } } }).catch(() => null);
+      if (raced) return { ...(raced.result as MediaRecoveryResult), alreadyCommitted: true };
+      throw new ApiError(503, "MEDIA_RECOVERY_COMMIT_FAILED", "Media recovery failed; no untracked stored objects were retained.");
+    }
+  }
+
+  private async verifyCommitted(digest: string, videos: VideoPlanItem[], quarantine: QuarantinePlanItem[]): Promise<MediaRecoveryVerification> {
+    const checks: Array<[string, boolean]> = [];
+    const mediaIds = [...new Set(videos.map((item) => item.mediaId))];
+    const storedMedia = mediaIds.length ? await this.prisma.mediaAsset.findMany({ where: { id: { in: mediaIds } }, select: { id: true, storageKey: true, byteSize: true, sha256: true, mimeType: true, originalName: true, altText: true, isPublic: true, everPublic: true } }) : [];
+    const mediaMap = new Map<string, Row>(storedMedia.map((row: Row) => [row.id, row]));
+    let mediaBytesOkay = true;
+    for (const item of videos) {
+      const media = mediaMap.get(item.mediaId);
+      if (!media || Number(media.byteSize) !== item.byteSize || media.sha256 !== item.sha256 || media.mimeType !== item.mimeType || media.originalName !== safeOriginalFilename(item.sourcePath.split("/").at(-1) ?? "lookbook-video") || media.altText !== "" || media.isPublic !== true || media.everPublic !== true) { mediaBytesOkay = false; continue; }
+      const bytes = await this.mediaStorage.get(media.storageKey).catch(() => null);
+      if (!bytes || bytes.length !== item.byteSize || sha256(bytes) !== item.sha256) mediaBytesOkay = false;
+    }
+    checks.push(["lookbook-public-media-exact-bytes", mediaBytesOkay]);
+    const sourceIds = videos.map((item) => item.source.id);
+    const readLookbook = sourceIds.length ? await this.prisma.lookbookEntry.findMany({ where: { id: { in: sourceIds } }, select: { id: true, titleFa: true, titleEn: true, description: true, categoryId: true, subCategoryId: true, mediaType: true, imageUrl: true, beforeImageUrl: true, afterImageUrl: true, videoUrl: true, videoThumbnailUrl: true, imageMediaId: true, beforeMediaId: true, afterMediaId: true, thumbnailMediaId: true, videoMediaId: true, featured: true, isActive: true, sortOrder: true, createdAt: true } }) : [];
+    const lookbookMap = new Map<string, Row>(readLookbook.map((row: Row) => [row.id, row]));
+    const lookbookOkay = videos.every((item) => {
+      const row = lookbookMap.get(item.source.id), expected = item.lookbookData;
+      if (!row || row.videoMediaId !== item.mediaId || row.videoUrl !== null) return false;
+      return Object.entries(expected).every(([field, value]) => field === "createdAt"
+        ? value instanceof Date && row.createdAt instanceof Date && row.createdAt.getTime() === value.getTime()
+        : row[field] === value);
+    });
+    checks.push(["lookbook-source-fields-and-media-reference", lookbookOkay]);
+    const lookbookUsages = sourceIds.length ? await this.prisma.mediaUsage.findMany({ where: { entityType: "lookbook", entityId: { in: sourceIds }, field: "video" }, select: { mediaId: true, entityId: true, field: true } }) : [];
+    const usageOkay = lookbookUsages.length === videos.length && videos.every((item) => lookbookUsages.some((usage: Row) => usage.mediaId === item.mediaId && usage.entityId === item.source.id && usage.field === "video"));
+    checks.push(["lookbook-media-usage-relations", usageOkay]);
+    const quarantineRows = await this.prisma.quarantinedMediaAsset.findMany({ where: { sourceBackupSha256: digest }, select: { id: true, originalSourceId: true, sourceBackupSha256: true, sourceOrdinal: true, originalFilename: true, mimeType: true, byteSize: true, sha256: true, storageKey: true, originalMetadata: true, legacyUsedIn: true, visibilityStatus: true, bytesStatus: true, sourceReferenceHash: true, sourceReferenceKind: true } });
+    const quarantineOkay = quarantineRows.length === quarantine.length && quarantine.every((item) => {
+      const row = quarantineRows.find((entry: Row) => entry.sourceOrdinal === item.sourceIndex + 1);
+      return Boolean(row && row.originalSourceId === item.originalSourceId && row.sourceBackupSha256 === digest && row.originalFilename === item.filename && row.mimeType === item.mimeType && (item.byteSize == null ? row.byteSize == null : Number(row.byteSize) === item.byteSize) && row.sha256 === item.sha256 && row.sourceReferenceHash === item.sourceReferenceHash && row.sourceReferenceKind === item.sourceReferenceKind && JSON.stringify(row.originalMetadata) === JSON.stringify(item.metadata) && JSON.stringify(row.legacyUsedIn) === JSON.stringify(item.usedIn) && row.visibilityStatus === "unknown" && (item.bytesStatus === "stored" ? row.bytesStatus === "stored" && row.storageKey != null : row.bytesStatus === item.bytesStatus && row.storageKey == null));
+    });
+    checks.push(["quarantine-metadata-and-unknown-visibility", quarantineOkay]);
+    let quarantineBytesOkay = true;
+    for (const row of quarantineRows as Row[]) {
+      if (row.bytesStatus !== "stored") continue;
+      const bytes = await this.mediaStorage.get(row.storageKey).catch(() => null);
+      if (!bytes || bytes.length !== Number(row.byteSize) || sha256(bytes) !== row.sha256) quarantineBytesOkay = false;
+    }
+    checks.push(["quarantine-exact-stored-bytes", quarantineBytesOkay]);
+    const quarantineIds = quarantineRows.map((row: Row) => row.id);
+    const publicAssetRows = quarantineIds.length ? await this.prisma.mediaAsset.findMany({ where: { id: { in: quarantineIds } }, select: { id: true } }) : [];
+    const publicUsageRows = quarantineIds.length ? await this.prisma.mediaUsage.findMany({ where: { mediaId: { in: quarantineIds } }, select: { id: true } }) : [];
+    checks.push(["unknown-visibility-has-no-public-or-private-usage", publicAssetRows.length === 0 && publicUsageRows.length === 0]);
+    checks.push(["quarantine-cardinality-and-source-provenance", quarantineRows.length === 5 && quarantineRows.every((row: Row) => row.sourceBackupSha256 === digest)]);
+    checks.push(["lookbook-cardinality", readLookbook.length === 2]);
+    const ledger = await this.prisma.mediaRecoveryImport.findUnique({ where: { sourceBackupSha256_recoveryStage: { sourceBackupSha256: digest, recoveryStage: MEDIA_RECOVERY_STAGE } }, select: { sourceBackupSha256: true, recoveryStage: true } });
+    checks.push(["phase2-idempotency-ledger", ledger?.sourceBackupSha256 === digest && ledger.recoveryStage === MEDIA_RECOVERY_STAGE]);
+    const failed = checks.filter(([, passed]) => !passed).map(([name]) => name);
+    return { status: failed.length ? "pending" : "verified", checksPassed: checks.length - failed.length, checksTotal: checks.length, failedCheckGroups: failed, verifiedAt: failed.length ? null : this.now().toISOString() };
+  }
+
+  async listQuarantined(page = 1, pageSize = 50) {
+    const rows = await this.prisma.quarantinedMediaAsset.findMany({ orderBy: [{ createdAt: "desc" }, { sourceOrdinal: "asc" }], skip: (page - 1) * pageSize, take: pageSize, select: { id: true, sourceOrdinal: true, originalFilename: true, mimeType: true, byteSize: true, sha256: true, visibilityStatus: true, bytesStatus: true, sourceBackupSha256: true, createdAt: true, originalMetadata: true } });
+    const total = await this.prisma.quarantinedMediaAsset.count();
+    return { data: rows.map((row: Row) => ({ id: row.id, sourceRef: `media-${String(row.sourceOrdinal).padStart(3, "0")}`, filename: row.originalFilename, mimeType: row.mimeType, byteSize: row.byteSize == null ? null : Number(row.byteSize), sha256: row.sha256, visibilityStatus: "unknown" as const, bytesStatus: row.bytesStatus, bytesSaved: row.bytesStatus === "stored", sourceBackupSha256: row.sourceBackupSha256, createdAt: row.createdAt })), total, page, pageSize, cacheControl: "no-store" as const };
+  }
+
+  async quarantinedMediaForAdmin(id: string) {
+    const row = await this.prisma.quarantinedMediaAsset.findUnique({ where: { id }, select: { storageKey: true, mimeType: true, byteSize: true, sha256: true, bytesStatus: true } });
+    if (!row || row.bytesStatus !== "stored" || !row.storageKey) throw new ApiError(404, "QUARANTINED_MEDIA_NOT_FOUND", "Quarantined file not found.");
+    const bytes = await this.mediaStorage.get(row.storageKey);
+    if (bytes.length !== Number(row.byteSize) || sha256(bytes) !== row.sha256) throw new ApiError(503, "QUARANTINED_MEDIA_INTEGRITY_FAILED", "Quarantined bytes failed integrity verification.");
+    return { bytes, mimeType: row.mimeType && verifyMediaSignature(bytes, row.mimeType) ? row.mimeType : "application/octet-stream", byteSize: bytes.length };
+  }
+}
+

@@ -15,6 +15,10 @@ import { PersistentDataService } from "./services/persistentDataService.js";
 import { MAX_MEDIA_BYTES } from "./services/mediaStorageService.js";
 import { BROWSER_BACKUP_MAX_BYTES, BrowserBackupPreviewService, PreviewInputError } from "./services/browserBackupPreviewService.js";
 import { BrowserBackupImportService } from "./services/browserBackupImportService.js";
+import { BrowserBackupMediaRecoveryService } from "./services/browserBackupMediaRecoveryService.js";
+
+export const MAX_MEDIA_BASE64_BYTES = Math.ceil(MAX_MEDIA_BYTES / 3) * 4;
+export const MEDIA_UPLOAD_BODY_LIMIT = MAX_MEDIA_BASE64_BYTES + 16_384;
 
 const availabilityQuerySchema = {
   type: "object",
@@ -112,7 +116,7 @@ const customerPasswordSchema = { type: "object", additionalProperties: false, re
 const objectBodySchema = { type: "object", additionalProperties: true } as const;
 const reorderSchema = { type: "object", additionalProperties: false, required: ["orderedIds"], properties: { orderedIds: { type: "array", maxItems: 500, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 100 } } } } as const;
 const preferenceSchema = { type: "object", additionalProperties: false, required: ["value"], properties: { value: { type: "string", minLength: 1, maxLength: 20 } } } as const;
-const mediaUploadSchema = { type: "object", additionalProperties: false, required: ["filename", "mimeType", "contentBase64", "isPublic"], properties: { filename: { type: "string", minLength: 1, maxLength: 500 }, mimeType: { type: "string", maxLength: 100 }, contentBase64: { type: "string", minLength: 1, maxLength: Math.ceil(MAX_MEDIA_BYTES * 4 / 3) + 8 }, altText: { type: "string", maxLength: 500 }, isPublic: { type: "boolean" } } } as const;
+const mediaUploadSchema = { type: "object", additionalProperties: false, required: ["filename", "mimeType", "contentBase64", "isPublic"], properties: { filename: { type: "string", minLength: 1, maxLength: 500 }, mimeType: { type: "string", maxLength: 100 }, contentBase64: { type: "string", minLength: 1, maxLength: MAX_MEDIA_BASE64_BYTES }, altText: { type: "string", maxLength: 500 }, isPublic: { type: "boolean" } } } as const;
 const adminLoginSchema = {
   type: "object",
   additionalProperties: false,
@@ -143,6 +147,7 @@ export function buildApp(service: SalonService, options: {
   persistentData?: PersistentDataService;
   browserBackupPreview?: BrowserBackupPreviewService;
   browserBackupImporter?: BrowserBackupImportService;
+  browserBackupMediaRecovery?: BrowserBackupMediaRecoveryService;
   allowedCustomerOrigins?: string[];
   allowedAdminOrigins?: string[];
   production?: boolean;
@@ -289,6 +294,43 @@ export function buildApp(service: SalonService, options: {
       });
     }
 
+    if (options.browserBackupMediaRecovery) {
+      const recoveryPlanBodySchema = { type: "object", additionalProperties: false, required: ["backup"], properties: { backup: { type: "object" } } } as const;
+      const recoveryCommitBodySchema = { type: "object", additionalProperties: false, required: ["backup", "planToken", "confirmation"], properties: { backup: { type: "object" }, planToken: { type: "string", minLength: 20, maxLength: 2048 }, confirmation: { type: "string", minLength: 1, maxLength: 64 } } } as const;
+      const recoveryBodyLimit = BROWSER_BACKUP_MAX_BYTES + 16_384;
+      app.post("/api/admin/media-recovery/plan", { bodyLimit: recoveryBodyLimit, schema: { body: recoveryPlanBodySchema }, preHandler: requireCsrf }, async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        if (Buffer.byteLength(JSON.stringify(request.body), "utf8") > recoveryBodyLimit) return reply.code(413).send({ error: { code: "MEDIA_RECOVERY_TOO_LARGE", message: "The selected backup exceeds the Phase 2 planning limit." } });
+        try { return { data: await options.browserBackupMediaRecovery!.createPlan((request.body as any).backup, request.admin!.id) }; }
+        catch (error) {
+          if (error instanceof PreviewInputError) return reply.code(400).send({ error: { code: error.code, message: "The selected backup is invalid or its integrity could not be verified." } });
+          if (error instanceof ApiError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
+          return reply.code(503).send({ error: { code: "MEDIA_RECOVERY_PLAN_UNAVAILABLE", message: "The read-only recovery plan could not be created." } });
+        }
+      });
+      app.post("/api/admin/media-recovery/commit", { bodyLimit: recoveryBodyLimit, schema: { body: recoveryCommitBodySchema }, preHandler: requireCsrf }, async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        if (Buffer.byteLength(JSON.stringify(request.body), "utf8") > recoveryBodyLimit) return reply.code(413).send({ error: { code: "MEDIA_RECOVERY_TOO_LARGE", message: "The selected backup exceeds the Phase 2 commit limit." } });
+        try {
+          const body = request.body as { backup: unknown; planToken: string; confirmation: string };
+          return { data: await options.browserBackupMediaRecovery!.commit(body.backup, request.admin!.id, body.planToken, body.confirmation) };
+        } catch (error) {
+          if (error instanceof PreviewInputError) return reply.code(400).send({ error: { code: error.code, message: "The selected backup is invalid or its integrity could not be verified." } });
+          if (error instanceof ApiError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
+          return reply.code(503).send({ error: { code: "MEDIA_RECOVERY_COMMIT_FAILED", message: "Phase 2 media recovery did not complete." } });
+        }
+      });
+      app.get("/api/admin/quarantined-media", { schema: { querystring: pageQuerySchema }, preHandler: requireAdmin }, async (request, reply) => {
+        const query = request.query as any; reply.header("Cache-Control", "no-store");
+        return { data: await options.browserBackupMediaRecovery!.listQuarantined(query.page ?? 1, query.pageSize ?? 50) };
+      });
+      app.get<{ Params: { id: string } }>("/api/admin/quarantined-media/:id/content", { schema: { params: idParamsSchema }, preHandler: requireAdmin }, async (request, reply) => {
+        const file = await options.browserBackupMediaRecovery!.quarantinedMediaForAdmin(request.params.id);
+        reply.header("Cache-Control", "private, no-store").header("X-Content-Type-Options", "nosniff").header("Content-Length", file.byteSize).type(file.mimeType);
+        return reply.send(file.bytes);
+      });
+    }
+
     if (options.browserBackupPreview) {
       app.post("/api/admin/migration-preview", {
         bodyLimit: BROWSER_BACKUP_MAX_BYTES,
@@ -413,7 +455,7 @@ export function buildApp(service: SalonService, options: {
     app.post("/api/admin/notifications", { schema: { body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return reply.code(201).send({ data: await data.createNotification(request.body, request.admin!.id) }); });
     app.get("/api/admin/activity", { schema: { querystring: pageQuerySchema }, preHandler: requireAdmin }, async (request, reply) => { noStore(reply); const q = request.query as any; return await data.listActivity(q.page ?? 1, q.pageSize ?? 50); });
     app.get("/api/admin/media", { schema: { querystring: pageQuerySchema }, preHandler: requireAdmin }, async (request, reply) => { noStore(reply); const q = request.query as any; return await data.listMedia(q.page ?? 1, q.pageSize ?? 50); });
-    app.post("/api/admin/media", { bodyLimit: 35 * 1024 * 1024, schema: { body: mediaUploadSchema }, preHandler: requireAdminCsrf }, async (request, reply) => {
+    app.post("/api/admin/media", { bodyLimit: MEDIA_UPLOAD_BODY_LIMIT, schema: { body: mediaUploadSchema }, preHandler: requireAdminCsrf }, async (request, reply) => {
       const body = request.body as any;
       if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(body.contentBase64)) throw new ApiError(400, "INVALID_MEDIA_ENCODING", "contentBase64 must be canonical base64");
       const bytes = Buffer.from(body.contentBase64, "base64");

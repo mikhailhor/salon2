@@ -14,6 +14,7 @@ import { adminAuthRequest } from "@/lib/adminAuthApi";
 import { fromApiCategory, fromApiBooking, listAdminCategories, listAdminSpecialists, listAdminBookings, saveGlobalDeposit, listGlobalHolidays, fromApiSpecialist, toApiCategory, toApiHours } from "@/lib/adminManagementApi";
 import { exportCurrentBrowserData, type BrowserBackup } from "@/lib/browserDataExport";
 import BrowserMigrationPreview from "./BrowserMigrationPreview";
+import MediaRecoveryPanel from "./MediaRecoveryPanel";
 
 type Tab = "dashboard" | "categories" | "lookbook" | "bookings" | "customers" | "account" | "specialists" | "media" | "cms" | "finance" | "settings" | "audit" | "backup";
 
@@ -903,6 +904,7 @@ function MediaTab() {
   return (
     <div className="space-y-4">
       <h2 className="font-serif text-xl text-ivory">کتابخانه رسانه</h2>
+      <MediaRecoveryPanel />
       <div className="rounded-xl border border-white/10 bg-ink-2 p-4">
         <h4 className="text-sm font-bold text-ivory">آپلود تصویر</h4>
         <div className="mt-3 grid gap-2 md:grid-cols-3">
