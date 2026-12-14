@@ -3,9 +3,11 @@ import { ApiError } from "../domain/errors.js";
 import type { PrismaClientLike } from "../repositories/prismaTypes.js";
 import { BACKUP_KEYS, parseBrowserBackupForImport, PreviewInputError } from "./browserBackupPreviewService.js";
 import { MAX_MEDIA_BYTES, safeOriginalFilename, verifyMediaSignature, type LocalMediaStorageService, type StoredObject } from "./mediaStorageService.js";
-import { insertSettings, mapBooking, mapHero, mapHistory, mapLegacyActivity, mapLegacyService, mapLookbook, mapNotification, mapSection, mapSpecialist } from "./browserBackupImportMappings.js";
+import { insertSettingsParts, mapBooking, mapHero, mapHistory, mapLegacyActivity, mapLegacyService, mapLookbook, mapNotification, mapSection, mapSpecialist } from "./browserBackupImportMappings.js";
+import { PublicStaticAssetResolver, type ResolvedPublicAsset } from "./publicStaticAssetResolver.js";
 
 const PLAN_TTL_MS = 10 * 60 * 1000;
+const MAX_PLAN_STATIC_BYTES = 128 * 1024 * 1024;
 const entityKeys = ["categories", "services", "customers", "specialists", "bookings", "history", "lookbook", "media", "sections", "settings", "hero", "notifications", "audit"] as const;
 type Entity = typeof entityKeys[number];
 type Row = Record<string, any> & { id: string };
@@ -16,6 +18,7 @@ export type ImportResult = { backupSha256: string; imported: number; skipped: nu
 function count(): Counts { return { importable: 0, imported: 0, skipped: 0, conflicting: 0, unsupported: 0 }; }
 function validId(value: unknown): value is string { return typeof value === "string" && value.length >= 1 && value.length <= 200 && /^[A-Za-z0-9_-]+$/.test(value); }
 function safeText(value: unknown, max = 4000): value is string { return typeof value === "string" && value.length <= max; }
+function isObject(value: unknown): value is Record<string, any> { return typeof value === "object" && value !== null && !Array.isArray(value); }
 function strictDate(value: unknown): boolean { return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(`${value}T00:00:00.000Z`)) && new Date(`${value}T00:00:00.000Z`).toISOString().slice(0, 10) === value; }
 function strictDateTime(value: unknown): boolean { return typeof value === "string" && Number.isFinite(Date.parse(value)); }
 function dateOnly(value: string): Date { return new Date(`${value}T00:00:00.000Z`); }
@@ -42,6 +45,23 @@ function mediaIdFromStoredPath(value: unknown): string | null {
   const match = /^\/api\/(?:admin\/)?media\/([A-Za-z0-9_-]{1,200})(?:\/content)?$/.exec(value);
   return match?.[1] ?? null;
 }
+function isLocalPublicPath(value: unknown): value is string {
+  return typeof value === "string" && (value.startsWith("/") || value.startsWith("./")) && !value.startsWith("//") && !value.startsWith("/api/");
+}
+function staticMediaId(path: string, sha256: string): string {
+  return `public-${createHash("sha256").update(`${path}\n${sha256}`).digest("hex").slice(0, 40)}`;
+}
+function publicAssetKindMatches(field: string, mimeType: string): boolean {
+  const expectsVideo = field === "videoUrl" || field === "video";
+  return expectsVideo ? mimeType.startsWith("video/") : mimeType.startsWith("image/");
+}
+function assetErrorCode(value: unknown): string {
+  if (typeof value !== "string") return "asset-reference-missing";
+  if (/^https?:\/\//i.test(value) || value.startsWith("//")) return "external-url-not-fetched";
+  if (value.startsWith("data:")) return "data-url-not-accepted-for-public-path";
+  if (value.includes("..") || value.includes("\\") || value.includes("%2e")) return "unsafe-path-rejected";
+  return "public-file-missing-or-invalid";
+}
 function safeBundledImage(value: unknown): boolean { return value == null || value === "" || typeof value === "string" && value.length <= 2048 && /^\/images\/[A-Za-z0-9._/-]+$/.test(value) && !value.split("/").includes(".."); }
 function unique(rows: Row[], field: string) { const seen = new Set<string>(), duplicates = new Set<string>(); for (const row of rows) { const value = row[field]; if (typeof value !== "string" || !value) continue; if (seen.has(value)) duplicates.add(value); else seen.add(value); } return duplicates; }
 function parseClock(value: unknown): number | null { return minute(value); }
@@ -64,18 +84,19 @@ function historyMatchesBooking(history: Row, booking: any): boolean {
     && [booking.categoryId, booking.subCategoryId, booking.serviceId].includes(history.categoryId));
 }
 function sourceArrays(data: Record<string, unknown>) {
-  const rows = (key: string): Row[] => Array.isArray(data[key]) ? (data[key] as Row[]) : [];
-  const cms = data[BACKUP_KEYS.cmsContent] && typeof data[BACKUP_KEYS.cmsContent] === "object" ? data[BACKUP_KEYS.cmsContent] as Record<string, any> : {};
-  const mergedSections = [...rows(BACKUP_KEYS.sections), ...(Array.isArray(cms.sections) ? cms.sections as Row[] : [])];
+  const rows = (key: string): Row[] => Array.isArray(data[key]) ? (data[key] as unknown[]).map((row, index) => isObject(row) ? row as Row : { id: `invalid-${key}-${index}`, __invalidRecord: true } as Row) : [];
+  const cms = data[BACKUP_KEYS.cmsContent] && typeof data[BACKUP_KEYS.cmsContent] === "object" && !Array.isArray(data[BACKUP_KEYS.cmsContent]) ? data[BACKUP_KEYS.cmsContent] as Record<string, any> : {};
+  const cmsSections = Array.isArray(cms.sections) ? cms.sections.map((row: unknown, index: number) => isObject(row) ? row as Row : { id: `invalid-cms-section-${index}` } as Row) : [];
+  const mergedSections = [...rows(BACKUP_KEYS.sections), ...cmsSections];
   const seen = new Map<string, string>();
   const sections = mergedSections.filter((row) => { const key = typeof row.id === "string" ? `id:${row.id}` : `key:${String(row.key)}`; const serialized = JSON.stringify(row); if (seen.get(key) === serialized) return false; seen.set(key, serialized); return true; });
   const rawSettings = data[BACKUP_KEYS.settings];
   const cmsSettings = cms.settings;
-  const settings = rawSettings && typeof rawSettings === "object" ? [rawSettings as Row] : cmsSettings && typeof cmsSettings === "object" ? [cmsSettings as Row] : [];
+  const settings = isObject(rawSettings) ? [rawSettings as Row] : rawSettings !== undefined ? [{ __invalidSettingsSource: true } as unknown as Row] : isObject(cmsSettings) ? [cmsSettings as Row] : cmsSettings !== undefined ? [{ __invalidSettingsSource: true } as unknown as Row] : [];
   return {
     categories: rows(BACKUP_KEYS.categories), services: rows(BACKUP_KEYS.services), customers: rows(BACKUP_KEYS.customers), specialists: rows(BACKUP_KEYS.specialists), bookings: rows(BACKUP_KEYS.bookings),
     history: rows(BACKUP_KEYS.history), lookbook: rows(BACKUP_KEYS.lookbook), media: rows(BACKUP_KEYS.media), sections, settings,
-    hero: cms.hero && typeof cms.hero === "object" ? [cms.hero as Row] : [], notifications: rows(BACKUP_KEYS.notifications), audit: rows(BACKUP_KEYS.audit),
+    hero: isObject(cms.hero) ? [cms.hero as Row] : cms.hero !== undefined ? [{ __invalidHeroSource: true } as unknown as Row] : [], notifications: rows(BACKUP_KEYS.notifications), audit: rows(BACKUP_KEYS.audit),
     duplicateSectionConflict: mergedSections.some((row) => seen.get(typeof row.id === "string" ? `id:${row.id}` : `key:${String(row.key)}`) !== JSON.stringify(row)),
     duplicateSettingsConflict: Boolean(rawSettings && cmsSettings && JSON.stringify(rawSettings) !== JSON.stringify(cmsSettings)),
   };
@@ -118,7 +139,12 @@ function apiError(code: string, message: string, status = 409) { return new ApiE
 export class BrowserBackupImportService {
   private readonly key = randomBytes(32);
   private readonly plans = new Map<string, PlanInternal>();
-  constructor(private readonly prisma: PrismaClientLike, private readonly now: () => Date = () => new Date(), private readonly mediaStorage?: LocalMediaStorageService) {}
+  constructor(
+    private readonly prisma: PrismaClientLike,
+    private readonly now: () => Date = () => new Date(),
+    private readonly mediaStorage?: LocalMediaStorageService,
+    private readonly staticAssets: Pick<PublicStaticAssetResolver, "read"> = new PublicStaticAssetResolver(),
+  ) {}
 
   private issueToken(digest: string, adminId: string, expiry: number, fingerprint: string) {
     const payload = `${digest}\n${adminId}\n${expiry}\n${fingerprint}`;
@@ -139,6 +165,7 @@ export class BrowserBackupImportService {
     try { parsed = parseBrowserBackupForImport(input); }
     catch (error) { if (error instanceof PreviewInputError) throw error; throw new PreviewInputError("INVALID_BACKUP"); }
     const arrays = sourceArrays(parsed.data as Record<string, unknown>);
+    const reviewSourceRows = Object.fromEntries(entityKeys.map((entity) => [entity, [...arrays[entity]]])) as Record<Entity, Row[]>;
     const prior = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 } });
     const byEntity = Object.fromEntries(entityKeys.map((entity) => [entity, count()])) as Record<Entity, Counts>;
     if (prior) return { backupSha256: parsed.backupSha256, exportedAt: parsed.backup.metadata.exportedAt, byEntity, counts: byEntity, totals: safeTotals(byEntity), planToken: "", expiresAt: this.now().toISOString(), alreadyImported: true, existingResult: { ...(prior.result as ImportResult), alreadyImported: true } };
@@ -148,6 +175,13 @@ export class BrowserBackupImportService {
       const allowed = allowedKeys(entity);
       for (const row of rows) {
         const unsupported = Object.keys(row).filter((field) => !allowed.has(field));
+        if (unsupported.length && (entity === "categories" || entity === "specialists")) { accepted.push(row); continue; }
+        if (unsupported.length && entity === "settings") {
+          // Keep independently supported settings components; unknown values are discarded and never returned.
+          byEntity.settings.unsupported++;
+          accepted.push(Object.fromEntries(Object.entries(row).filter(([field]) => allowed.has(field))) as Row);
+          continue;
+        }
         if (unsupported.length) { byEntity[entity].unsupported++; continue; }
         // Legacy passwords are deliberately ignored; no credential value reaches the database.
         if (entity === "customers" && row.role !== undefined && row.role !== "customer") { byEntity.customers.unsupported++; continue; }
@@ -183,9 +217,11 @@ export class BrowserBackupImportService {
     const dbCategoryIds = new Set(dbCategoryById.keys()); const dbCategorySlugs = new Set(categoryDb.map((row: any) => row.slug));
     const structurallyValidCategories: Row[] = [];
     for (const row of categoryRows) {
+      // Preserve existing records first; incomplete source fields or image references do not change conflict classification.
+      if (validId(row.id) && (dbCategoryIds.has(row.id) || duplicateCategoryIds.has(row.id)) || typeof row.slug === "string" && (dbCategorySlugs.has(row.slug) || duplicateSlugs.has(row.slug))) { byEntity.categories.conflicting++; continue; }
+      if (Object.keys(row).some((key) => !allowedKeys("categories").has(key))) { byEntity.categories.unsupported++; continue; }
       if (!validId(row.id) || !safeText(row.slug, 80) || !/^[a-z0-9][a-z0-9_-]{1,79}$/.test(row.slug) || !safeText(row.nameFa, 120) || !row.nameFa || !safeText(row.nameEn, 120) || !row.nameEn) { byEntity.categories.skipped++; continue; }
       if (!safeBundledImage(row.image)) { byEntity.categories.unsupported++; continue; }
-      if (duplicateCategoryIds.has(row.id) || duplicateSlugs.has(row.slug) || dbCategoryIds.has(row.id) || dbCategorySlugs.has(row.slug)) { byEntity.categories.conflicting++; continue; }
       structurallyValidCategories.push(row);
     }
     const parentLookup = new Map(dbCategoryById);
@@ -226,9 +262,12 @@ export class BrowserBackupImportService {
     const specialistDbRows = specialistReferenceIds.length ? await (this.prisma as any).specialist.findMany({ where: { id: { in: specialistReferenceIds } }, select: { id: true } }) : [];
     const specialistIdsInDb = new Set<string>(specialistDbRows.map((row: any) => row.id));
     const specialistCandidates: Row[] = [];
+    const duplicateSpecialistIds = unique(specialistRows, "id");
     for (const row of specialistRows) {
+      // Existing IDs are preserved and classified as conflicts even if other source fields are incomplete.
+      if (validId(row.id) && (specialistIdsInDb.has(row.id) || duplicateSpecialistIds.has(row.id))) { byEntity.specialists.conflicting++; continue; }
+      if (Object.keys(row).some((key) => !allowedKeys("specialists").has(key))) { byEntity.specialists.unsupported++; continue; }
       if (!validId(row.id) || !safeText(row.name, 120) || !row.name.trim() || !safeText(row.nameEn ?? "", 120) || !safeText(row.role, 160) || !safeText(row.bio, 4000) || !safeBundledImage(row.image) || !safeText(row.image, 2048) || row.phone != null && !safeText(row.phone, 40) || !Array.isArray(row.categoryIds) || row.categoryIds.some((id: unknown) => !validId(id) || !sourceCategories.has(id) && !dbCategoryIds.has(id)) || new Set(row.categoryIds).size !== row.categoryIds.length || !Array.isArray(row.workingHours) || row.workingHours.length !== 7 || new Set(row.workingHours.map((hour: any) => hour.dayOfWeek)).size !== 7 || !row.workingHours.every(validWorkingHour) || row.daysOff !== undefined && (!Array.isArray(row.daysOff) || row.daysOff.some((date: unknown) => !strictDate(date)) || new Set(row.daysOff).size !== row.daysOff.length)) { byEntity.specialists.skipped++; continue; }
-      if (specialistIdsInDb.has(row.id) || unique(specialistRows, "id").has(row.id)) { byEntity.specialists.conflicting++; continue; }
       specialistCandidates.push(row);
     }
     candidates.specialists = specialistCandidates; byEntity.specialists.importable = specialistCandidates.length;
@@ -287,17 +326,27 @@ export class BrowserBackupImportService {
     byEntity.lookbook.importable = candidates.lookbook.length;
 
     const mediaRows = arrays.media, mediaDelegate = (this.prisma as any).mediaAsset;
+    const mediaDatabaseIds = new Set<string>();
     candidates.media = [];
     if (mediaRows.length && (!this.mediaStorage || !mediaDelegate)) byEntity.media.unsupported += mediaRows.length;
     else if (mediaRows.length) {
+      // Check occupied source IDs before inspecting references so conflicts are not mislabeled as path failures.
       const existing = await mediaDelegate.findMany({ where: { id: { in: mediaRows.map((row) => row.id).filter(validId) } }, select: { id: true } });
-      const occupied = new Set(existing.map((row: any) => row.id)); const duplicateMediaIds = unique(mediaRows, "id");
+      const occupied = new Set(existing.map((row: any) => row.id));
+      for (const id of occupied) if (typeof id === "string") mediaDatabaseIds.add(id);
+      const duplicateMediaIds = unique(mediaRows, "id");
       const allowed = allowedKeys("media");
       for (const row of mediaRows) {
-        const decoded = parseDataUrl(row.url);
-        if (!validId(row.id) || Object.keys(row).some((key) => !allowed.has(key)) || !safeText(row.filename, 180) || !safeText(row.altText, 500) || !strictDateTime(row.uploadedAt) || !Array.isArray(row.usedIn ?? []) || (row.usedIn ?? []).some((item: unknown) => !safeText(item, 1000)) || row.sizeLabel != null && !safeText(row.sizeLabel, 1000) || typeof row.isPublic !== "boolean" || typeof row.everPublic !== "boolean" || row.isPublic && !row.everPublic || !decoded || decoded.mimeType !== row.mimeType || decoded.bytes.length > MAX_MEDIA_BYTES || !verifyMediaSignature(decoded.bytes, decoded.mimeType)) { byEntity.media.unsupported++; continue; }
-        if (occupied.has(row.id) || duplicateMediaIds.has(row.id)) { byEntity.media.conflicting++; continue; }
-        candidates.media.push({ ...row, __bytes: decoded.bytes, __mimeType: decoded.mimeType });
+        if (validId(row.id) && (occupied.has(row.id) || duplicateMediaIds.has(row.id))) { byEntity.media.conflicting++; continue; }
+        let decoded = parseDataUrl(row.url);
+        let localAsset: ResolvedPublicAsset | null = null;
+        if (!decoded && isLocalPublicPath(row.url)) {
+          localAsset = await this.staticAssets.read(row.url);
+          if (localAsset && typeof row.isPublic === "boolean" && typeof row.everPublic === "boolean" && row.isPublic === true && row.everPublic === true) decoded = { bytes: localAsset.bytes, mimeType: localAsset.mimeType };
+        }
+        if (!validId(row.id) || Object.keys(row).some((key) => !allowed.has(key)) || !safeText(row.filename || localAsset?.filename, 180) || !safeText(row.altText ?? "", 500) || row.uploadedAt != null && !strictDateTime(row.uploadedAt) || !Array.isArray(row.usedIn ?? []) || (row.usedIn ?? []).some((item: unknown) => !safeText(item, 1000)) || row.sizeLabel != null && !safeText(row.sizeLabel, 1000) || typeof row.isPublic !== "boolean" || typeof row.everPublic !== "boolean" || row.isPublic && !row.everPublic || !decoded || row.mimeType != null && decoded.mimeType !== row.mimeType || decoded.bytes.length > MAX_MEDIA_BYTES || !verifyMediaSignature(decoded.bytes, decoded.mimeType)) { byEntity.media.unsupported++; continue; }
+        if (localAsset && (row.isPublic !== true || row.everPublic !== true)) { byEntity.media.unsupported++; continue; }
+        candidates.media.push({ ...row, filename: row.filename || localAsset?.filename || "uploaded-asset", uploadedAt: row.uploadedAt ?? parsed.backup.metadata.exportedAt, __bytes: decoded.bytes, __mimeType: decoded.mimeType, ...(localAsset ? { __staticAsset: true, __sourcePath: row.url, __sha256: localAsset.sha256 } : {}) });
       }
     }
     byEntity.media.importable = candidates.media.length;
@@ -316,16 +365,147 @@ export class BrowserBackupImportService {
     }
     byEntity.sections.importable = candidates.sections.length;
 
+    const settingsBreakdown: Record<string, { source: number; importable: number; conflicting: number; unsupported: number; skipped: number; reasonCodes: string[] }> = Object.fromEntries(["siteConfiguration", "phones", "socialLinks", "salonSettings", "holidays"].map((key) => [key, { source: 0, importable: 0, conflicting: 0, unsupported: 0, skipped: 0, reasonCodes: [] }]));
+    const settingsRecordReviews: Array<{ sourceRef: string; entity: "settings"; status: "importable" | "conflicting" | "unsupported" | "skipped"; reasonCode: string; fields: string[] }> = [];
     const settingsSource = arrays.settings[0];
-    if (arrays.duplicateSettingsConflict) { byEntity.settings.conflicting++; }
-    else if (settingsSource && Object.keys(settingsSource).length) {
-      const config = await (this.prisma as any).siteConfiguration.findUnique({ where: { id: "site" } });
-      const salon = await (this.prisma as any).salonSettings.findUnique({ where: { id: "salon" } });
-      const incomingHolidays = Array.isArray(settingsSource.holidays) ? settingsSource.holidays.map(dateOnly) : [];
-      const occupiedHolidays = incomingHolidays.length ? await (this.prisma as any).holiday.findMany({ where: { date: { in: incomingHolidays } }, select: { date: true } }) : [];
-      if (config || salon || occupiedHolidays.length) byEntity.settings.conflicting++;
-      else if (!isValidSettings(settingsSource)) byEntity.settings.unsupported++;
-      else { candidates.settings = [settingsSource]; byEntity.settings.importable = 1; }
+    if (arrays.duplicateSettingsConflict) {
+      byEntity.settings.conflicting++;
+      for (const component of Object.values(settingsBreakdown)) { component.source = 1; component.conflicting = 1; component.reasonCodes.push("duplicate-source-settings-disagree"); }
+    } else if (settingsSource && Object.keys(settingsSource).length) {
+      const configDelegate = (this.prisma as any).siteConfiguration;
+      const [config, salon] = await Promise.all([
+        configDelegate.findUnique({ where: { id: "site" } }),
+        (this.prisma as any).salonSettings.findUnique({ where: { id: "salon" } }),
+      ]);
+      const siteKeys = ["brandName", "brandShort", "tagline", "statement", "city", "location", "locationShort", "whatsapp", "whatsappDisplay", "mapsQuery", "currency", "workingHoursNote", "seoTitle", "seoDescription"];
+      const siteSource = Object.fromEntries(siteKeys.filter((key) => Object.hasOwn(settingsSource, key)).map((key) => [key, settingsSource[key]]));
+      const siteFieldsPresent = Object.keys(siteSource).length > 0;
+      const siteInvalidFields = Object.keys(siteSource).filter((key) => !safeText(siteSource[key], 10_000));
+      const siteData = Object.fromEntries(siteKeys.map((key) => [key, siteSource[key] ?? (key === "currency" ? "TOMAN" : "")]));
+      let createSite = false;
+      const phonePropertyPresent = Object.hasOwn(settingsSource, "phones");
+      const socialPropertyPresent = Object.hasOwn(settingsSource, "socialLinks");
+      const holidayPropertyPresent = Object.hasOwn(settingsSource, "holidays");
+      const phoneSource = Array.isArray(settingsSource.phones) ? settingsSource.phones : [];
+      const socialSource = Array.isArray(settingsSource.socialLinks) ? settingsSource.socialLinks : [];
+      const holidaySource = Array.isArray(settingsSource.holidays) ? settingsSource.holidays : [];
+      const phoneDb = (this.prisma as any).sitePhone;
+      const socialDb = (this.prisma as any).siteSocialLink;
+      const [existingPhones, existingSocials] = await Promise.all([
+        config && phoneDb ? phoneDb.findMany({ where: { siteConfigurationId: "site" } }) : Promise.resolve([]),
+        config && socialDb ? socialDb.findMany({ where: { siteConfigurationId: "site" } }) : Promise.resolve([]),
+      ]);
+      const phoneList = Array.isArray(existingPhones) ? existingPhones : [];
+      const socialList = Array.isArray(existingSocials) ? existingSocials : [];
+      const phoneKey = (row: any) => JSON.stringify([row.label, row.value, row.telephone ?? row.tel, row.whatsapp ?? row.wa ?? null]);
+      const socialKey = (row: any) => JSON.stringify([row.platform, row.url, row.icon]);
+      const phoneSeen = new Set<string>(), socialSeen = new Set<string>();
+      const phoneCandidates: Array<{ label: string; value: string; telephone: string; whatsapp: string | null; sortOrder: number }> = [];
+      const socialCandidates: Array<{ platform: string; url: string; icon: string; sortOrder: number }> = [];
+      const existingPhoneKeys = new Set(phoneList.map(phoneKey));
+      const existingSocialKeys = new Set(socialList.map(socialKey));
+      const phoneOrderStart = Math.max(-1, ...phoneList.map((phone: any) => Number.isInteger(phone.sortOrder) ? phone.sortOrder : -1)) + 1;
+      const socialOrderStart = Math.max(-1, ...socialList.map((link: any) => Number.isInteger(link.sortOrder) ? link.sortOrder : -1)) + 1;
+
+      settingsBreakdown.siteConfiguration.source = Number(siteFieldsPresent);
+      if (siteFieldsPresent && config) { settingsBreakdown.siteConfiguration.conflicting++; settingsBreakdown.siteConfiguration.reasonCodes.push("site-configuration-exists-preserved"); }
+      else if (siteFieldsPresent && siteInvalidFields.length) { settingsBreakdown.siteConfiguration.unsupported++; settingsBreakdown.siteConfiguration.reasonCodes.push("invalid-site-field-types"); }
+      else if (siteFieldsPresent) createSite = true;
+
+      settingsBreakdown.phones.source = phonePropertyPresent ? (Array.isArray(settingsSource.phones) ? phoneSource.length : 1) : 0;
+      if (phonePropertyPresent && !Array.isArray(settingsSource.phones)) { settingsBreakdown.phones.unsupported++; settingsBreakdown.phones.reasonCodes.push("phones-not-an-array"); }
+      for (const phone of phoneSource) {
+        const valid = phone && safeText(phone.label, 500) && safeText(phone.value, 500) && safeText(phone.tel, 500) && (phone.wa === undefined || safeText(phone.wa, 500)) && Object.keys(phone).every((key) => ["label", "value", "tel", "wa"].includes(key));
+        if (!valid) { settingsBreakdown.phones.unsupported++; continue; }
+        const key = phoneKey(phone);
+        if (existingPhoneKeys.has(key) || phoneSeen.has(key)) { settingsBreakdown.phones.conflicting++; continue; }
+        phoneSeen.add(key);
+        phoneCandidates.push({ label: phone.label, value: phone.value, telephone: phone.tel, whatsapp: phone.wa ?? null, sortOrder: phoneOrderStart + phoneCandidates.length });
+      }
+      settingsBreakdown.socialLinks.source = socialPropertyPresent ? (Array.isArray(settingsSource.socialLinks) ? socialSource.length : 1) : 0;
+      if (socialPropertyPresent && !Array.isArray(settingsSource.socialLinks)) { settingsBreakdown.socialLinks.unsupported++; settingsBreakdown.socialLinks.reasonCodes.push("social-links-not-an-array"); }
+      for (const link of socialSource) {
+        const valid = link && safeText(link.platform, 200) && safeText(link.url, 2048) && safeText(link.icon, 200) && Object.keys(link).every((key) => ["platform", "url", "icon"].includes(key));
+        if (!valid) { settingsBreakdown.socialLinks.unsupported++; continue; }
+        const key = socialKey(link);
+        if (existingSocialKeys.has(key) || socialSeen.has(key)) { settingsBreakdown.socialLinks.conflicting++; continue; }
+        socialSeen.add(key);
+        socialCandidates.push({ platform: link.platform, url: link.url, icon: link.icon, sortOrder: socialOrderStart + socialCandidates.length });
+      }
+      const depositPresent = ["depositGlobalEnabled", "depositGlobalType", "depositGlobalValue"].some((key) => Object.hasOwn(settingsSource, key));
+      settingsBreakdown.salonSettings.source = Number(depositPresent);
+      let salonCandidate: { depositGlobalEnabled: boolean; depositGlobalType: "fixed" | "percent"; depositGlobalValue: number } | null = null;
+      if (depositPresent && salon) { settingsBreakdown.salonSettings.conflicting++; settingsBreakdown.salonSettings.reasonCodes.push("salon-settings-exists-preserved"); }
+      else if (depositPresent && (settingsSource.depositGlobalEnabled !== undefined && typeof settingsSource.depositGlobalEnabled !== "boolean" || settingsSource.depositGlobalType !== undefined && !["fixed", "percent"].includes(settingsSource.depositGlobalType) || settingsSource.depositGlobalValue !== undefined && (!Number.isSafeInteger(settingsSource.depositGlobalValue) || settingsSource.depositGlobalValue < 0))) {
+        settingsBreakdown.salonSettings.unsupported++; settingsBreakdown.salonSettings.reasonCodes.push("invalid-deposit-fields");
+      } else if (depositPresent) salonCandidate = { depositGlobalEnabled: settingsSource.depositGlobalEnabled ?? false, depositGlobalType: settingsSource.depositGlobalType ?? "percent", depositGlobalValue: settingsSource.depositGlobalValue ?? 0 };
+
+      const holidayDates = holidaySource.filter((date: unknown): date is string => strictDate(date));
+      settingsBreakdown.holidays.source = holidayPropertyPresent ? (Array.isArray(settingsSource.holidays) ? holidaySource.length : 1) : 0;
+      settingsBreakdown.holidays.unsupported += Array.isArray(settingsSource.holidays) ? holidaySource.length - holidayDates.length : Number(holidayPropertyPresent);
+      if (holidayPropertyPresent && !Array.isArray(settingsSource.holidays)) settingsBreakdown.holidays.reasonCodes.push("holidays-not-an-array");
+      const uniqueHolidayDates = [...new Set(holidayDates)];
+      const duplicateHolidayCount = holidayDates.length - uniqueHolidayDates.length;
+      const incomingDates = uniqueHolidayDates.map(dateOnly);
+      const existingHolidayRows = incomingDates.length ? await (this.prisma as any).holiday.findMany({ where: { date: { in: incomingDates } }, select: { date: true } }) : [];
+      const holidayDateKey = (date: any) => date instanceof Date ? date.toISOString().slice(0, 10) : String(date).slice(0, 10);
+      const existingHolidayDates = new Set(existingHolidayRows.map((row: any) => holidayDateKey(row.date)));
+      const holidayCandidates = uniqueHolidayDates.filter((date) => !existingHolidayDates.has(date));
+      settingsBreakdown.holidays.conflicting += uniqueHolidayDates.filter((date) => existingHolidayDates.has(date)).length + duplicateHolidayCount;
+      if (duplicateHolidayCount) settingsBreakdown.holidays.reasonCodes.push("duplicate-source-holiday-date");
+      if (existingHolidayDates.size) settingsBreakdown.holidays.reasonCodes.push("holiday-already-exists-preserved");
+
+      const needsSiteParent = phoneCandidates.length > 0 || socialCandidates.length > 0;
+      if (!config && !createSite && needsSiteParent && siteInvalidFields.length === 0) createSite = true;
+      if (needsSiteParent && !config && !siteFieldsPresent) settingsBreakdown.siteConfiguration.source = 1;
+      if (createSite && siteInvalidFields.length) {
+        // Preserve valid independent children by creating only the empty parent row they require.
+        settingsBreakdown.siteConfiguration.unsupported++;
+        settingsBreakdown.siteConfiguration.reasonCodes.push("invalid-site-values-omitted");
+      }
+      const siteToCreate = createSite ? siteInvalidFields.length ? Object.fromEntries(siteKeys.map((key) => [key, key === "currency" ? "TOMAN" : ""])) : siteData : {};
+      const parts = { createSite, site: siteToCreate, phones: phoneCandidates, socialLinks: socialCandidates, salon: salonCandidate, holidays: holidayCandidates };
+      const record = (reasonCode: string, status: "importable" | "conflicting" | "unsupported" | "skipped", fields: string[] = []) => settingsRecordReviews.push({ sourceRef: `settings-part-${String(settingsRecordReviews.length + 1).padStart(4, "0")}`, entity: "settings", status, reasonCode, fields });
+      for (const field of siteInvalidFields) record("invalid-site-field", "unsupported", [field]);
+      const reviewPhoneSeen = new Set<string>();
+      const reviewSocialSeen = new Set<string>();
+      for (const phone of phoneSource) {
+        const valid = isObject(phone) && safeText(phone.label, 500) && safeText(phone.value, 500) && safeText(phone.tel, 500) && (phone.wa === undefined || safeText(phone.wa, 500)) && Object.keys(phone).every((key) => ["label", "value", "tel", "wa"].includes(key));
+        const fields = isObject(phone) ? Object.keys(phone).filter((key) => !["label", "value", "tel", "wa"].includes(key) || !safeText(phone[key], 500)) : ["phones"];
+        if (!valid) record("invalid-phone-fields", "unsupported", fields.length ? fields : ["phones"]);
+        else { const key = phoneKey(phone); record(existingPhoneKeys.has(key) || reviewPhoneSeen.has(key) ? "phone-already-exists-or-duplicates" : "phone-will-insert", existingPhoneKeys.has(key) || reviewPhoneSeen.has(key) ? "conflicting" : "importable"); reviewPhoneSeen.add(key); }
+      }
+      for (const link of socialSource) {
+        const valid = isObject(link) && safeText(link.platform, 200) && safeText(link.url, 2048) && safeText(link.icon, 200) && Object.keys(link).every((key) => ["platform", "url", "icon"].includes(key));
+        const fields = isObject(link) ? Object.keys(link).filter((key) => !["platform", "url", "icon"].includes(key) || !safeText(link[key], key === "url" ? 2048 : 200)) : ["socialLinks"];
+        if (!valid) record("invalid-social-link-fields", "unsupported", fields.length ? fields : ["socialLinks"]);
+        else { const key = socialKey(link); record(existingSocialKeys.has(key) || reviewSocialSeen.has(key) ? "social-link-already-exists-or-duplicates" : "social-link-will-insert", existingSocialKeys.has(key) || reviewSocialSeen.has(key) ? "conflicting" : "importable"); reviewSocialSeen.add(key); }
+      }
+      if (config && siteFieldsPresent) record("site-configuration-exists-preserved", "conflicting");
+      else if (createSite && siteFieldsPresent && siteInvalidFields.length === 0) record("site-configuration-will-insert", "importable");
+      if (depositPresent && salon) record("salon-settings-exists-preserved", "conflicting");
+      else if (depositPresent && !salonCandidate) record("invalid-deposit-fields", "unsupported", ["depositGlobalEnabled", "depositGlobalType", "depositGlobalValue"]);
+      else if (salonCandidate) record("salon-settings-will-insert", "importable");
+      const reviewHolidaySeen = new Set<string>();
+      for (const date of holidayDates) {
+        if (reviewHolidaySeen.has(date)) record("duplicate-source-holiday-date", "conflicting", ["holidays"]);
+        else if (existingHolidayDates.has(date)) record("holiday-already-exists-preserved", "conflicting", ["holidays"]);
+        else record("holiday-will-insert", "importable");
+        reviewHolidaySeen.add(date);
+      }
+      if (holidayPropertyPresent && !Array.isArray(settingsSource.holidays)) record("holidays-not-an-array", "unsupported", ["holidays"]);
+      for (const date of Array.isArray(settingsSource.holidays) ? settingsSource.holidays : []) if (!strictDate(date)) record("invalid-holiday-date", "unsupported", ["holidays"]);
+      if (phonePropertyPresent && !Array.isArray(settingsSource.phones)) record("phones-not-an-array", "unsupported", ["phones"]);
+      if (socialPropertyPresent && !Array.isArray(settingsSource.socialLinks)) record("social-links-not-an-array", "unsupported", ["socialLinks"]);
+      settingsBreakdown.siteConfiguration.importable = Number(createSite && (siteFieldsPresent || needsSiteParent));
+      settingsBreakdown.phones.importable = phoneCandidates.length;
+      settingsBreakdown.socialLinks.importable = socialCandidates.length;
+      settingsBreakdown.salonSettings.importable = Number(Boolean(salonCandidate));
+      settingsBreakdown.holidays.importable = holidayCandidates.length;
+      const settingsImportable = settingsBreakdown.siteConfiguration.importable + settingsBreakdown.phones.importable + settingsBreakdown.socialLinks.importable + settingsBreakdown.salonSettings.importable + settingsBreakdown.holidays.importable;
+      byEntity.settings.conflicting += Object.values(settingsBreakdown).reduce((sum, item) => sum + item.conflicting, 0);
+      byEntity.settings.unsupported += Object.values(settingsBreakdown).reduce((sum, item) => sum + item.unsupported, 0);
+      if (settingsImportable > 0) { candidates.settings = [{ __parts: parts } as unknown as Row]; byEntity.settings.importable = settingsImportable; }
     }
 
     if (arrays.hero.length) {
@@ -354,7 +534,7 @@ export class BrowserBackupImportService {
     }
     byEntity.audit.importable = candidates.audit.length;
 
-    // Link media only via exact identifiers. A URL is not a byte transfer or an inferred relationship.
+    // Resolve only static public files that are referenced by public-facing entities. No fetch/network path exists here.
     const descriptors = [
       ["history", "beforeImage", "beforeMediaId", "private"], ["history", "afterImage", "afterMediaId", "private"],
       ["lookbook", "image", "imageMediaId", "public"], ["lookbook", "beforeImage", "beforeMediaId", "public"], ["lookbook", "afterImage", "afterMediaId", "public"], ["lookbook", "videoUrl", "videoMediaId", "public"], ["lookbook", "videoThumbnail", "thumbnailMediaId", "public"],
@@ -362,37 +542,243 @@ export class BrowserBackupImportService {
     ] as const;
     const entityRows: Array<{ entity: "history" | "lookbook" | "sections" | "hero"; row: Row }> = [];
     for (const entity of ["history", "lookbook", "sections", "hero"] as const) for (const row of candidates[entity] ?? []) entityRows.push({ entity, row });
-    const referenced = new Set<string>();
-    for (const { entity, row } of entityRows) for (const [kind, , idKey] of descriptors) if (kind === entity && validId(row[idKey])) referenced.add(row[idKey]);
     const importedMedia = new Map<string, Row>((candidates.media ?? []).map((row) => [row.id, row]));
+    const localSourceMedia = new Map<string, Row>();
+    for (const row of candidates.media ?? []) if (typeof row.__sourcePath === "string") localSourceMedia.set(row.__sourcePath, row);
+    const generatedStatic = new Map<string, Row>();
+    const staticExistingCandidates: Row[] = [];
+    const failedRows = new Map<string, Set<Row>>();
+    const staticFailureReasons = new Map<Row, string>();
+    const staticReadCache = new Map<string, Promise<ResolvedPublicAsset | null>>();
+    const staticBudgetRejected = new Set<string>();
+    let staticBytesPlanned = 0;
+    const readStaticOnce = (path: string) => {
+      let pending = staticReadCache.get(path);
+      if (!pending) {
+        pending = this.staticAssets.read(path).then((asset) => {
+          if (!asset) return null;
+          if (staticBytesPlanned + asset.byteSize > MAX_PLAN_STATIC_BYTES) { staticBudgetRejected.add(path); return null; }
+          staticBytesPlanned += asset.byteSize;
+          return asset;
+        });
+        staticReadCache.set(path, pending);
+      }
+      return pending;
+    };
+    for (const { entity, row } of entityRows) {
+      let failed = false;
+      let failureReason = "media-reference-or-policy-invalid";
+      for (const [kind, urlKey, idKey, visibility] of descriptors) if (kind === entity) {
+        const url = row[urlKey];
+        const pathId = mediaIdFromStoredPath(url);
+        let id = row[idKey] ?? pathId;
+        if (row[idKey] != null && !validId(row[idKey]) || pathId && row[idKey] != null && pathId !== row[idKey]) { failureReason = "invalid-or-mismatched-media-id"; failed = true; break; }
+        if (url != null && url !== "" && isLocalPublicPath(url)) {
+          // A public-directory file is intrinsically public. It can only serve Lookbook/CMS/Hero, never private history.
+          if (visibility !== "public") { failureReason = "public-static-file-not-private-history-media"; failed = true; break; }
+          const asset = await readStaticOnce(url);
+          if (!asset) { failureReason = staticBudgetRejected.has(url) ? "static-plan-total-byte-budget-exceeded" : "public-file-missing-invalid-or-too-large"; failed = true; break; }
+          if (!publicAssetKindMatches(urlKey, asset.mimeType)) { failureReason = "file-signature-does-not-match-media-field"; failed = true; break; }
+          if (!this.mediaStorage || !mediaDelegate) { failureReason = "persistent-media-storage-unavailable"; failed = true; break; }
+          const sourceMedia = localSourceMedia.get(url);
+          const expectedId = sourceMedia?.id ?? staticMediaId(url, asset.sha256);
+          if (id && id !== expectedId) { failureReason = "static-file-media-id-mismatch"; failed = true; break; }
+          id = expectedId;
+          const explicitImported = importedMedia.get(id);
+          if (explicitImported) {
+            const explicitBytes = explicitImported.__bytes as Buffer | undefined;
+            const explicitSha = typeof explicitImported.__sha256 === "string" ? explicitImported.__sha256 : explicitBytes ? createHash("sha256").update(explicitBytes).digest("hex") : null;
+            if (explicitSha !== asset.sha256 || explicitImported.__mimeType !== asset.mimeType || explicitImported.isPublic !== true || explicitImported.everPublic !== true) { failureReason = "static-file-source-media-content-or-policy-mismatch"; failed = true; break; }
+          }
+          row[idKey] = id;
+          row[urlKey] = null;
+          if (!importedMedia.has(id)) {
+            const generated = generatedStatic.get(id);
+            if (generated) {
+              if (generated.__sha256 !== asset.sha256 || generated.__mimeType !== asset.mimeType) { failureReason = "static-file-source-media-content-mismatch"; failed = true; break; }
+            } else if (sourceMedia) {
+              if (sourceMedia.__sha256 !== asset.sha256 || sourceMedia.__mimeType !== asset.mimeType || sourceMedia.isPublic !== true || sourceMedia.everPublic !== true) { failureReason = "static-file-source-media-content-or-policy-mismatch"; failed = true; break; }
+              generatedStatic.set(id, sourceMedia);
+            } else {
+              const generatedRow: Row = { id, filename: asset.filename, altText: "", mimeType: asset.mimeType, uploadedAt: parsed.backup.metadata.exportedAt, usedIn: [], isPublic: true, everPublic: true, __bytes: asset.bytes, __mimeType: asset.mimeType, __sha256: asset.sha256, __sourcePath: url, __staticAsset: true };
+              generatedStatic.set(id, generatedRow);
+              staticExistingCandidates.push(generatedRow);
+            }
+          }
+        } else if (url != null && url !== "") {
+          // URL-only/external values are never fetched; only an exact existing/imported media ID may replace them.
+          const exactApiId = mediaIdFromStoredPath(url);
+          if (!exactApiId || id !== exactApiId) { failureReason = /^https?:\/\//i.test(url) || url.startsWith("//") ? "external-url-not-fetched" : assetErrorCode(url); failed = true; break; }
+          id = exactApiId;
+          row[urlKey] = null;
+        }
+        if (!id) continue;
+        const asset = importedMedia.get(id) ?? generatedStatic.get(id);
+        const existing = asset ?? null;
+        if (visibility === "public") {
+          if (existing ? existing.isPublic !== true || existing.everPublic !== true : false) { failureReason = "media-not-explicitly-public-and-ever-public"; failed = true; break; }
+        } else if (existing ? existing.isPublic !== false || existing.everPublic !== false : true) { failureReason = "private-media-not-explicitly-private-or-missing"; failed = true; break; }
+        row[idKey] = id;
+        row[urlKey] = null;
+      }
+      if (failed) {
+        staticFailureReasons.set(row, failureReason);
+        if (!failedRows.has(entity)) failedRows.set(entity, new Set());
+        failedRows.get(entity)!.add(row);
+      }
+    }
+    if (staticExistingCandidates.length && mediaDelegate) {
+      const found = await mediaDelegate.findMany({ where: { id: { in: staticExistingCandidates.map((row) => row.id) } }, select: { id: true, sha256: true, byteSize: true, mimeType: true, isPublic: true, everPublic: true } });
+      const known = new Map<string, any>(found.map((row: any) => [row.id as string, row]));
+      for (const row of staticExistingCandidates) {
+        const existing = known.get(row.id);
+        if (existing) {
+          if (existing.sha256 !== row.__sha256 || existing.byteSize !== row.__bytes.length || existing.mimeType !== row.__mimeType || existing.isPublic !== true || existing.everPublic !== true) {
+            for (const { entity, row: sourceRow } of entityRows) if (descriptors.some(([kind, , idKey]) => kind === entity && sourceRow[idKey] === row.id)) {
+              staticFailureReasons.set(sourceRow, "existing-static-media-id-has-different-bytes-or-policy");
+              if (!failedRows.has(entity)) failedRows.set(entity, new Set());
+              failedRows.get(entity)!.add(sourceRow);
+            }
+          } else generatedStatic.delete(row.id); // exact content/policy match; reuse without rewriting it.
+        } else generatedStatic.set(row.id, row);
+      }
+    }
+    for (const [entity, failed] of failedRows) {
+      candidates[entity] = (candidates[entity] ?? []).filter((row) => !failed.has(row));
+      byEntity[entity as Entity].importable = Math.max(0, byEntity[entity as Entity].importable - failed.size);
+      byEntity[entity as Entity].unsupported += failed.size;
+    }
+    const survivingPublicReferences = new Set<string>();
+    for (const entity of ["lookbook", "sections", "hero"] as const) for (const row of candidates[entity] ?? []) for (const [kind, , idKey] of descriptors) if (kind === entity && validId(row[idKey])) survivingPublicReferences.add(row[idKey]);
+    for (const [id, row] of generatedStatic) if (!importedMedia.has(id) && survivingPublicReferences.has(id)) { candidates.media.push(row); importedMedia.set(id, row); }
+    byEntity.media.importable = candidates.media.length;
+
+    const referenced = new Set<string>();
+    for (const { entity, row } of entityRows) if (!failedRows.get(entity)?.has(row)) for (const [kind, , idKey] of descriptors) if (kind === entity && validId(row[idKey])) referenced.add(row[idKey]);
     const existingMedia = new Map<string, any>();
     if (referenced.size && mediaDelegate) for (const row of await mediaDelegate.findMany({ where: { id: { in: [...referenced] } }, select: { id: true, isPublic: true, everPublic: true } })) existingMedia.set(row.id, row);
     for (const entity of ["history", "lookbook", "sections", "hero"] as const) {
       const rows = candidates[entity] ?? []; const kept: Row[] = [];
       for (const row of rows) {
         let supported = true;
-        for (const [kind, urlKey, idKey, visibility] of descriptors) if (kind === entity) {
-          const url = row[urlKey]; const pathId = mediaIdFromStoredPath(url); const id = row[idKey] ?? pathId;
-          if (row[idKey] != null && !validId(row[idKey]) || pathId && row[idKey] != null && pathId !== row[idKey]) { supported = false; break; }
-          if (url != null && url !== "" && !id) { supported = false; break; }
-          if (!id) continue;
+        for (const [kind, , idKey, visibility] of descriptors) if (kind === entity) {
+          const id = row[idKey]; if (!id) continue;
           const asset = importedMedia.get(id) ?? existingMedia.get(id);
-          if (!asset || visibility === "public" ? !asset || asset.isPublic !== true || asset.everPublic !== true : asset.isPublic === true || asset.everPublic === true) { supported = false; break; }
-          row[idKey] = id; row[urlKey] = null;
+          if (!asset || visibility === "public" ? !asset || asset.isPublic !== true || asset.everPublic !== true : !asset || asset.isPublic !== false || asset.everPublic !== false) { supported = false; break; }
         }
         if (supported) kept.push(row);
         else { byEntity[entity].importable = Math.max(0, byEntity[entity].importable - 1); byEntity[entity].unsupported++; }
       }
       candidates[entity] = kept;
     }
+    const reviewRecords: Array<{ sourceRef: string; entity: Entity; status: "importable" | "conflicting" | "unsupported" | "skipped"; reasonCode: string; fields: string[] }> = [...settingsRecordReviews];
+    for (const entity of entityKeys) {
+      const sourceRows = reviewSourceRows[entity];
+      const candidatesForEntity = candidates[entity] ?? [];
+      const candidateIds = new Set(candidatesForEntity.map((row) => row.id).filter((id): id is string => typeof id === "string"));
+      const duplicateIds = unique(sourceRows, "id");
+      for (const [index, row] of sourceRows.entries()) {
+        const sourceRef = `${entity}-${String(index + 1).padStart(4, "0")}`;
+        if (entity === "settings") {
+          const components = Object.entries(settingsBreakdown).filter(([, detail]) => detail.source > 0);
+          const reasonCodes = [...new Set(components.flatMap(([, detail]) => detail.reasonCodes))];
+          const importableParts = components.reduce((sum, [, detail]) => sum + detail.importable, 0);
+          const rejectedParts = components.reduce((sum, [, detail]) => sum + detail.conflicting + detail.unsupported + detail.skipped, 0);
+          const unknownSettingFields = Object.keys(row).filter((field) => !allowedKeys("settings").has(field)).map((field) => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(field) ? field : "unknown-field");
+          reviewRecords.push({ sourceRef, entity, status: importableParts ? "importable" : rejectedParts ? (components.some(([, detail]) => detail.conflicting > 0) ? "conflicting" : "unsupported") : "skipped", reasonCode: unknownSettingFields.length ? "unknown-settings-fields-discarded" : reasonCodes[0] ?? (importableParts ? "independent-settings-components-planned" : "no-settings-components"), fields: unknownSettingFields });
+          continue;
+        }
+        if (typeof row.id === "string" && candidateIds.has(row.id)) {
+          reviewRecords.push({ sourceRef, entity, status: "importable", reasonCode: "validated-insert-only", fields: [] });
+          continue;
+        }
+        const unknownFields = Object.keys(row).filter((field) => !allowedKeys(entity).has(field)).map((field) => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(field) ? field : "unknown-field");
+        let status: "conflicting" | "unsupported" | "skipped" = "skipped";
+        let reasonCode = "record-validation-or-relation-failed";
+        let fields: string[] = [];
+        if (entity === "categories" && validId(row.id) && dbCategoryIds.has(row.id) || entity === "specialists" && validId(row.id) && specialistIdsInDb.has(row.id) || entity === "lookbook" && validId(row.id) && lookbookDbIds.has(row.id)) {
+          status = "conflicting"; reasonCode = "existing-id-preserved";
+        } else if (duplicateIds.has(row.id)) { status = "conflicting"; reasonCode = "duplicate-source-id"; }
+        else if (entity === "categories" && typeof row.slug === "string" && dbCategorySlugs.has(row.slug)) { status = "conflicting"; reasonCode = "existing-slug-preserved"; fields = ["slug"]; }
+        else if (staticFailureReasons.has(row)) { status = "unsupported"; reasonCode = staticFailureReasons.get(row)!; fields = ["image", "beforeImage", "afterImage", "videoUrl", "videoThumbnail", "video", "imageMediaId", "beforeMediaId", "afterMediaId", "videoMediaId", "thumbnailMediaId"].filter((field) => Object.hasOwn(row, field)); }
+        else if (unknownFields.length) {
+          status = "unsupported"; reasonCode = "unknown-fields-not-imported";
+          const required = entity === "categories" ? ["id", "slug", "nameFa", "nameEn"] : entity === "specialists" ? ["id", "name", "role", "bio", "image", "categoryIds", "workingHours"] : [];
+          const missing = required.filter((field) => row[field] == null || typeof row[field] === "string" && !row[field].trim());
+          fields = [...new Set([...unknownFields, ...missing])];
+        }
+        else if (entity === "media") {
+          const mediaFields = ["url", "mimeType", "filename", "altText", "isPublic", "everPublic"];
+          fields = mediaFields.filter((field) => Object.hasOwn(row, field));
+          if (validId(row.id) && (mediaDatabaseIds.has(row.id) || duplicateIds.has(row.id))) { status = "conflicting"; reasonCode = "existing-or-duplicate-media-id-preserved"; fields = ["id"]; }
+          else if (Object.keys(row).some((field) => !allowedKeys("media").has(field))) { status = "unsupported"; reasonCode = "unknown-media-fields-not-imported"; fields = Object.keys(row).filter((field) => !allowedKeys("media").has(field)); }
+          else if (row.url == null || row.url === "") { status = "unsupported"; reasonCode = "media-bytes-missing"; fields = ["url"]; }
+          else if (typeof row.url === "string" && (/^https?:\/\//i.test(row.url) || row.url.startsWith("//"))) { status = "unsupported"; reasonCode = "external-url-not-fetched"; fields = ["url"]; }
+          else if (typeof row.isPublic !== "boolean" || typeof row.everPublic !== "boolean") { status = "unsupported"; reasonCode = "media-visibility-not-explicit"; fields = ["isPublic", "everPublic"]; }
+          else if (row.isPublic && !row.everPublic) { status = "unsupported"; reasonCode = "public-media-must-be-ever-public"; fields = ["isPublic", "everPublic"]; }
+          else if (isLocalPublicPath(row.url)) { status = "unsupported"; reasonCode = staticBudgetRejected.has(row.url) ? "static-plan-total-byte-budget-exceeded" : "public-static-media-not-resolved-or-incompatible"; fields = ["url"]; }
+          else if (typeof row.url === "string" && row.url.startsWith("data:")) {
+            const decoded = parseDataUrl(row.url);
+            if (!decoded) { status = "unsupported"; reasonCode = "data-url-malformed-or-mime-signature-invalid"; fields = ["url"]; }
+            else if (decoded.bytes.length > MAX_MEDIA_BYTES) { status = "unsupported"; reasonCode = "media-size-limit-exceeded"; fields = ["url"]; }
+            else if (row.mimeType != null && row.mimeType !== decoded.mimeType) { status = "unsupported"; reasonCode = "declared-mime-does-not-match-bytes"; fields = ["mimeType"]; }
+            else { status = "unsupported"; reasonCode = "media-reference-or-record-validation-failed"; fields = fields.length ? fields : ["id"]; }
+          } else { status = "unsupported"; reasonCode = "unsupported-media-reference-format"; fields = ["url"]; }
+        }
+        else if (entity === "categories") {
+          fields = ["id", "slug", "nameFa", "nameEn"].filter((field) => !row[field]);
+          if (!safeBundledImage(row.image)) { status = "unsupported"; reasonCode = assetErrorCode(row.image); fields = ["image"]; }
+          else if (fields.length) reasonCode = "required-category-fields-incomplete";
+          else if (row.parentId != null && (!validId(row.parentId) || categoryLookup.get(row.parentId)?.parentId !== null)) { reasonCode = "category-parentage-invalid"; fields = ["parentId"]; }
+          else reasonCode = "category-validation-failed";
+        } else if (entity === "specialists") {
+          fields = ["name", "role", "bio", "image", "categoryIds", "workingHours"].filter((field) => row[field] == null || field === "workingHours" && (!Array.isArray(row[field]) || row[field].length !== 7) || field === "categoryIds" && !Array.isArray(row[field]));
+          if (!safeBundledImage(row.image)) { status = "unsupported"; reasonCode = assetErrorCode(row.image); fields = ["image"]; }
+          else if (fields.length) reasonCode = "required-specialist-fields-incomplete";
+          else if ((row.categoryIds as string[]).some((id) => !categoryLookup.has(id))) { reasonCode = "specialist-category-reference-unresolved"; fields = ["categoryIds"]; }
+          else if (!Array.isArray(row.workingHours) || row.workingHours.length !== 7 || !row.workingHours.every(validWorkingHour)) { reasonCode = "specialist-schedule-invalid"; fields = ["workingHours"]; }
+          else reasonCode = "specialist-validation-failed";
+        } else if (["lookbook", "sections", "hero", "history"].includes(entity)) {
+          const assetFields = ["image", "beforeImage", "afterImage", "videoUrl", "videoThumbnail", "video", "beforeMediaId", "afterMediaId", "imageMediaId", "videoMediaId", "thumbnailMediaId"];
+          const candidateField = assetFields.find((field) => typeof row[field] === "string" && row[field] !== "");
+          if (entity === "lookbook" && !categoryPairMatches(row.categoryId, row.subCategoryId, categoryLookup)) { status = "skipped"; reasonCode = "category-parentage-invalid"; fields = ["categoryId", "subCategoryId"]; }
+          else if (entity === "sections" && !Number.isInteger(row.order ?? 0)) { status = "skipped"; reasonCode = "invalid-cms-section-order"; fields = ["order"]; }
+          else if (entity === "history" && ["beforeImage", "afterImage"].some((field) => isLocalPublicPath(row[field]))) { status = "unsupported"; reasonCode = "public-static-file-not-private-history-media"; fields = ["beforeImage", "afterImage"].filter((field) => isLocalPublicPath(row[field])); }
+          else if (candidateField && typeof row[candidateField] === "string" && (/^https?:\/\//i.test(row[candidateField]) || row[candidateField].startsWith("//"))) { status = "unsupported"; reasonCode = "external-url-not-fetched"; fields = [candidateField]; }
+          else if (candidateField && ["beforeMediaId", "afterMediaId"].includes(candidateField) || candidateField && ["imageMediaId", "videoMediaId", "thumbnailMediaId"].includes(candidateField)) { status = "unsupported"; reasonCode = "media-visibility-policy-mismatch-or-missing"; fields = [candidateField]; }
+          else if (candidateField && entity === "history" && isLocalPublicPath(row[candidateField])) { status = "unsupported"; reasonCode = "public-static-file-not-private-history-media"; fields = [candidateField]; }
+          else if (candidateField && isLocalPublicPath(row[candidateField])) { status = "unsupported"; reasonCode = staticBudgetRejected.has(row[candidateField]) ? "static-plan-total-byte-budget-exceeded" : assetErrorCode(row[candidateField]); fields = [candidateField]; }
+          else { status = "unsupported"; reasonCode = entity === "history" ? "history-relationship-or-private-media-unverified" : "media-reference-or-entity-fields-unverified"; fields = candidateField ? [candidateField] : []; }
+        } else if (entity === "bookings") {
+          if (!categoryPairMatches(row.categoryId, row.subCategoryId, categoryLookup)) { reasonCode = "booking-category-parentage-invalid"; fields = ["categoryId", "subCategoryId"]; }
+          else if (row.serviceId !== (row.subCategoryId ?? row.categoryId)) { reasonCode = "booking-service-does-not-match-category"; fields = ["serviceId", "categoryId", "subCategoryId"]; }
+          else if (!sourceSpecialists.has(row.specialistId)) { reasonCode = "booking-specialist-reference-unresolved"; fields = ["specialistId"]; }
+          else if (!strictDate(row.date)) { reasonCode = "booking-date-invalid"; fields = ["date"]; }
+          else reasonCode = "booking-field-validation-failed";
+        }
+        reviewRecords.push({ sourceRef, entity, status, reasonCode, fields });
+      }
+    }
+    const recordLimit = 2000;
+    const review = {
+      insertOnly: true, existingRowsOverwritten: 0, rowsDeleted: 0, guestBookingIdentityInference: false,
+      passwordFieldsImported: false, authenticatedCustomerCredentialCreated: false,
+      supportedEntityGroups: entityKeys.filter((entity) => byEntity[entity].importable > 0),
+      unsupportedReason: "فقط داده‌های نگاشت‌شده با شناسه دقیق و رسانهٔ دارای بایت و سیاست قابل‌تأیید منتقل می‌شوند؛ موارد دیگر در شمارندهٔ پشتیبانی‌نشده باقی می‌مانند.",
+      records: reviewRecords.slice(0, recordLimit), recordReviewOmitted: Math.max(0, reviewRecords.length - recordLimit),
+      settings: settingsBreakdown,
+    };
     const totals = safeTotals(byEntity);
-    const expiry = this.now().getTime() + PLAN_TTL_MS;
+    const plannedAt = this.now().getTime();
+    for (const [key, existingPlan] of this.plans) if (existingPlan.expiresAt <= plannedAt) this.plans.delete(key);
+    while (this.plans.size >= 20) this.plans.delete(this.plans.keys().next().value as string);
+    const expiry = plannedAt + PLAN_TTL_MS;
     const fingerprint = createHash("sha256").update(JSON.stringify({ byEntity, candidateIds: Object.fromEntries(Object.entries(candidates).map(([key, rows]) => [key, rows.map((row) => row.id).sort()])) })).digest("hex");
     const token = this.issueToken(parsed.backupSha256, adminId, expiry, fingerprint);
     const internal: PlanInternal = { backupSha256: parsed.backupSha256, adminId, expiresAt: expiry, token, candidates, byEntity, exportedAt: parsed.backup.metadata.exportedAt };
     this.plans.set(token, internal);
     const plan: any = { backupSha256: parsed.backupSha256, exportedAt: internal.exportedAt, byEntity, counts: byEntity, totals, planToken: token, expiresAt: new Date(expiry).toISOString(), alreadyImported: false,
-      review: { insertOnly: true, existingRowsOverwritten: 0, rowsDeleted: 0, guestBookingIdentityInference: false, passwordFieldsImported: false, authenticatedCustomerCredentialCreated: false, supportedEntityGroups: entityKeys.filter((entity) => byEntity[entity].importable > 0), unsupportedReason: "فقط داده‌های نگاشت‌شده با شناسه دقیق و رسانهٔ دارای بایت و سیاست قابل‌تأیید منتقل می‌شوند؛ موارد دیگر در شمارندهٔ پشتیبانی‌نشده باقی می‌مانند." } };
+      review };
     return plan;
   }
 
@@ -403,6 +789,30 @@ export class BrowserBackupImportService {
     else if (table === "Specialist") await tx.$queryRaw`SELECT "id" FROM "Specialist" WHERE "id" = ANY(${values}::text[]) FOR UPDATE`;
     else if (table === "CustomerProfile") await tx.$queryRaw`SELECT "id" FROM "CustomerProfile" WHERE "id" = ANY(${values}::text[]) FOR UPDATE`;
     else await tx.$queryRaw`SELECT "id" FROM "Booking" WHERE "id" = ANY(${values}::text[]) FOR UPDATE`;
+  }
+
+  private async validateCommitSettings(tx: PrismaClientLike, rows: Record<string, Row[]>) {
+    const parts = rows.settings?.[0]?.__parts;
+    if (!parts) return;
+    await tx.$queryRaw`SELECT "id" FROM "SiteConfiguration" WHERE "id" = 'site' FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "SalonSettings" WHERE "id" = 'salon' FOR UPDATE`;
+    if (parts.createSite && await tx.siteConfiguration.findUnique({ where: { id: "site" } })) throw apiError("IMPORT_RELATION_CHANGED", "SiteConfiguration پیش از ثبت ایجاد شده و حفظ شد.");
+    if (parts.salon && await tx.salonSettings.findUnique({ where: { id: "salon" } })) throw apiError("IMPORT_RELATION_CHANGED", "SalonSettings پیش از ثبت ایجاد شده و حفظ شد.");
+    const [phones, socials] = await Promise.all([
+      tx.sitePhone.findMany({ where: { siteConfigurationId: "site" } }),
+      tx.siteSocialLink.findMany({ where: { siteConfigurationId: "site" } }),
+    ]);
+    const phoneKey = (row: any) => JSON.stringify([row.label, row.value, row.telephone ?? row.tel, row.whatsapp ?? row.wa ?? null]);
+    const socialKey = (row: any) => JSON.stringify([row.platform, row.url, row.icon]);
+    const phoneExisting = new Set(phones.map(phoneKey));
+    const socialExisting = new Set(socials.map(socialKey));
+    if (parts.phones.some((row: any) => phoneExisting.has(phoneKey(row))) || parts.socialLinks.some((row: any) => socialExisting.has(socialKey(row)))) throw apiError("IMPORT_RELATION_CHANGED", "تلفن یا شبکه اجتماعی پیش از ثبت اضافه شده و حفظ شد.");
+    const holidays = parts.holidays.map(dateOnly);
+    if (holidays.length) {
+      await tx.$queryRaw`SELECT "date" FROM "Holiday" WHERE "date" = ANY(${holidays}::date[]) FOR UPDATE`;
+      const existing = await tx.holiday.findMany({ where: { date: { in: holidays } }, select: { date: true } });
+      if (existing.length) throw apiError("IMPORT_RELATION_CHANGED", "تعطیلی پیش از ثبت اضافه شده و حفظ شد.");
+    }
   }
 
   private async validateCommitRelationships(tx: PrismaClientLike, rows: Record<string, Row[]>) {
@@ -484,6 +894,7 @@ export class BrowserBackupImportService {
         if (repeated) return { ...(repeated.result as ImportResult), alreadyImported: true };
         const rows = plan.candidates;
         await this.validateCommitRelationships(tx, rows);
+        await this.validateCommitSettings(tx, rows);
         const importedMediaIds = new Set((rows.media ?? []).map((row) => row.id));
         const policy = new Map<string, "public" | "private">();
         const addPolicy = (id: unknown, type: "public" | "private") => { if (validId(id) && !importedMediaIds.has(id)) policy.set(id, type); };
@@ -521,7 +932,7 @@ export class BrowserBackupImportService {
         for (const row of rows.history ?? []) { await tx.customerServiceHistory.create({ data: mapHistory(row) }); if (row.beforeMediaId) mediaUsages.push({ mediaId: row.beforeMediaId, entityType: "customerHistory", entityId: row.id, field: "before" }); if (row.afterMediaId) mediaUsages.push({ mediaId: row.afterMediaId, entityType: "customerHistory", entityId: row.id, field: "after" }); }
         for (const row of rows.lookbook ?? []) { await tx.lookbookEntry.create({ data: mapLookbook(row) }); for (const [field, id] of [["image", row.imageMediaId], ["before", row.beforeMediaId], ["after", row.afterMediaId], ["thumbnail", row.thumbnailMediaId], ["video", row.videoMediaId]] as const) if (id) mediaUsages.push({ mediaId: id, entityType: "lookbook", entityId: row.id, field }); }
         for (const row of rows.sections ?? []) { await tx.cmsSection.create({ data: mapSection(row) }); if (row.imageMediaId) mediaUsages.push({ mediaId: row.imageMediaId, entityType: "cmsSection", entityId: row.id, field: "image" }); if (row.videoMediaId) mediaUsages.push({ mediaId: row.videoMediaId, entityType: "cmsSection", entityId: row.id, field: "video" }); }
-        if (rows.settings?.length) await insertSettings(tx, rows.settings[0]);
+        if (rows.settings?.length) await insertSettingsParts(tx, rows.settings[0]);
         if (rows.hero?.length) { await tx.cmsHero.create({ data: mapHero(rows.hero[0]) }); if (rows.hero[0].imageMediaId) mediaUsages.push({ mediaId: rows.hero[0].imageMediaId, entityType: "cmsHero", entityId: "hero", field: "image" }); if (rows.hero[0].videoMediaId) mediaUsages.push({ mediaId: rows.hero[0].videoMediaId, entityType: "cmsHero", entityId: "hero", field: "video" }); }
         if (mediaUsages.length) await tx.mediaUsage.createMany({ data: mediaUsages });
         for (const row of rows.notifications ?? []) await tx.customerNotification.create({ data: mapNotification(row) });

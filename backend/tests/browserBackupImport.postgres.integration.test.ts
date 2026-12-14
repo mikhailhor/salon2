@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { buildApp } from "../src/app.js";
 import { createPrismaClient } from "../src/db.js";
 import type { PrismaClientLike } from "../src/repositories/prismaTypes.js";
 import { SalonService } from "../src/services/salonService.js";
 import { BrowserBackupImportService } from "../src/services/browserBackupImportService.js";
+import { LocalMediaStorageService } from "../src/services/mediaStorageService.js";
+import { PublicStaticAssetResolver } from "../src/services/publicStaticAssetResolver.js";
 import { BACKUP_KEYS, SUPPORTED_BACKUP_KEYS } from "../src/services/browserBackupPreviewService.js";
 
 const testDatabaseUrl = process.env.CI === "true" ? process.env.TEST_DATABASE_URL : undefined;
@@ -133,7 +138,62 @@ const persistedLookbook = (id: string, categoryId: string, subCategoryId: string
   assert.equal(await prisma.lookbookEntry.count({ where: { id: `rel-${suffix}-lookbook-race` } }), 0);
 });
 
-test("PostgreSQL import is authenticated, insert-only, privacy-safe, transactional, and repeat-idempotent",  { skip: !testDatabaseUrl }, async (t) => {
+test("PostgreSQL commit persists verified public static bytes and exact Lookbook MediaUsage in the disposable database", { skip: !testDatabaseUrl }, async (t) => {
+  const prisma = await createPrismaClient(testDatabaseUrl!) as PrismaClientLike;
+  const suffix = randomUUID().replaceAll("-", "");
+  const adminId = `static-import-admin-${suffix}`;
+  const categoryId = `static-import-category-${suffix}`;
+  const lookbookId = `static-import-lookbook-${suffix}`;
+  const backup = syntheticBackup(`static-import-${suffix}`);
+  replaceBackupValue(backup, BACKUP_KEYS.categories, [{ id: categoryId, slug: categoryId, nameFa: "Synthetic static category", nameEn: "Synthetic static category", parentId: null, order: 1, isActive: true }]);
+  replaceBackupValue(backup, BACKUP_KEYS.customers, []);
+  replaceBackupValue(backup, BACKUP_KEYS.specialists, []);
+  replaceBackupValue(backup, BACKUP_KEYS.bookings, []);
+  replaceBackupValue(backup, BACKUP_KEYS.history, []);
+  replaceBackupValue(backup, BACKUP_KEYS.media, []);
+  replaceBackupValue(backup, BACKUP_KEYS.sections, []);
+  replaceBackupValue(backup, BACKUP_KEYS.lookbook, [{ id: lookbookId, titleFa: "Synthetic static Lookbook", categoryId, subCategoryId: null, mediaType: "single", image: "/assets/static.jpg", order: 7, isActive: true }]);
+  const tempRoot = await mkdtemp(join(tmpdir(), "salon-pg-static-import-"));
+  const publicRoot = join(tempRoot, "public");
+  const storageRoot = join(tempRoot, "media-objects");
+  await mkdir(join(publicRoot, "assets"), { recursive: true });
+  const bytes = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+  await writeFile(join(publicRoot, "assets", "static.jpg"), bytes);
+  await prisma.adminAccount.create({ data: { id: adminId, username: adminId, passwordHash: "synthetic-static-import-hash" } });
+  const storage = new LocalMediaStorageService(storageRoot);
+  const importer = new BrowserBackupImportService(prisma, () => new Date(), storage, new PublicStaticAssetResolver(publicRoot));
+  t.after(async () => {
+    const media = await prisma.mediaAsset.findMany({ where: { uploadedByAdminId: adminId }, select: { id: true, storageKey: true } });
+    await prisma.mediaUsage.deleteMany({ where: { mediaId: { in: media.map((row: any) => row.id) } } });
+    await prisma.lookbookEntry.deleteMany({ where: { id: lookbookId } });
+    await prisma.mediaAsset.deleteMany({ where: { uploadedByAdminId: adminId } });
+    await prisma.browserDataImport.deleteMany({ where: { adminId } });
+    await prisma.activityLog.deleteMany({ where: { actorAdminId: adminId } });
+    await prisma.serviceCategory.deleteMany({ where: { id: categoryId } });
+    await prisma.adminAccount.deleteMany({ where: { id: adminId } });
+    await rm(tempRoot, { recursive: true, force: true });
+    await prisma.$disconnect();
+  });
+  const plan = await importer.createPlan(backup, adminId);
+  assert.equal(plan.byEntity.media.importable, 1);
+  assert.equal(plan.byEntity.lookbook.importable, 1);
+  await assert.rejects(() => readdir(storageRoot), { code: "ENOENT" }, "planning must not persist the static file");
+  assert.equal(await prisma.serviceCategory.count({ where: { id: categoryId } }), 0);
+  const result = await importer.commit(backup, adminId, plan.planToken, `IMPORT ${plan.backupSha256.slice(0, 12)}`);
+  assert.equal(result.imported, 3);
+  const importedLookbook = await prisma.lookbookEntry.findUnique({ where: { id: lookbookId } });
+  assert.ok(importedLookbook?.imageMediaId);
+  assert.equal(importedLookbook?.imageUrl, null);
+  const asset = await prisma.mediaAsset.findUnique({ where: { id: importedLookbook.imageMediaId } });
+  assert.equal(asset.isPublic, true);
+  assert.equal(asset.everPublic, true);
+  assert.equal(asset.sha256, createHash("sha256").update(bytes).digest("hex"));
+  const usage = await prisma.mediaUsage.findFirst({ where: { mediaId: asset.id, entityType: "lookbook", entityId: lookbookId, field: "image" } });
+  assert.ok(usage);
+  assert.deepEqual(await storage.get(asset.storageKey), bytes);
+});
+
+test("PostgreSQL import is authenticated, insert-only, privacy-safe, transactional, and repeat-idempotent",   { skip: !testDatabaseUrl }, async (t) => {
   const prisma = await createPrismaClient(testDatabaseUrl!) as PrismaClientLike;
   const suffix = randomUUID().replaceAll("-", "");
   const adminId = `synthetic-import-admin-${suffix}`;

@@ -1,13 +1,18 @@
 import type { PrismaClientLike } from "../../src/repositories/prismaTypes.js";
 
 export function fakeImportPrisma(seed: Record<string, any[]> = {}) {
-  const names = ["categories", "services", "customers", "specialists", "bookings", "history", "lookbook", "media", "sections", "notifications", "logs", "imports", "siteConfig", "salonSettings", "hero", "holidays", "usages"];
+  const names = ["categories", "services", "customers", "specialists", "bookings", "history", "lookbook", "media", "sections", "notifications", "logs", "imports", "siteConfig", "sitePhones", "siteSocials", "salonSettings", "hero", "holidays", "usages"];
   const db: Record<string, any> = Object.fromEntries(names.map((name) => [name, structuredClone(seed[name] ?? [])]));
+  const equal = (left: any, right: any) => left instanceof Date && right instanceof Date ? left.getTime() === right.getTime() : left === right;
+  const matches = (row: any, condition: any) => Object.entries(condition ?? {}).every(([key, filter]: [string, any]) => {
+    if (Array.isArray(filter?.in)) return filter.in.some((value: any) => equal(value, row[key]));
+    return equal(filter, row[key]);
+  });
   const delegate = (name: string) => ({
-    findUnique: async ({ where }: any) => db[name].find((row: any) => Object.entries(where).every(([key, value]) => row[key] === value)) ?? null,
+    findUnique: async ({ where }: any) => db[name].find((row: any) => matches(row, where)) ?? null,
     findMany: async ({ where }: any = {}) => {
-      if (where?.OR) return db[name].filter((row: any) => where.OR.some((condition: any) => Object.entries(condition).every(([key, filter]) => (Array.isArray(filter?.in) ? filter.in : [filter]).includes(row[key]))));
-      if (where && Object.keys(where).length) return db[name].filter((row: any) => Object.entries(where).every(([key, filter]) => (Array.isArray(filter?.in) ? filter.in : [filter]).includes(row[key])));
+      if (where?.OR) return db[name].filter((row: any) => where.OR.some((condition: any) => matches(row, condition)));
+      if (where && Object.keys(where).length) return db[name].filter((row: any) => matches(row, where));
       return [...db[name]];
     },
     create: async ({ data }: any) => {
@@ -20,7 +25,7 @@ export function fakeImportPrisma(seed: Record<string, any[]> = {}) {
     serviceCategory: delegate("categories"), legacyService: delegate("services"), customerProfile: delegate("customers"), specialist: delegate("specialists"),
     booking: delegate("bookings"), customerServiceHistory: delegate("history"), lookbookEntry: delegate("lookbook"), mediaAsset: delegate("media"),
     cmsSection: delegate("sections"), mediaUsage: delegate("usages"), customerNotification: delegate("notifications"), activityLog: delegate("logs"), browserDataImport: delegate("imports"),
-    siteConfiguration: delegate("siteConfig"), salonSettings: delegate("salonSettings"), cmsHero: delegate("hero"), holiday: delegate("holidays"),
+    siteConfiguration: delegate("siteConfig"), sitePhone: delegate("sitePhones"), siteSocialLink: delegate("siteSocials"), salonSettings: delegate("salonSettings"), cmsHero: delegate("hero"), holiday: delegate("holidays"),
     $queryRaw: async () => [],
     $transaction: async (callback: (tx: any) => Promise<unknown>) => {
       const before = structuredClone(db);

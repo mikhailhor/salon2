@@ -97,16 +97,24 @@ function validateSiteSettings(value: unknown): JsonRecord {
   return settings;
 }
 
-function validateRecords(data: SourceData) {
+function validateRecords(data: SourceData, strictEntityFields = true) {
   const records = {} as Record<RecordEntity, SourceRecord[]>;
   for (const entity of Object.keys(ENTITY_KEYS) as RecordEntity[]) {
     const key = ENTITY_KEYS[entity];
-    const rows = Object.hasOwn(data, key) ? requireArray(data[key]) : [];
+    let rows: JsonRecord[];
+    if (!Object.hasOwn(data, key)) rows = [];
+    else if (strictEntityFields) rows = requireArray(data[key]);
+    else {
+      if (!Array.isArray(data[key]) || data[key].length > 20_000) invalid();
+      rows = (data[key] as unknown[]).map((row, index) => isObject(row) ? row : { id: `invalid-${entity}-${index}`, __invalidRecord: true });
+    }
     records[entity] = rows.map((row) => {
-      if (!isString(row.id) || row.id.length < 1 || row.id.length > 200) invalid();
+      if (!isObject(row)) invalid();
+      if (strictEntityFields && (!isString(row.id) || row.id.length < 1 || row.id.length > 200)) invalid();
       return row as SourceRecord;
     });
   }
+  if (!strictEntityFields) return records;
   for (const row of records.categories) {
     for (const field of ["slug", "nameFa", "nameEn"]) requireString(row[field], 1000);
     if (row.parentId !== undefined && row.parentId !== null) requireString(row.parentId, 200);
@@ -201,7 +209,7 @@ function validateRecords(data: SourceData) {
   return records;
 }
 
-function validateBackup(value: unknown) {
+function validateBackup(value: unknown, tolerateEntityFields = false) {
   const backup = requireObject(value);
   if (!exactKeys(backup, ["format", "schemaVersion", "metadata", "data", "inventory", "counts", "integrity", "warnings"])) invalid();
   if (backup.format !== BROWSER_BACKUP_FORMAT || backup.schemaVersion !== BROWSER_BACKUP_SCHEMA_VERSION) invalid("UNSUPPORTED_BACKUP");
@@ -271,13 +279,13 @@ function validateBackup(value: unknown) {
   if (!Array.isArray(backup.warnings) || backup.warnings.length > 1000 || backup.warnings.some((warning) => !isString(warning))) invalid();
   const parsedData: SourceData = {};
   for (const [key, raw] of Object.entries(rawData)) parsedData[key] = JSON.parse(raw as string);
-  const records = validateRecords(parsedData);
+  const records = validateRecords(parsedData, !tolerateEntityFields);
   return { backup, data: parsedData, records, verifiedDigests, unavailableDigests };
 }
 
 export function parseBrowserBackupForImport(input: unknown) {
   let parsed: ReturnType<typeof validateBackup>;
-  try { parsed = validateBackup(input); } catch (error) { if (error instanceof PreviewInputError) throw error; throw new PreviewInputError("INVALID_BACKUP"); }
+  try { parsed = validateBackup(input, true); } catch (error) { if (error instanceof PreviewInputError) throw error; throw new PreviewInputError("INVALID_BACKUP"); }
   const backup = parsed.backup as { metadata: { exportedAt: string }; data: { localStorage: Record<string, string> } };
   if (parsed.unavailableDigests !== 0 || parsed.verifiedDigests !== Object.keys(backup.data.localStorage).length) {
     throw new PreviewInputError("BACKUP_TAMPERED");

@@ -67,16 +67,18 @@ export function mapNotification(row: Row) {
 export function mapLegacyActivity(row: Row) {
   return { id: row.id, actorType: "legacy_import", legacyActorId: row.userId ?? null, actorAdminId: null, actorCustomerId: null, action: row.action, entity: row.entity, entityId: row.entityId, detail: row.detail ?? null, createdAt: row.timestamp ? new Date(row.timestamp) : new Date() };
 }
-export async function insertSettings(tx: PrismaClientLike, row: Row) {
-  const { phones = [], socialLinks = [], holidays = [], depositGlobalEnabled = false, depositGlobalType = "percent", depositGlobalValue = 0, ...site } = row;
-  await tx.siteConfiguration.create({ data: {
-    id: "site", brandName: site.brandName ?? "", brandShort: site.brandShort ?? "", tagline: site.tagline ?? "", statement: site.statement ?? "",
-    city: site.city ?? "", location: site.location ?? "", locationShort: site.locationShort ?? "", whatsapp: site.whatsapp ?? "",
-    whatsappDisplay: site.whatsappDisplay ?? "", mapsQuery: site.mapsQuery ?? "", currency: site.currency ?? "TOMAN",
-    workingHoursNote: site.workingHoursNote ?? "", seoTitle: site.seoTitle ?? "", seoDescription: site.seoDescription ?? "",
-    phones: { create: phones.map((phone: any, sortOrder: number) => ({ label: phone.label, value: phone.value, telephone: phone.tel, whatsapp: phone.wa ?? null, sortOrder })) },
-    socialLinks: { create: socialLinks.map((link: any, sortOrder: number) => ({ platform: link.platform, url: link.url, icon: link.icon, sortOrder })) },
-  } });
-  await tx.salonSettings.create({ data: { id: "salon", depositGlobalEnabled, depositGlobalType, depositGlobalValue } });
-  for (const date of holidays as string[]) await tx.holiday.create({ data: { date: dateOnly(date), label: null } });
+export async function insertSettingsParts(tx: PrismaClientLike, row: Row) {
+  const parts = row.__parts as {
+    createSite: boolean;
+    site: Record<string, unknown>;
+    phones: Array<{ label: string; value: string; telephone: string; whatsapp: string | null; sortOrder: number }>;
+    socialLinks: Array<{ platform: string; url: string; icon: string; sortOrder: number }>;
+    salon: { depositGlobalEnabled: boolean; depositGlobalType: "fixed" | "percent"; depositGlobalValue: number } | null;
+    holidays: string[];
+  };
+  if (parts.createSite) await tx.siteConfiguration.create({ data: { id: "site", ...parts.site } });
+  for (const phone of parts.phones) await tx.sitePhone.create({ data: { siteConfigurationId: "site", ...phone } });
+  for (const link of parts.socialLinks) await tx.siteSocialLink.create({ data: { siteConfigurationId: "site", ...link } });
+  if (parts.salon) await tx.salonSettings.create({ data: { id: "salon", ...parts.salon } });
+  for (const date of parts.holidays) await tx.holiday.create({ data: { date: dateOnly(date), label: null } });
 }
