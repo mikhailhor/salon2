@@ -1,0 +1,245 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import type { PrismaClientLike } from "../src/repositories/prismaTypes.js";
+import { BACKUP_KEYS, SUPPORTED_BACKUP_KEYS } from "../src/services/browserBackupPreviewService.js";
+import { BrowserBackupImportService } from "../src/services/browserBackupImportService.js";
+
+function backup(values: Record<string, unknown>) {
+  const all: Record<string, unknown> = {
+    [BACKUP_KEYS.categories]: [], [BACKUP_KEYS.services]: [], [BACKUP_KEYS.specialists]: [], [BACKUP_KEYS.lookbook]: [], [BACKUP_KEYS.bookings]: [],
+    [BACKUP_KEYS.customers]: [], [BACKUP_KEYS.history]: [], [BACKUP_KEYS.media]: [], [BACKUP_KEYS.sections]: [], [BACKUP_KEYS.settings]: {},
+    [BACKUP_KEYS.notifications]: [], [BACKUP_KEYS.audit]: [], [BACKUP_KEYS.cleanupMarker]: true,
+    ...values,
+  };
+  const localStorage = Object.fromEntries(Object.entries(all).map(([key, value]) => [key, JSON.stringify(value)]));
+  const exportedKeys = Object.keys(localStorage);
+  const integrity = Object.fromEntries(exportedKeys.map((key) => {
+    const raw = localStorage[key]; const parsed = JSON.parse(raw);
+    return [key, { byteLength: Buffer.byteLength(raw), topLevelArrayCount: Array.isArray(parsed) ? parsed.length : null, sha256: createHash("sha256").update(raw).digest("hex") }];
+  }));
+  const excludedKeys = [BACKUP_KEYS.auth, "salon-quality", "solene-cinematic"];
+  const missingKeys = SUPPORTED_BACKUP_KEYS.filter((key) => !exportedKeys.includes(key));
+  return {
+    format: "salon2-browser-data-backup", schemaVersion: 1,
+    metadata: { application: "salon2", exportedAt: "2036-01-02T03:04:05.000Z", applicationVersion: null, commitId: null, readOnly: true },
+    data: { localStorage },
+    inventory: {
+      localStorage: { supportedKeys: [...SUPPORTED_BACKUP_KEYS], exportedKeys, missingKeys, excludedKeys: excludedKeys.map((key) => ({ key, present: false, reason: "Synthetic test fixture." })), unresolvedKeys: [] },
+      sessionStorage: { inspected: true, observedKeyNames: [], excludedValuesReason: "Values not read." },
+      indexedDB: { status: "not-present", databaseNames: [], excludedDataReason: "Contents not read." },
+      otherBrowserSources: ["Cookies", "In-memory authentication state", "Cache Storage / service worker"].map((source) => ({ source, status: "not-read", reason: "Synthetic fixture." })),
+    },
+    counts: { supportedStorageKeys: SUPPORTED_BACKUP_KEYS.length, exportedStorageKeys: exportedKeys.length, missingStorageKeys: missingKeys.length, excludedStorageKeys: excludedKeys.length, unresolvedStorageKeys: 0 },
+    integrity, warnings: [],
+  };
+}
+
+function fakePrisma(seed: { categories?: any[]; customers?: any[]; specialists?: any[]; bookings?: any[]; failCreate?: boolean } = {}) {
+  const names = ["categories", "services", "customers", "specialists", "bookings", "history", "lookbook", "media", "sections", "notifications", "audit", "imports", "logs", "siteConfig", "salonSettings", "hero", "holidays"] as const;
+  const db: Record<string, any> = Object.fromEntries(names.map((name) => [name, []]));
+  db.categories.push(...(seed.categories || [])); db.customers.push(...(seed.customers || [])); db.specialists.push(...(seed.specialists || [])); db.bookings.push(...(seed.bookings || []));
+  db.creates = 0;
+  const delegate = (name: string) => ({
+    findUnique: async ({ where }: any) => db[name].find((row: any) => Object.entries(where).every(([key, value]) => row[key] === value)) || null,
+    findMany: async ({ where }: any = {}) => {
+      const matches = (row: any, condition: any) => Object.entries(condition ?? {}).every(([key, filter]: [string, any]) => {
+        if (filter && typeof filter === "object" && Array.isArray(filter.in)) return filter.in.includes(row[key]);
+        return row[key] === filter;
+      });
+      if (where?.OR) return db[name].filter((row: any) => where.OR.some((condition: any) => matches(row, condition)));
+      if (where && Object.keys(where).length) return db[name].filter((row: any) => matches(row, where));
+      return [...db[name]];
+    },
+    create: async ({ data }: any) => {
+      if (seed.failCreate) throw new Error("synthetic create failure");
+      if (db[name].some((row: any) => row.id === data.id || (name === "imports" && row.backupSha256 === data.backupSha256) || (name === "sections" && row.key === data.key))) throw Object.assign(new Error("duplicate"), { code: "P2002" });
+      db.creates++;
+      const row = { ...data };
+      db[name].push(row);
+      return row;
+    },
+    createMany: async ({ data }: any) => { for (const row of data) await delegate(name).create({ data: row }); return { count: data.length }; },
+  });
+  const prisma: any = {
+    serviceCategory: delegate("categories"), legacyService: delegate("services"), customerProfile: delegate("customers"),
+    specialist: delegate("specialists"), booking: delegate("bookings"), customerServiceHistory: delegate("history"), lookbookEntry: delegate("lookbook"),
+    mediaAsset: delegate("media"), cmsSection: delegate("sections"), customerNotification: delegate("notifications"), activityLog: delegate("logs"),
+    browserDataImport: delegate("imports"), siteConfiguration: delegate("siteConfig"), salonSettings: delegate("salonSettings"), cmsHero: delegate("hero"), holiday: delegate("holidays"),
+    $queryRaw: async () => [],
+    $transaction: async (callback: (tx: any) => Promise<unknown>) => {
+      const before = structuredClone(db);
+      try { return await callback(prisma); }
+      catch (error) { for (const name of names) db[name] = before[name]; db.creates = before.creates; throw error; }
+    },
+  };
+  return { prisma: prisma as PrismaClientLike, db };
+}
+
+const category = (id: string, slug: string, parentId: string | null = null) => ({ id, slug, nameFa: `فارسی ${id}`, nameEn: `English ${id}`, descriptionFa: "توضیح", descriptionEn: "description", parentId, order: 4, isActive: true, price: 250000, durationMinutes: 60, depositEnabled: false, depositType: "percent", depositValue: 0 });
+const customer = (id: string, phone: string) => ({ id, fullName: "Synthetic Customer", name: "Synthetic", familyName: "Customer", phone, email: `${id}@example.test`, password: "NEVER_IMPORT_PLAINTEXT_PASSWORD", role: "customer", createdAt: "2035-01-01T00:00:00.000Z", avatar: "/images/synthetic/avatar.jpg", notes: "fixture note" });
+
+test("import planning validates exact versioned digests and performs no database writes", async () => {
+  const { prisma, db } = fakePrisma();
+  const service = new BrowserBackupImportService(prisma, () => new Date("2036-01-03T00:00:00Z"));
+  const source = backup({ [BACKUP_KEYS.categories]: [category("cat-import", "cat-import")], [BACKUP_KEYS.customers]: [customer("cust-import", "+15550101")] });
+  const plan = await service.createPlan(source, "admin-fixture");
+  assert.equal(plan.totals.importable, 2);
+  assert.equal(plan.byEntity.categories.importable, 1);
+  assert.equal(plan.byEntity.customers.importable, 1);
+  assert.equal(db.creates, 0);
+  const broken = structuredClone(source);
+  broken.data.localStorage[BACKUP_KEYS.categories] = JSON.stringify([category("cat-tampered", "cat-tampered")]);
+  await assert.rejects(() => service.createPlan(broken, "admin-fixture"), { code: "BACKUP_TAMPERED" });
+  assert.equal(db.creates, 0);
+});
+
+test("explicit insert-only commit preserves source IDs, ignores plaintext credentials, reports unsupported entities, and is idempotent", async () => {
+  const { prisma, db } = fakePrisma();
+  const service = new BrowserBackupImportService(prisma);
+  const source = backup({
+    [BACKUP_KEYS.categories]: [category("cat-root", "cat-root"), category("cat-child", "cat-child", "cat-root")],
+    [BACKUP_KEYS.customers]: [customer("cust-safe", "+15550102")],
+    [BACKUP_KEYS.bookings]: [{ id: "bk-not-imported", customerId: "guest-id", categoryId: "cat-root", specialistId: "spec-id", date: "2036-01-09", jalaliDate: "1414/10/20", timeSlot: "09:00", customerName: "Synthetic Guest", customerPhone: "+15550999", status: "pending", totalPrice: 250000, depositAmount: 0, remainingAmount: 250000, paymentStatus: "unpaid", durationMinutes: 60 }],
+  });
+  const plan = await service.createPlan(source, "admin-fixture");
+  assert.equal(plan.totals.importable, 3);
+  assert.equal(plan.byEntity.bookings.skipped, 1);
+  await assert.rejects(() => service.commit(source, "admin-fixture", plan.planToken, "not the confirmation"), { code: "IMPORT_CONFIRMATION_REQUIRED" });
+  const confirmation = `IMPORT ${plan.backupSha256.slice(0, 12)}`;
+  const result = await service.commit(source, "admin-fixture", plan.planToken, confirmation);
+  assert.equal(result.imported, 3);
+  assert.deepEqual(db.categories.map((row) => row.id).sort(), ["cat-child", "cat-root"]);
+  assert.equal(db.categories.find((row) => row.id === "cat-child").parentId, "cat-root");
+  assert.equal(db.customers[0].id, "cust-safe");
+  assert.equal("password" in db.customers[0], false);
+  assert.equal("role" in db.customers[0], false);
+  assert.equal(result.unsupported, 0);
+  const repeated = await service.commit(source, "admin-fixture", plan.planToken, confirmation);
+  assert.equal(repeated.alreadyImported, true);
+  assert.equal(db.categories.length, 2);
+  assert.equal(db.customers.length, 1);
+  assert.equal(db.imports.length, 1);
+});
+
+test("existing ID, slug, phone and email conflicts are reported without overwrite", async () => {
+  const { prisma, db } = fakePrisma({ categories: [{ id: "same-id", slug: "original-slug" }], customers: [{ id: "same-customer", phone: "+15550103", email: "existing@example.test", fullName: "Original" }] });
+  const service = new BrowserBackupImportService(prisma);
+  const source = backup({
+    [BACKUP_KEYS.categories]: [category("same-id", "new-slug"), category("new-id", "original-slug")],
+    [BACKUP_KEYS.customers]: [customer("same-customer", "+15550104"), customer("new-customer", "+15550103"), { ...customer("email-collision", "+15550105"), email: "existing@example.test" }],
+  });
+  const plan = await service.createPlan(source, "admin-fixture");
+  assert.equal(plan.byEntity.categories.conflicting, 2);
+  assert.equal(plan.byEntity.customers.conflicting, 3);
+  assert.equal(db.creates, 0);
+  assert.equal(db.categories[0].slug, "original-slug");
+  assert.equal(db.customers[0].fullName, "Original");
+});
+
+test("transaction failure leaves all import targets unchanged", async () => {
+  const { prisma, db } = fakePrisma({ failCreate: true });
+  const service = new BrowserBackupImportService(prisma);
+  const source = backup({ [BACKUP_KEYS.categories]: [category("cat-rollback", "cat-rollback")] });
+  const plan = await service.createPlan(source, "admin-fixture");
+  await assert.rejects(() => service.commit(source, "admin-fixture", plan.planToken, `IMPORT ${plan.backupSha256.slice(0, 12)}`), { code: "IMPORT_TRANSACTION_FAILED" });
+  assert.equal(db.categories.length, 0);
+  assert.equal(db.imports.length, 0);
+  assert.equal(db.logs.length, 0);
+});
+
+const relationSpecialist = (id: string, categoryIds = ["root-a"]) => ({ id, name: "Synthetic Specialist", nameEn: "Synthetic Specialist", role: "stylist", bio: "synthetic", image: "/images/specialist.jpg", categoryIds, isActive: true, capacityPerSlot: 1, workingHours: Array.from({ length: 7 }, (_, dayOfWeek) => ({ dayOfWeek, isWorking: dayOfWeek < 5, start: "09:00", end: "17:00", breaks: [] })), daysOff: [] });
+const relationBooking = (overrides: Record<string, unknown> = {}) => ({ id: "booking-a", customerId: "customer-a", categoryId: "root-a", subCategoryId: "child-a", serviceId: "child-a", specialistId: "specialist-a", date: "2036-01-09", jalaliDate: "1414/10/20", timeSlot: "09:00", status: "pending", totalPrice: 250000, depositAmount: 0, remainingAmount: 250000, durationMinutes: 60, customerName: "Synthetic Customer", customerPhone: "+15550102", ...overrides });
+const relationHistory = (overrides: Record<string, unknown> = {}) => ({ id: "history-a", customerId: "customer-a", bookingId: "booking-a", categoryId: "child-a", specialistId: "specialist-a", date: "2036-01-09", jalaliDate: "1414/10/20", specialistName: "Synthetic Specialist", serviceName: "Synthetic Service", pricePaid: 250000, status: "completed", ...overrides });
+const relationLookbook = (overrides: Record<string, unknown> = {}) => ({ id: "lookbook-a", titleFa: "نمونه", titleEn: "Example", categoryId: "root-a", subCategoryId: "child-a", mediaType: "single", ...overrides });
+function relationBackup(options: { categories?: any[]; customers?: any[]; specialists?: any[]; bookings?: any[]; history?: any[]; lookbook?: any[] }) {
+  return backup({
+    [BACKUP_KEYS.categories]: options.categories ?? [], [BACKUP_KEYS.customers]: options.customers ?? [],
+    [BACKUP_KEYS.specialists]: options.specialists ?? [], [BACKUP_KEYS.bookings]: options.bookings ?? [],
+    [BACKUP_KEYS.history]: options.history ?? [], [BACKUP_KEYS.lookbook]: options.lookbook ?? [],
+  });
+}
+
+ test("planned booking/history relationships require the exact linked customer, date, specialist, and service category", async (t) => {
+  const root = category("root-a", "root-a"); const child = category("child-a", "child-a", "root-a");
+  const rootB = category("root-b", "root-b"); const childB = category("child-b", "child-b", "root-b");
+  const valid = relationBackup({ categories: [root, child], customers: [customer("customer-a", "+15550102")], specialists: [relationSpecialist("specialist-a")], bookings: [relationBooking()], history: [relationHistory()] });
+  const { prisma } = fakePrisma();
+  const service = new BrowserBackupImportService(prisma);
+  const validPlan = await service.createPlan(valid, "admin-fixture");
+  assert.equal(validPlan.byEntity.bookings.importable, 1);
+  assert.equal(validPlan.byEntity.history.importable, 1);
+
+  const mismatches = [
+    { label: "a different customer", history: relationHistory({ customerId: "customer-b" }), customers: [customer("customer-a", "+15550102"), customer("customer-b", "+15550103")] },
+    { label: "a guest booking without an exact profile link", booking: relationBooking({ customerId: "unmatched-guest-id" }) },
+    { label: "a different date", history: relationHistory({ date: "2036-01-10" }) },
+    { label: "a different specialist", history: relationHistory({ specialistId: "specialist-b" }), specialists: [relationSpecialist("specialist-a"), relationSpecialist("specialist-b")] },
+    { label: "a different service category", history: relationHistory({ categoryId: "root-b" }), categories: [root, child, rootB, childB] },
+  ];
+  for (const [index, scenario] of mismatches.entries()) await t.test(scenario.label, async () => {
+    const source = relationBackup({ categories: scenario.categories ?? [root, child], customers: scenario.customers ?? [customer("customer-a", "+15550102")], specialists: scenario.specialists ?? [relationSpecialist("specialist-a")], bookings: [scenario.booking ?? relationBooking()], history: [scenario.history ?? relationHistory()] });
+    const plan = await new BrowserBackupImportService(fakePrisma().prisma).createPlan(source, `admin-mismatch-${index}`);
+    assert.equal(plan.byEntity.history.importable, 0);
+    assert.equal(plan.byEntity.history.skipped, 1);
+  });
+
+  const wrongChild = relationBackup({ categories: [root, rootB, childB], customers: [customer("customer-a", "+15550102")], specialists: [relationSpecialist("specialist-a")], bookings: [relationBooking({ subCategoryId: "child-b", serviceId: "child-b" })], lookbook: [relationLookbook({ subCategoryId: "child-b" })] });
+  const wrongChildPlan = await new BrowserBackupImportService(fakePrisma().prisma).createPlan(wrongChild, "admin-wrong-child");
+  assert.equal(wrongChildPlan.byEntity.bookings.importable, 0);
+  assert.equal(wrongChildPlan.byEntity.lookbook.importable, 0);
+  assert.equal(wrongChildPlan.byEntity.bookings.skipped, 1);
+  assert.equal(wrongChildPlan.byEntity.lookbook.skipped, 1);
+
+  const validLookbook = relationBackup({ categories: [root, child], lookbook: [relationLookbook()] });
+  const validLookbookPlan = await new BrowserBackupImportService(fakePrisma().prisma).createPlan(validLookbook, "admin-valid-lookbook");
+  assert.equal(validLookbookPlan.byEntity.lookbook.importable, 1);
+});
+
+test("the same exact relationship checks accept valid PostgreSQL-shaped category, customer, specialist and booking rows already present", async () => {
+  const root = category("root-a", "root-a"); const child = category("child-a", "child-a", "root-a");
+  const rootB = category("root-b", "root-b"); const childB = category("child-b", "child-b", "root-b");
+  const existingCustomer = { id: "customer-a", phone: "+15550102", email: "customer-a@example.test", fullName: "Synthetic Customer" };
+  const existingSpecialist = { id: "specialist-a" };
+  const existingBooking = { id: "db-booking-a", customerProfileId: "customer-a", categoryId: "root-a", subCategoryId: "child-a", serviceId: "child-a", specialistId: "specialist-a", date: new Date("2036-01-09T00:00:00.000Z") };
+  const { prisma } = fakePrisma({ categories: [root, child, rootB, childB], customers: [existingCustomer], specialists: [existingSpecialist], bookings: [existingBooking, { ...existingBooking, id: "db-booking-guest", customerProfileId: null }] });
+  const importer = new BrowserBackupImportService(prisma);
+  const good = relationBackup({ history: [relationHistory({ id: "history-db-valid", bookingId: "db-booking-a" })], lookbook: [relationLookbook({ id: "lookbook-db-valid" })] });
+  const plan = await importer.createPlan(good, "admin-db-relations");
+  assert.equal(plan.byEntity.history.importable, 1);
+  assert.equal(plan.byEntity.lookbook.importable, 1);
+
+  const guest = relationBackup({ history: [relationHistory({ id: "history-db-guest", bookingId: "db-booking-guest" })] });
+  assert.equal((await importer.createPlan(guest, "admin-db-guest")).byEntity.history.importable, 0);
+  const wrongDbChild = relationBackup({ lookbook: [relationLookbook({ id: "lookbook-db-wrong-child", subCategoryId: "child-b" })] });
+  assert.equal((await importer.createPlan(wrongDbChild, "admin-db-wrong-child")).byEntity.lookbook.importable, 0);
+});
+
+test("commit revalidates changed relations and rolls back dependent rows", async (t) => {
+  await t.test("a subcategory moved after planning", async () => {
+    const root = category("root-a", "root-a"); const otherRoot = category("root-b", "root-b"); const child = category("child-a", "child-a", "root-a");
+    const { prisma, db } = fakePrisma({ categories: [root, otherRoot, child] });
+    const source = relationBackup({ lookbook: [relationLookbook()] });
+    const importer = new BrowserBackupImportService(prisma);
+    const plan = await importer.createPlan(source, "admin-commit-recheck");
+    assert.equal(plan.byEntity.lookbook.importable, 1);
+    db.categories.find((row: any) => row.id === "child-a").parentId = "root-b";
+    await assert.rejects(() => importer.commit(source, "admin-commit-recheck", plan.planToken, `IMPORT ${plan.backupSha256.slice(0, 12)}`), { code: "IMPORT_RELATION_CHANGED" });
+    assert.equal(db.lookbook.length, 0);
+    assert.equal(db.imports.length, 0);
+  });
+  await t.test("a booking customer profile changes after planning", async () => {
+    const root = category("root-a", "root-a"); const child = category("child-a", "child-a", "root-a");
+    const customers = [customer("customer-a", "+15550102"), customer("customer-b", "+15550103")];
+    const existingBooking = { id: "booking-a", customerProfileId: "customer-a", categoryId: "root-a", subCategoryId: "child-a", serviceId: "child-a", specialistId: "specialist-a", date: new Date("2036-01-09T00:00:00.000Z") };
+    const { prisma, db } = fakePrisma({ categories: [root, child], customers, specialists: [{ id: "specialist-a" }], bookings: [existingBooking] });
+    const source = relationBackup({ history: [relationHistory()] });
+    const importer = new BrowserBackupImportService(prisma);
+    const plan = await importer.createPlan(source, "admin-booking-recheck");
+    assert.equal(plan.byEntity.history.importable, 1);
+    db.bookings[0].customerProfileId = "customer-b";
+    await assert.rejects(() => importer.commit(source, "admin-booking-recheck", plan.planToken, `IMPORT ${plan.backupSha256.slice(0, 12)}`), { code: "IMPORT_RELATION_CHANGED" });
+    assert.equal(db.history.length, 0);
+    assert.equal(db.imports.length, 0);
+  });
+});

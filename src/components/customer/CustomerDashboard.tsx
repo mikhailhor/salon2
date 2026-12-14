@@ -6,16 +6,16 @@ import { formatToman, BOOKING_STATUSES } from "@/lib/format";
 import { formatJalaliDateTime, isoToJalaliDisplay } from "@/lib/jalali";
 import { canAccessCustomerDashboard, PAYMENT_STATUS_LABELS } from "@/lib/bookingStatus";
 import { getCustomerDossier } from "@/lib/customerDossier";
-import { listAdminCustomerBookings, listAdminCategories, listAdminSpecialists } from "@/lib/adminManagementApi";
+import { listAdminCustomerBookings, listAdminCustomerHistory, listAdminCategories, listAdminSpecialists } from "@/lib/adminManagementApi";
 import type { Booking, ServiceCategory, Specialist } from "@/types";
 import { cn } from "@/utils/cn";
 
 type DashboardTab = "overview" | "bookings" | "history" | "profile" | "payments";
-type ManagerDashboardData = { customerId: string; bookings: Booking[]; categories: ServiceCategory[]; specialists: Specialist[]; loading: boolean; error: string | null };
+type ManagerDashboardData = { customerId: string; bookings: Booking[]; history: import("@/types").BeautyHistory[]; categories: ServiceCategory[]; specialists: Specialist[]; loading: boolean; error: string | null };
 
 export default function CustomerDashboard({ onClose, managerCustomerId }: { onClose?: () => void; managerCustomerId?: string }) {
-  const { user: authUser, isAdmin, logout } = useAuth();
-  const { customers, bookings: localBookings, history, getCategoryById, specialists: localSpecialists, notifications, updateCustomer } = useData();
+  const { user: authUser, isAdmin, logout, updateProfile } = useAuth();
+  const { customers, bookings: localBookings, history, getCategoryById, specialists: localSpecialists, notifications, updateCustomer, refresh } = useData();
   const managerMode = managerCustomerId !== undefined;
   const selectedCustomer = managerMode ? customers.find((item) => item.id === managerCustomerId && item.role === "customer") || null : null;
   const [tab, setTab] = useState<DashboardTab>("overview");
@@ -37,13 +37,13 @@ export default function CustomerDashboard({ onClose, managerCustomerId }: { onCl
     }
 
     let active = true;
-    setManagerData({ customerId: managerCustomerId, bookings: [], categories: [], specialists: [], loading: true, error: null });
-    void Promise.all([listAdminCustomerBookings(managerCustomerId), listAdminCategories(), listAdminSpecialists()])
-      .then(([bookings, categories, specialists]) => {
-        if (active) setManagerData({ customerId: managerCustomerId, bookings, categories, specialists, loading: false, error: null });
+    setManagerData({ customerId: managerCustomerId, bookings: [], history: [], categories: [], specialists: [], loading: true, error: null });
+    void Promise.all([listAdminCustomerBookings(managerCustomerId), listAdminCustomerHistory(managerCustomerId), listAdminCategories(), listAdminSpecialists()])
+      .then(([bookings, history, categories, specialists]) => {
+        if (active) setManagerData({ customerId: managerCustomerId, bookings, history, categories, specialists, loading: false, error: null });
       })
       .catch((error) => {
-        if (active) setManagerData({ customerId: managerCustomerId, bookings: [], categories: [], specialists: [], loading: false, error: error instanceof Error ? error.message : "دریافت اطلاعات رزروها انجام نشد." });
+        if (active) setManagerData({ customerId: managerCustomerId, bookings: [], history: [], categories: [], specialists: [], loading: false, error: error instanceof Error ? error.message : "دریافت اطلاعات مشتری انجام نشد." });
       });
     return () => { active = false; };
   }, [managerMode, managerCustomerId, isAdmin, selectedCustomer?.id, managerReloadKey]);
@@ -54,8 +54,9 @@ export default function CustomerDashboard({ onClose, managerCustomerId }: { onCl
   const managerBookings = managerDataMatches ? managerData?.bookings || [] : [];
   const managerCategories = managerDataMatches ? managerData?.categories || [] : [];
   const managerSpecialists = managerDataMatches ? managerData?.specialists || [] : [];
+  const managerHistory = managerDataMatches ? managerData?.history || [] : [];
   const managerDossier = managerMode && isAdmin && managerCustomerId
-    ? getCustomerDossier(managerCustomerId, customers, managerBookings, history, notifications)
+    ? getCustomerDossier(managerCustomerId, customers, managerBookings, managerHistory, notifications)
     : null;
   const customer = managerMode
     ? managerDossier?.customer || null
@@ -75,7 +76,7 @@ export default function CustomerDashboard({ onClose, managerCustomerId }: { onCl
     return [...rows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }, [customerId, managerMode, managerDossier, localBookings]);
   const upcoming = myBookings.filter((booking) => ["pending", "awaiting_payment", "confirmed"].includes(booking.status));
-  const myHistory = useMemo(() => history.filter((entry) => entry.customerId === customerId), [history, customerId]);
+  const myHistory = managerMode ? managerDossier?.history || [] : history.filter((entry) => entry.customerId === customerId);
   const myNotifications = useMemo(() => notifications.filter((notification) => notification.customerId === customerId).slice(0, 10), [notifications, customerId]);
   const itemNameOf = (booking: Booking) => managerMode
     ? managerCategories.find((category) => category.id === booking.serviceId)?.nameFa || "—"
@@ -286,7 +287,7 @@ export default function CustomerDashboard({ onClose, managerCustomerId }: { onCl
               <label className="block"><span className="text-xs font-medium text-mist">آواتار URL</span><input value={avatar} onChange={(e) => setAvatar(e.target.value)} placeholder="https://..." dir="ltr" className="mt-2 w-full rounded-xl border border-white/10 bg-ink-3 p-3.5 text-sm text-ivory outline-none transition-colors placeholder:text-mist/50 focus:border-champagne" /></label>
               {avatar && <img src={avatar} alt="avatar" className="mx-auto h-24 w-24 rounded-full object-cover ring-2 ring-champagne/20" />}
               <button
-                onClick={() => { if (customer.role !== "customer") return; updateCustomer(customer.id, { fullName, phone, email, avatar, name: fullName.split(" ")[0] }); alert("پروفایل به‌روزرسانی شد"); }}
+                onClick={() => { if (customer.role !== "customer") return; void (managerMode ? updateCustomer(customer.id, { fullName, phone, email, avatar }) : updateProfile({ fullName, phone, email, avatar })).then(async (result: any) => { const ok = typeof result === "boolean" ? result : result.ok; if (!ok) { alert(result?.message || "ذخیره پروفایل ناموفق بود."); return; } await refresh(); if (!managerMode) alert("پروفایل با پاسخ PostgreSQL به‌روزرسانی شد."); }); }}
                 className="mt-2 rounded-full bg-champagne py-3.5 text-sm font-bold text-ink shadow-[0_4px_16px_rgba(198,165,106,0.25)] transition-all hover:bg-champagne-2 active:scale-[0.98]"
               >
                 ذخیره تغییرات

@@ -18,6 +18,7 @@ import { CustomerAuthService } from "./services/customerAuthService.js";
 import { LocalMediaStorageService } from "./services/mediaStorageService.js";
 import { PersistentDataService } from "./services/persistentDataService.js";
 import { BrowserBackupPreviewService, PrismaBrowserBackupPreviewRepository } from "./services/browserBackupPreviewService.js";
+import { BrowserBackupImportService } from "./services/browserBackupImportService.js";
 
 const port = Number(process.env.PORT ?? 4000);
 const host = process.env.HOST ?? "127.0.0.1";
@@ -33,8 +34,10 @@ const adminSettings = new AdminSettingsService(new PrismaAdminSettingsRepository
 const adminBookings = new AdminBookingService(new PrismaAdminBookingRepository(prisma));
 const adminReports = new AdminReportService(new PrismaAdminReportRepository(prisma));
 const customerAuth = new CustomerAuthService(prisma);
-const persistentData = new PersistentDataService(prisma, new LocalMediaStorageService());
+const mediaStorage = new LocalMediaStorageService();
+const persistentData = new PersistentDataService(prisma, mediaStorage);
 const browserBackupPreview = new BrowserBackupPreviewService(new PrismaBrowserBackupPreviewRepository(prisma));
+const browserBackupImporter = new BrowserBackupImportService(prisma, () => new Date(), mediaStorage);
 let bootstrapUsername = process.env.ADMIN_BOOTSTRAP_USERNAME;
 let bootstrapPassword = process.env.ADMIN_BOOTSTRAP_PASSWORD;
 if (Boolean(bootstrapUsername) !== Boolean(bootstrapPassword)) {
@@ -63,6 +66,7 @@ const app = buildApp(salonService, {
   customerAuth,
   persistentData,
   browserBackupPreview,
+  browserBackupImporter,
   allowedAdminOrigins,
   allowedCustomerOrigins,
 });

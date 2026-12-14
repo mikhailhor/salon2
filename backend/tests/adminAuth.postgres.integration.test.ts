@@ -227,6 +227,14 @@ test("PostgreSQL additive migration adds only admin tables and leaves pre-existi
   assert.deepEqual(referencedTables, ["AdminAccount"]);
   assert.doesNotMatch(additiveSql, /^\s*(?:ALTER TABLE|DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
 
+  const browserImportSql = await readFile(new URL("../prisma/migrations/20261216000000_browser_data_import/migration.sql", import.meta.url), "utf8");
+  assert.match(browserImportSql, /CREATE TABLE \"BrowserDataImport\"/);
+  assert.match(browserImportSql, /CREATE TABLE \"LegacyService\"/);
+  assert.match(browserImportSql, /REFERENCES \"ServiceCategory\"\(\"id\"\)/);
+  assert.match(browserImportSql, /ADD COLUMN \"legacyUsedIn\" JSONB/);
+  assert.match(browserImportSql, /ADD COLUMN \"legacyActorId\" TEXT/);
+  assert.doesNotMatch(browserImportSql, /^\s*(?:DROP TABLE|TRUNCATE(?: TABLE)?|DELETE\s+FROM|UPDATE\s+)/im);
+
   const mediaVisibilitySql = await readFile(new URL("../prisma/migrations/20261215000000_media_publicity_history/migration.sql", import.meta.url), "utf8");
   assert.match(mediaVisibilitySql, /ADD COLUMN \"everPublic\" BOOLEAN NOT NULL DEFAULT false/);
   assert.match(mediaVisibilitySql, /SET \"everPublic\" = true\s+WHERE \"isPublic\" = true/);
@@ -241,6 +249,10 @@ test("PostgreSQL additive migration adds only admin tables and leaves pre-existi
   ]);
   assert.match(contentSql, /ALTER TABLE \"Booking\" ADD COLUMN \"customerProfileId\" TEXT/);
   assert.doesNotMatch(contentSql, /^\s*(?:DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
+  const lookbookMediaSql = await readFile(new URL("../prisma/migrations/20261217000000_lookbook_video_media/migration.sql", import.meta.url), "utf8");
+  assert.match(lookbookMediaSql, /ADD COLUMN \"videoMediaId\" TEXT/);
+  assert.match(lookbookMediaSql, /FOREIGN KEY \(\"videoMediaId\"\) REFERENCES \"MediaAsset\"\(\"id\"\) ON DELETE RESTRICT/);
+  assert.doesNotMatch(lookbookMediaSql, /^\s*(?:DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
 
   const initialTables = await prisma.$queryRaw`
     SELECT table_name::text AS table_name FROM information_schema.tables
@@ -248,9 +260,9 @@ test("PostgreSQL additive migration adds only admin tables and leaves pre-existi
     ORDER BY table_name
   ` as Array<{ table_name: string }>;
   assert.deepEqual(initialTables.map((row) => row.table_name), [
-    "ActivityLog", "AdminAccount", "AdminSession", "Booking", "CmsHero", "CmsSection", "CustomerCredential",
+    "ActivityLog", "AdminAccount", "AdminSession", "Booking", "BrowserDataImport", "CmsHero", "CmsSection", "CustomerCredential",
     "CustomerNotification", "CustomerPreference", "CustomerProfile", "CustomerServiceHistory", "CustomerSession",
-    "Holiday", "LookbookEntry", "MediaAsset", "MediaUsage", "SalonSettings", "ServiceCategory",
+    "Holiday", "LegacyService", "LookbookEntry", "MediaAsset", "MediaUsage", "SalonSettings", "ServiceCategory",
     "SiteConfiguration", "SitePhone", "SiteSocialLink", "Specialist", "SpecialistCategory", "SpecialistDayOff",
     "WorkingBreak", "WorkingHour",
   ]);

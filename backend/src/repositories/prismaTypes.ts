@@ -18,6 +18,7 @@ export interface PrismaDelegate {
 
 export interface PrismaClientLike {
   serviceCategory: PrismaDelegate;
+  legacyService: PrismaDelegate;
   specialist: PrismaDelegate;
   specialistCategory: PrismaDelegate;
   workingHour: PrismaDelegate;
@@ -43,6 +44,7 @@ export interface PrismaClientLike {
   mediaAsset: PrismaDelegate;
   mediaUsage: PrismaDelegate;
   activityLog: PrismaDelegate;
+  browserDataImport: PrismaDelegate;
   $queryRaw(strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown>;
   $executeRaw(strings: TemplateStringsArray, ...values: unknown[]): Promise<number>;
   $transaction<T>(

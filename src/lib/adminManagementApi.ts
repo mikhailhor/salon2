@@ -1,5 +1,5 @@
 import { adminAuthRequest } from "./adminAuthApi.ts";
-import type { Booking, ServiceCategory, Specialist, WorkingHour } from "@/types";
+import type { BeautyHistory, Booking, ServiceCategory, Specialist, WorkingHour } from "@/types";
 
 type ApiCategory = { id: string; slug: string; nameFa: string; nameEn: string; descriptionFa: string; descriptionEn: string; image: string | null; icon: string | null; parentId: string | null; order: number; isActive: boolean; color: string | null; priceToman: number | null; priceMaxToman: number | null; durationMinutes: number | null; depositEnabled: boolean; depositType: "fixed" | "percent"; depositValue: number };
 export function fromApiCategory(row: ApiCategory): ServiceCategory {
@@ -36,6 +36,20 @@ export async function listAdminBookings(params: URLSearchParams) {
 }
 
 /** Fetch every server-filtered page for one customer; never load the full booking set to filter locally. */
+export async function listAdminCustomerHistory(customerId: string): Promise<BeautyHistory[]> {
+  if (typeof customerId !== "string" || customerId.length < 1 || customerId.length > 100) throw new TypeError("customerId is invalid");
+  const rows: BeautyHistory[] = []; let page = 1; let total = 0;
+  do {
+    const result = await adminAuthRequest<{ data: any[]; total: number }>(`/api/admin/customers/${encodeURIComponent(customerId)}/history?page=${page}&pageSize=100`);
+    if (!Number.isInteger(result.total) || result.total < 0 || !Array.isArray(result.data)) throw new Error("Customer history response is invalid");
+    total = result.total;
+    rows.push(...result.data.map((row) => ({ id: row.id, customerId: row.customerId, bookingId: row.bookingId ?? undefined, categoryId: row.categoryId, date: typeof row.date === "string" ? row.date.slice(0, 10) : new Date(row.date).toISOString().slice(0, 10), jalaliDate: row.jalaliDate, specialistId: row.specialistId ?? "", specialistName: row.specialistName, serviceName: row.serviceName, beforeImage: row.beforeImage ?? row.beforeImageUrl ?? undefined, beforeMediaId: row.beforeMediaId ?? null, afterImage: row.afterImage ?? row.afterImageUrl ?? undefined, afterMediaId: row.afterMediaId ?? null, description: row.description ?? undefined, pricePaid: row.pricePaidToman ?? 0, status: row.status })));
+    if (!result.data.length && rows.length < total) throw new Error("Customer history pagination ended early");
+    page++; if (page > 1_000_000) throw new Error("Customer history pagination exceeded the supported limit");
+  } while (rows.length < total);
+  return rows;
+}
+
 export async function listAdminCustomerBookings(customerId: string): Promise<Booking[]> {
   if (typeof customerId !== "string" || customerId.length < 1 || customerId.length > 100) {
     throw new TypeError("customerId is invalid");

@@ -14,6 +14,7 @@ import { createCustomerGuard } from "./services/customerAuthGuard.js";
 import { PersistentDataService } from "./services/persistentDataService.js";
 import { MAX_MEDIA_BYTES } from "./services/mediaStorageService.js";
 import { BROWSER_BACKUP_MAX_BYTES, BrowserBackupPreviewService, PreviewInputError } from "./services/browserBackupPreviewService.js";
+import { BrowserBackupImportService } from "./services/browserBackupImportService.js";
 
 const availabilityQuerySchema = {
   type: "object",
@@ -141,6 +142,7 @@ export function buildApp(service: SalonService, options: {
   customerAuth?: CustomerAuthService;
   persistentData?: PersistentDataService;
   browserBackupPreview?: BrowserBackupPreviewService;
+  browserBackupImporter?: BrowserBackupImportService;
   allowedCustomerOrigins?: string[];
   allowedAdminOrigins?: string[];
   production?: boolean;
@@ -256,6 +258,35 @@ export function buildApp(service: SalonService, options: {
       app.get("/api/admin/bookings", { schema: { querystring: bookingListSchema }, preHandler: requireAdmin }, async (request, reply) => { reply.header("Cache-Control", "no-store"); return { data: await options.adminBookings!.list(request.query as Record<string, unknown>) }; });
       app.get<{ Params: { id: string } }>("/api/admin/bookings/:id", { schema: { params: idParamsSchema }, preHandler: requireAdmin }, async (request, reply) => { reply.header("Cache-Control", "no-store"); return { data: await options.adminBookings!.get(request.params.id) }; });
       app.patch<{ Params: { id: string } }>("/api/admin/bookings/:id/status", { schema: { body: bookingStatusSchema, params: idParamsSchema }, preHandler: requireCsrf }, async (request, reply) => { const data = await options.adminBookings!.changeStatus(request.params.id, request.body, request.admin!.id); reply.header("Cache-Control", "no-store"); return { data }; });
+    }
+
+    if (options.browserBackupImporter) {
+      const importBodySchema = { type: "object", additionalProperties: false, required: ["backup"], properties: { backup: { type: "object" } } } as const;
+      const commitBodySchema = { type: "object", additionalProperties: false, required: ["backup", "planToken", "confirmation"], properties: { backup: { type: "object" }, planToken: { type: "string", minLength: 20, maxLength: 2048 }, confirmation: { type: "string", minLength: 1, maxLength: 64 } } } as const;
+      const sizeLimit = BROWSER_BACKUP_MAX_BYTES + 16_384;
+      app.post("/api/admin/migration-import/plan", { bodyLimit: sizeLimit, schema: { body: importBodySchema }, preHandler: requireCsrf }, async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        if (Buffer.byteLength(JSON.stringify(request.body), "utf8") > sizeLimit) return reply.code(413).send({ error: { code: "IMPORT_TOO_LARGE", message: "حجم نسخهٔ پشتیبان از حد مجاز بیشتر است." } });
+        try { return { data: await options.browserBackupImporter!.createPlan((request.body as any).backup, request.admin!.id) }; }
+        catch (error) {
+          if (error instanceof PreviewInputError) return reply.code(400).send({ error: { code: error.code, message: "فایل پشتیبان نامعتبر، دست‌کاری‌شده یا غیرقابل‌پشتیبانی است." } });
+          if (error instanceof ApiError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
+          return reply.code(503).send({ error: { code: "IMPORT_PLAN_UNAVAILABLE", message: "برنامهٔ واردسازی ساخته نشد؛ هیچ داده‌ای تغییر نکرد." } });
+        }
+      });
+      app.post("/api/admin/migration-import/commit", { bodyLimit: sizeLimit, schema: { body: commitBodySchema }, preHandler: requireCsrf }, async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        if (Buffer.byteLength(JSON.stringify(request.body), "utf8") > sizeLimit) return reply.code(413).send({ error: { code: "IMPORT_TOO_LARGE", message: "حجم نسخهٔ پشتیبان از حد مجاز بیشتر است." } });
+        try {
+          const body = request.body as { backup: unknown; planToken: string; confirmation: string };
+          const result = await options.browserBackupImporter!.commit(body.backup, request.admin!.id, body.planToken, body.confirmation);
+          return { data: result };
+        } catch (error) {
+          if (error instanceof PreviewInputError) return reply.code(400).send({ error: { code: error.code, message: "فایل پشتیبان نامعتبر، دست‌کاری‌شده یا غیرقابل‌پشتیبانی است." } });
+          if (error instanceof ApiError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
+          return reply.code(503).send({ error: { code: "IMPORT_FAILED", message: "واردسازی کامل نشد؛ هیچ موفقیتی تأیید نمی‌شود." } });
+        }
+      });
     }
 
     if (options.browserBackupPreview) {

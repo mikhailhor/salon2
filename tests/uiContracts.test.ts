@@ -34,9 +34,9 @@ test("admin and customer panels stay distinct while customer account records are
   assert.match(app, /user\.role !== "customer" \|\| isAdmin/);
   assert.match(dashboard, /canAccessCustomerDashboard\(authUser\)/);
   assert.match(dashboard, /managerCustomerId\?: string/);
-  assert.match(dashboard, /getCustomerDossier\(managerCustomerId, customers, managerBookings, history, notifications\)/);
+  assert.match(dashboard, /getCustomerDossier\(managerCustomerId, customers, managerBookings, managerHistory, notifications\)/);
   assert.match(dashboard, /listAdminCustomerBookings\(managerCustomerId\)/);
-  assert.match(dashboard, /Promise\.all\(\[listAdminCustomerBookings\(managerCustomerId\), listAdminCategories\(\), listAdminSpecialists\(\)\]\)/);
+  assert.match(dashboard, /Promise\.all\(\[listAdminCustomerBookings\(managerCustomerId\), listAdminCustomerHistory\(managerCustomerId\), listAdminCategories\(\), listAdminSpecialists\(\)\]\)/);
   assert.match(dashboard, /{ id: "overview", label: "داشبورد" }/);
   assert.match(dashboard, /{ id: "bookings", label:/);
   assert.match(dashboard, /{ id: "history", label:/);
@@ -45,10 +45,10 @@ test("admin and customer panels stay distinct while customer account records are
   assert.match(dashboard, /myNotifications\.map/);
   assert.match(dashboard, /managerMode \? managerDossier\?\.bookings/);
   assert.match(dashboard, /managerCategories\.find\(\(category\) => category\.id === booking\.serviceId\)/);
-  assert.match(dashboard, /const \{ user: authUser, isAdmin, logout \} = useAuth\(\)/);
+  assert.match(dashboard, /const \{ user: authUser, isAdmin, logout, updateProfile \} = useAuth\(\)/);
   assert.match(dashboard, /managerMode && isAdmin && managerCustomerId/);
   assert.doesNotMatch(dashboard, /setAdminSession|setCustomerUser|setAdminCsrfToken/);
-  assert.match(dashboard, /updateCustomer\(customer\.id,/);
+  assert.match(dashboard, /updateProfile\(\{ fullName, phone, email, avatar \}\)/);
   assert.match(dashboard, /!managerMode &&/);
   assert.match(dashboard, /if \(managerMode && !isAdmin\)/);
   assert.match(dashboard, /if \(!managerMode && !canAccessCustomerDashboard\(authUser\)\)/);

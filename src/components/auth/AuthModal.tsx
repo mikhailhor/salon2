@@ -23,10 +23,10 @@ export default function AuthModal({ open, onClose, initialMode = "login" }: { op
       setTimeout(() => { onClose(); setSuccess(false); }, 800);
     }
   };
-  const handleRegister = () => {
+  const handleRegister = async () => {
     setError(null);
     if (!name || !phone || !password) { setError("نام، موبایل و رمز عبور الزامی است."); return; }
-    const res = register({ fullName: name, phone, email: email || undefined, password });
+    const res = await register({ fullName: name, phone, email: email || undefined, password });
     if (!res.ok) setError(res.message || "خطا");
     else {
       setSuccess(true);

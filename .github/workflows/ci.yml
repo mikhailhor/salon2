@@ -131,6 +131,14 @@ jobs:
             exit "$result"
           fi
           cat "$RUNNER_TEMP/backend-test-output.log"
+          if ! grep -q '^# skipped 0$' "$RUNNER_TEMP/backend-test-output.log"; then
+            echo "::error title=PostgreSQL integration tests skipped::All PostgreSQL integration tests must execute against the disposable CI service."
+            exit 1
+          fi
+          tests=$(awk '$1 == "#" && $2 == "tests" { print $3 }' "$RUNNER_TEMP/backend-test-output.log")
+          passed=$(awk '$1 == "#" && $2 == "pass" { print $3 }' "$RUNNER_TEMP/backend-test-output.log")
+          skipped=$(awk '$1 == "#" && $2 == "skipped" { print $3 }' "$RUNNER_TEMP/backend-test-output.log")
+          printf '### Backend tests\n\n- Tests: %s\n- Passed: %s\n- Skipped: %s (must be zero)\n' "$tests" "$passed" "$skipped" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Root TypeScript check
         run: npx tsc --noEmit -p tsconfig.json
