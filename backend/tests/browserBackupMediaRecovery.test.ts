@@ -69,7 +69,7 @@ function testBackup() {
   const backupValue = backup({
     [BACKUP_KEYS.categories]: [{ id: "root-a", slug: "root-a", nameFa: "دسته", nameEn: "Category", parentId: null }],
     [BACKUP_KEYS.lookbook]: videos.map((_, index) => ({ id: `look-${index + 1}`, titleFa: `عنوان ${index + 1}`, categoryId: "root-a", mediaType: "video", videoUrl: `/videos/phase-two-${index + 1}.mp4` })),
-    [BACKUP_KEYS.media]: Array.from({ length: 5 }, (_, index) => ({ id: `legacy-${index + 1}`, url: index === 0 ? `data:image/jpeg;base64,${quarantineJpeg.toString("base64")}` : index === 4 ? "/legacy/over-limit.jpg" : `https://external.invalid/${index + 1}.jpg`, filename: `legacy-${index + 1}.jpg`, altText: "", mimeType: "image/jpeg", uploadedAt: "2036-01-01", usedIn: [] })),
+    [BACKUP_KEYS.media]: Array.from({ length: 5 }, (_, index) => ({ id: `legacy-${index + 1}`, url: index === 0 ? `data:image/jpeg;base64,${quarantineJpeg.toString("base64")}` : index === 4 ? "/legacy/over-limit.jpg" : `https://external.invalid/${index + 1}.jpg`, filename: `legacy-${index + 1}.jpg`, ...(index === 0 ? {} : { altText: "" }), mimeType: "image/jpeg", uploadedAt: "2036-01-01", usedIn: [] })),
   });
   return { backupValue, videos, quarantineJpeg };
 }
@@ -138,6 +138,8 @@ test("Phase 2 preserves exact oversized video bytes, quarantines unknown visibil
   assert.equal(db.quarantine.filter((row) => row.bytesStatus === "unavailable").length, 3);
   assert.equal(db.quarantine.filter((row) => row.bytesStatus === "overLimit").length, 1);
   assert.equal(db.quarantine.find((row) => row.bytesStatus === "overLimit").originalMetadata.bytesStatusReason, "source-bytes-exceed-50-mib-cap");
+  assert.equal(db.quarantine[0].originalMetadata.altText, null, "missing source altText is explicitly retained as null");
+  assert.ok(plan.items.filter((item: any) => item.kind === "unknown-visibility-quarantine").every((item: any) => item.filename.startsWith("legacy-")));
   const savedQuarantine = db.quarantine.find((row) => row.bytesStatus === "stored");
   assert.ok(savedQuarantine?.storageKey);
   const adminFile = await service.quarantinedMediaForAdmin(savedQuarantine.id);

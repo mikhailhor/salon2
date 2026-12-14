@@ -18,7 +18,7 @@ type QuarantinePlanItem = { sourceIndex: number; source: Row; sourceRef: string;
 type PlanInternal = { backupSha256: string; adminId: string; token: string; expiresAt: number; videos: VideoPlanItem[]; quarantine: QuarantinePlanItem[]; totalBytes: number; budgetExceeded: boolean };
 type LegacyBytesInfo = { bytes: Buffer | null; byteSize: number; sha256: string | null; mimeType: string | null; overLimit: boolean };
 export type MediaRecoveryVerification = { status: "verified" | "pending"; checksPassed: number; checksTotal: number; failedCheckGroups: string[]; verifiedAt: string | null };
-export type MediaRecoveryResult = { sourceBackupSha256: string; recoveryStage: string; preservedLookbookVideos: number; quarantinedRecords: number; bytesStored: number; committedAt: string; verification: MediaRecoveryVerification; alreadyCommitted?: boolean };
+export type MediaRecoveryResult = { sourceBackupSha256: string; recoveryStage: string; preservedLookbookVideos: number; quarantinedRecords: number; bytesStored: number; plannedBytes?: number; committedAt: string; verification: MediaRecoveryVerification; alreadyCommitted?: boolean };
 
 const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const isRecord = (value: unknown): value is Row => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -61,7 +61,9 @@ function decodeSourceMetadata(row: Row) {
   const uploadedAt = typeof row.uploadedAt === "string" && /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z)?$/.test(row.uploadedAt) ? row.uploadedAt : "";
   const sourceMimeType = typeof row.mimeType === "string" && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(row.mimeType) ? row.mimeType.toLowerCase() : "";
   const sizeLabel = typeof row.sizeLabel === "string" && /^\d+(?:\.\d+)?\s*(?:B|KB|MB|GB|بایت|کیلوبایت|مگابایت)$/i.test(row.sizeLabel.trim()) ? row.sizeLabel.trim().slice(0, 40) : "";
-  return { uploadedAt, sizeLabel, sourceMimeType };
+  // Missing altText is represented as null; empty strings are preserved. Controls become spaces, and text is capped at 500 code points.
+  const altText = typeof row.altText === "string" ? Array.from(row.altText.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")).slice(0, 500).join("") : null;
+  return { uploadedAt, sizeLabel, sourceMimeType, altText };
 }
 
 /** Phase 2 is a distinct digest-bound recovery lane; it never calls the Phase 1 importer. */
@@ -233,7 +235,7 @@ export class BrowserBackupMediaRecoveryService {
       ] : [],
       items: [
         ...staticVideos.map((item) => ({ sourceRef: item.sourceRef, kind: "lookbook-video", status: item.reusedAsset ? "verified-existing-public-asset" : "eligible-for-exact-byte-copy", bytesAvailable: item.reusedAsset, sourceBytesAvailable: true, byteSize: item.byteSize, sha256: item.sha256 })),
-        ...quarantine.map((item) => ({ sourceRef: item.sourceRef, kind: "unknown-visibility-quarantine", filename: item.sourceRef, mimeType: item.mimeType, status: item.bytesStatus === "stored" ? "bytes-ready-for-quarantine" : item.bytesStatus === "overLimit" ? "overLimit" : "bytesUnavailable", reasonCode: item.reason, bytesAvailable: false, sourceBytesAvailable: item.bytesStatus !== "unavailable", byteSize: item.byteSize, sha256: item.sha256, usedInCount: item.usedIn.length })),
+        ...quarantine.map((item) => ({ sourceRef: item.sourceRef, kind: "unknown-visibility-quarantine", filename: item.filename, mimeType: item.mimeType, status: item.bytesStatus === "stored" ? "bytes-ready-for-quarantine" : item.bytesStatus === "overLimit" ? "overLimit" : "bytesUnavailable", reasonCode: item.reason, bytesAvailable: false, sourceBytesAvailable: item.bytesStatus !== "unavailable", byteSize: item.byteSize, sha256: item.sha256, usedInCount: item.usedIn.length })),
       ],
       noRawUrlsReturned: true,
       noDatabaseWritesPerformed: true,
@@ -283,28 +285,37 @@ export class BrowserBackupMediaRecoveryService {
     return { ...result, alreadyCommitted: true };
   }
 
-  private async persistedPlanResponse(parsed: ReturnType<typeof parseBrowserBackupForImport>, ledger: Row, adminId: string, retry: { token: string; expiresAt: number } | null) {
+  private async persistedPlanResponse(parsed: ReturnType<typeof parseBrowserBackupForImport>, ledger: Row, _adminId: string, retry: { token: string; expiresAt: number } | null) {
     const sourceLookbook: Row[] = Array.isArray(parsed.data[BACKUP_KEYS.lookbook]) ? parsed.data[BACKUP_KEYS.lookbook] as Row[] : [];
     const sourceVideos = sourceLookbook.map((source, sourceIndex) => ({ source, sourceIndex })).filter(({ source }) => source.mediaType === "video" && isLocalPath(source.videoUrl));
     const lookbookIds = sourceVideos.map(({ source }) => source.id);
     const entries: Row[] = lookbookIds.length ? await this.prisma.lookbookEntry.findMany({ where: { id: { in: lookbookIds } }, select: { id: true, videoMediaId: true } }) : [];
     const entryMap = new Map<string, Row>(entries.map((row: Row) => [row.id, row]));
     const mediaIds = [...new Set(entries.map((row) => row.videoMediaId).filter((id): id is string => typeof id === "string"))];
-    const assets: Row[] = mediaIds.length ? await this.prisma.mediaAsset.findMany({ where: { id: { in: mediaIds } }, select: { id: true, storageKey: true, byteSize: true, sha256: true, mimeType: true, isPublic: true, everPublic: true } }) : [];
+    const assets: Row[] = mediaIds.length ? await this.prisma.mediaAsset.findMany({ where: { id: { in: mediaIds } }, select: { id: true, originalName: true, storageKey: true, byteSize: true, sha256: true, mimeType: true, isPublic: true, everPublic: true } }) : [];
     const assetMap = new Map<string, Row>(assets.map((row: Row) => [row.id, row]));
-    let totalPlanBytes = 0;
-    const videoItems = await Promise.all(sourceVideos.map(async ({ source, sourceIndex }) => {
-      const sourceRef = `lookbook-${String(sourceIndex + 1).padStart(3, "0")}`;
+    let storedVideoBytes = 0;
+    const verifiedMediaIds = new Set<string>();
+    const videoItems: Row[] = [];
+    for (const { source, sourceIndex } of sourceVideos) {
       const mediaId = entryMap.get(source.id)?.videoMediaId;
       const asset = typeof mediaId === "string" ? assetMap.get(mediaId) : null;
+      const byteSize = asset?.byteSize == null ? null : Number(asset.byteSize);
+      const sourceRef = `lookbook-${String(sourceIndex + 1).padStart(3, "0")}`;
+      // Phase 2 owns only validated local video candidates above the original 25 MiB Phase 1 threshold.
+      // Ordinary Phase 1 videos remain omitted from this response, even when they are local files.
+      if (!asset || !mediaId || !mediaIdPattern.test(String(source.id)) || byteSize === null || byteSize <= PRE_PHASE2_MEDIA_LIMIT_BYTES || byteSize > PHASE1_VERIFY_LIMIT || !isVideoMime(asset.mimeType) || staticMediaId(staticReferenceKey(source.videoUrl), asset.sha256) !== mediaId) continue;
       let bytesAvailable = false;
-      if (asset?.storageKey && Number.isInteger(Number(asset.byteSize)) && typeof asset.sha256 === "string") {
+      if (asset.storageKey && typeof asset.sha256 === "string") {
         const bytes = await this.mediaStorage.get(asset.storageKey).catch(() => null);
-        bytesAvailable = Boolean(bytes && bytes.length === Number(asset.byteSize) && sha256(bytes) === asset.sha256 && asset.isPublic === true && asset.everPublic === true);
+        bytesAvailable = Boolean(bytes && bytes.length === byteSize && sha256(bytes) === asset.sha256 && verifyMediaSignature(bytes, asset.mimeType) && asset.isPublic === true && asset.everPublic === true);
       }
-      if (asset && bytesAvailable) totalPlanBytes += Number(asset.byteSize);
-      return { sourceRef, kind: "lookbook-video", status: bytesAvailable ? "verified" : "pending", bytesAvailable, sourceBytesAvailable: bytesAvailable, byteSize: asset ? Number(asset.byteSize) : null, sha256: asset?.sha256 ?? null };
-    }));
+      if (bytesAvailable && !verifiedMediaIds.has(mediaId)) {
+        verifiedMediaIds.add(mediaId);
+        storedVideoBytes += byteSize;
+      }
+      videoItems.push({ sourceRef, kind: "lookbook-video", filename: asset.originalName, status: bytesAvailable ? "verified" : "pending", bytesAvailable, sourceBytesAvailable: true, byteSize, sha256: asset.sha256 });
+    }
     const quarantineRows: Row[] = await this.prisma.quarantinedMediaAsset.findMany({ where: { sourceBackupSha256: parsed.backupSha256 }, orderBy: { sourceOrdinal: "asc" }, select: { id: true, sourceOrdinal: true, originalFilename: true, mimeType: true, byteSize: true, sha256: true, storageKey: true, visibilityStatus: true, bytesStatus: true, originalMetadata: true, legacyUsedIn: true } });
     const quarantineItems = await Promise.all(quarantineRows.map(async (row) => {
       let bytesAvailable = false;
@@ -312,7 +323,6 @@ export class BrowserBackupMediaRecoveryService {
         const bytes = await this.mediaStorage.get(row.storageKey).catch(() => null);
         bytesAvailable = Boolean(bytes && bytes.length === Number(row.byteSize) && sha256(bytes) === row.sha256);
       }
-      if (bytesAvailable) totalPlanBytes += Number(row.byteSize);
       return {
         sourceRef: `media-${String(row.sourceOrdinal).padStart(3, "0")}`, kind: "unknown-visibility-quarantine", filename: row.originalFilename,
         mimeType: row.mimeType, status: bytesAvailable ? "stored-and-verified" : row.bytesStatus === "overLimit" ? "overLimit" : row.bytesStatus === "unavailable" ? "bytesUnavailable" : "pending-verification",
@@ -322,6 +332,12 @@ export class BrowserBackupMediaRecoveryService {
       };
     }));
     const priorResult = isRecord(ledger.result) ? ledger.result as unknown as MediaRecoveryResult : null;
+    const fallbackPlannedBytes = storedVideoBytes + quarantineItems.reduce((sum, item) => sum + (item.bytesAvailable && typeof item.byteSize === "number" ? item.byteSize : 0), 0);
+    const totalPlanBytes = typeof priorResult?.plannedBytes === "number" && Number.isFinite(priorResult.plannedBytes) && priorResult.plannedBytes >= 0
+      ? priorResult.plannedBytes
+      : typeof priorResult?.bytesStored === "number" && Number.isFinite(priorResult.bytesStored) && priorResult.bytesStored >= 0
+        ? priorResult.bytesStored
+        : fallbackPlannedBytes;
     const recoveryStatus = ledger.status === "committed-pending-verification" ? "pending" : ledger.status;
     return {
       sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE,
@@ -390,7 +406,7 @@ export class BrowserBackupMediaRecoveryService {
 
       const initialResult: MediaRecoveryResult = {
         sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE,
-        preservedLookbookVideos: freshVideos.length, quarantinedRecords: freshQuarantine.length,
+        preservedLookbookVideos: freshVideos.length, quarantinedRecords: freshQuarantine.length, plannedBytes: plan.totalBytes,
         bytesStored: objects.reduce((sum, item) => sum + item.byteSize, 0), committedAt: this.now().toISOString(),
         verification: { status: "pending", checksPassed: 0, checksTotal: 9, failedCheckGroups: [], verifiedAt: null },
       };

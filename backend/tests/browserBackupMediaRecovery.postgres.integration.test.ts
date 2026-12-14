@@ -30,13 +30,15 @@ const expectedOriginalVideos = [
 ];
 const phase1Verification = { status: "verified", checksPassed: 13, checksTotal: 13, failedCheckGroups: [], verifiedAt: "2036-01-01T00:00:00.000Z" };
 
-function createBackup(input: { categoryId: string; lookbookIds: string[]; videoPaths: string[]; mediaUrls: string[]; suffix: string }) {
+function createBackup(input: { categoryId: string; lookbookIds: string[]; videoPaths: string[]; ordinaryVideos?: Array<{ id: string; videoUrl: string; videoMediaId: string }>; mediaUrls: string[]; suffix: string }) {
+  const phase2Videos = input.videoPaths.map((videoUrl, index) => ({ id: input.lookbookIds[index], videoUrl, titleFa: `نمونه بزرگ ${index + 1}`, titleEn: `Large example ${index + 1}`, description: `Phase 2 fixture ${index + 1}`, categoryId: input.categoryId, mediaType: "video", featured: false, isActive: true, order: index + 1 }));
+  const ordinaryVideos = (input.ordinaryVideos ?? []).map((video, index) => ({ id: video.id, videoUrl: video.videoUrl, videoMediaId: video.videoMediaId, titleFa: `نمونه عادی ${index + 1}`, titleEn: `Ordinary example ${index + 1}`, description: `Phase 1 ordinary video ${index + 1}`, categoryId: input.categoryId, mediaType: "video", featured: false, isActive: true, order: input.videoPaths.length + index + 1 }));
   const data: Record<string, unknown> = {
     [BACKUP_KEYS.categories]: [{ id: input.categoryId, slug: input.categoryId, nameFa: "دسته آزمون", nameEn: "Integration category", parentId: null }],
     [BACKUP_KEYS.services]: [], [BACKUP_KEYS.specialists]: [],
-    [BACKUP_KEYS.lookbook]: input.videoPaths.map((videoUrl, index) => ({ id: input.lookbookIds[index], titleFa: `نمونه ${index + 1}`, titleEn: `Example ${index + 1}`, description: `Phase 2 fixture ${index + 1}`, categoryId: input.categoryId, mediaType: "video", videoUrl, featured: false, isActive: true, order: index + 1 })),
+    [BACKUP_KEYS.lookbook]: [...phase2Videos, ...ordinaryVideos],
     [BACKUP_KEYS.bookings]: [], [BACKUP_KEYS.customers]: [], [BACKUP_KEYS.history]: [],
-    [BACKUP_KEYS.media]: input.mediaUrls.map((url, index) => ({ id: `legacy-${input.suffix}-${index + 1}`, url, filename: `legacy-${index + 1}.jpg`, altText: "synthetic", mimeType: "image/jpeg", uploadedAt: "2036-01-01T00:00:00.000Z", usedIn: [] })),
+    [BACKUP_KEYS.media]: input.mediaUrls.map((url, index) => ({ id: `legacy-${input.suffix}-${index + 1}`, url, filename: `legacy-${index + 1}.jpg`, altText: index === 4 ? `Synthetic alt\u00005 ${"x".repeat(700)}` : `Synthetic alt ${index + 1} caption`, mimeType: "image/jpeg", uploadedAt: "2036-01-01T00:00:00.000Z", usedIn: [] })),
     [BACKUP_KEYS.sections]: [], [BACKUP_KEYS.settings]: {}, [BACKUP_KEYS.notifications]: [], [BACKUP_KEYS.audit]: [], [BACKUP_KEYS.cleanupMarker]: true,
   };
   const localStorage = Object.fromEntries(Object.entries(data).map(([key, value]) => [key, JSON.stringify(value)]));
@@ -62,6 +64,14 @@ function createBackup(input: { categoryId: string; lookbookIds: string[]; videoP
   };
 }
 
+function makeMp4(size: number, fill: number): Buffer {
+  const bytes = Buffer.alloc(size, fill);
+  Buffer.from("ftypisom").copy(bytes, 4);
+  return bytes;
+}
+function sanitizedAltText(value: string) {
+  return Array.from(value.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")).slice(0, 500).join("");
+}
 function makeJpeg(size = 64) {
   const bytes = Buffer.alloc(size, 0x45);
   Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]).copy(bytes);
@@ -78,8 +88,9 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   const adminPassword = `Phase2-${randomBytes(32).toString("hex")}!`;
   const categoryId = `ci-phase2-category-${suffix}`;
   const lookbookIds = [`ci-phase2-lookbook-a-${suffix}`, `ci-phase2-lookbook-b-${suffix}`];
+  const normalLookbookIds = Array.from({ length: 3 }, (_, index) => `ci-phase1-normal-lookbook-${index + 1}-${suffix}`);
+  const recoveryLookbookIds = [...lookbookIds, ...normalLookbookIds];
   const backupShaRows: string[] = [];
-  const recoveryLookbookIds = [...lookbookIds];
   let adminId: string | undefined;
   let directory: string | undefined;
   let overLimitRoot: string | undefined;
@@ -87,6 +98,7 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   let seedMediaId: string | undefined;
   let seedUsageId: string | undefined;
   const objectKeys = new Set<string>();
+  const ordinaryStorageKeys: string[] = [];
 
   const rawStorage = new LocalMediaStorageService(await mkdtemp(join(tmpdir(), "salon-phase2-pg-")));
   directory = (rawStorage as any).root as string;
@@ -116,13 +128,21 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   const overLimitResolver = new PublicStaticAssetResolver(overLimitRoot);
   assert.deepEqual(await overLimitResolver.stat(oversizePath), { byteSize: MAX_MEDIA_BYTES + 1 });
   assert.equal(await overLimitResolver.read(oversizePath), null, "oversize source bytes must not be loaded into memory");
+  const ordinaryVideoPaths = normalLookbookIds.map((_, index) => `/ci-phase1-normal/${suffix}/ordinary-${index + 1}.mp4`);
+  const ordinaryVideoAssets = new Map<string, ResolvedPublicAsset>();
+  const ordinaryVideoRows = ordinaryVideoPaths.map((videoUrl, index) => {
+    const bytes = makeMp4((index + 3) * 1024 * 1024, 0x51 + index);
+    const asset: ResolvedPublicAsset = { bytes, mimeType: "video/mp4", byteSize: bytes.length, sha256: sha256(bytes), filename: `ordinary-${index + 1}.mp4` };
+    ordinaryVideoAssets.set(videoUrl, asset);
+    return { id: normalLookbookIds[index], videoUrl, videoMediaId: staticMediaId(staticReferenceKey(videoUrl), asset.sha256), asset };
+  });
   const fourDataUrls = Array.from({ length: 4 }, (_, index) => `data:image/jpeg;base64,${makeJpeg(80 + index).toString("base64")}`);
-  const backup = createBackup({ categoryId, lookbookIds, videoPaths: originalVideoPaths, mediaUrls: [...fourDataUrls, oversizePath], suffix });
+  const backup = createBackup({ categoryId, lookbookIds, videoPaths: originalVideoPaths, ordinaryVideos: ordinaryVideoRows, mediaUrls: [...fourDataUrls, oversizePath], suffix });
   const backupDigest = parseBrowserBackupForImport(backup).backupSha256;
   backupShaRows.push(backupDigest);
   const mediaStorage = rawStorage;
   const staticAssets = {
-    read: async (path: unknown) => path === oversizePath ? overLimitResolver.read(path) : publicResolver.read(path),
+    read: async (path: unknown) => path === oversizePath ? overLimitResolver.read(path) : ordinaryVideoAssets.get(String(path)) ?? publicResolver.read(path),
     stat: async (path: unknown) => path === oversizePath ? overLimitResolver.stat(path) : publicResolver.stat(path),
   };
 
@@ -130,7 +150,7 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
     await app?.close();
     const quarantineRows = await prisma.quarantinedMediaAsset.findMany({ where: { sourceBackupSha256: { in: backupShaRows } }, select: { storageKey: true } }).catch(() => []);
     for (const row of quarantineRows as any[]) if (row.storageKey) objectKeys.add(row.storageKey);
-    const mediaRows = await prisma.mediaAsset.findMany({ where: { id: { in: [...recoveryLookbookIds.map((id) => staticMediaId(staticReferenceKey(originalVideoPaths[0]), sourceSnapshots.get(originalVideoPaths[0])!.sha256), staticMediaId(staticReferenceKey(originalVideoPaths[1]), sourceSnapshots.get(originalVideoPaths[1])!.sha256)), ...(seedMediaId ? [seedMediaId] : [])] } }, select: { storageKey: true } }).catch(() => []);
+    const mediaRows = await prisma.mediaAsset.findMany({ where: { id: { in: [...originalVideoPaths.map((path) => staticMediaId(staticReferenceKey(path), sourceSnapshots.get(path)!.sha256)), ...ordinaryVideoRows.map((row) => row.videoMediaId), ...(seedMediaId ? [seedMediaId] : [])] } }, select: { storageKey: true } }).catch(() => []);
     for (const row of mediaRows as any[]) if (row.storageKey) objectKeys.add(row.storageKey);
     if (seedUsageId) await prisma.mediaUsage.deleteMany({ where: { id: seedUsageId } });
     await prisma.mediaUsage.deleteMany({ where: { entityId: { in: recoveryLookbookIds } } });
@@ -140,8 +160,9 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
       await prisma.mediaRecoveryImport.deleteMany({ where: { sourceBackupSha256: { in: backupShaRows } } });
       await prisma.browserDataImport.deleteMany({ where: { backupSha256: { in: backupShaRows } } });
     }
-    if (seedMediaId) await prisma.mediaAsset.deleteMany({ where: { id: seedMediaId } });
-    await prisma.mediaUsage.deleteMany({ where: { mediaId: { in: [...recoveryLookbookIds] } } });
+    const managedVideoMediaIds = [...originalVideoPaths.map((path) => staticMediaId(staticReferenceKey(path), sourceSnapshots.get(path)!.sha256)), ...ordinaryVideoRows.map((row) => row.videoMediaId), ...(seedMediaId ? [seedMediaId] : [])];
+    await prisma.mediaUsage.deleteMany({ where: { mediaId: { in: managedVideoMediaIds } } });
+    await prisma.mediaAsset.deleteMany({ where: { id: { in: managedVideoMediaIds } } });
     await prisma.serviceCategory.deleteMany({ where: { id: categoryId } });
     if (adminId) {
       await prisma.adminSession.deleteMany({ where: { adminId } });
@@ -159,8 +180,22 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   adminId = (await prisma.adminAccount.findUnique({ where: { username: adminUsername }, select: { id: true } }))?.id;
   assert.ok(adminId);
   await prisma.serviceCategory.create({ data: { id: categoryId, slug: categoryId, nameFa: "Phase 2 CI", nameEn: "Phase 2 CI" } });
+  for (const [index, ordinary] of ordinaryVideoRows.entries()) {
+    const stored = await originalPut(ordinary.asset.bytes);
+    objectKeys.add(stored.storageKey);
+    ordinaryStorageKeys.push(stored.storageKey);
+    await prisma.mediaAsset.create({ data: { id: ordinary.videoMediaId, ...stored, originalName: ordinary.asset.filename, mimeType: ordinary.asset.mimeType, altText: "Phase 1 ordinary fixture", isPublic: true, everPublic: true, uploadedByAdminId: adminId } });
+    await prisma.lookbookEntry.create({ data: { id: ordinary.id, titleFa: `نمونه عادی ${index + 1}`, titleEn: `Ordinary example ${index + 1}`, description: `Phase 1 ordinary video ${index + 1}`, categoryId, subCategoryId: null, mediaType: "video", videoUrl: null, videoMediaId: ordinary.videoMediaId, featured: false, isActive: true, sortOrder: lookbookIds.length + index + 1 } });
+    await prisma.mediaUsage.create({ data: { mediaId: ordinary.videoMediaId, entityType: "lookbook", entityId: ordinary.id, field: "video" } });
+  }
   await prisma.browserDataImport.create({ data: { backupSha256: backupDigest, schemaVersion: 1, exportedAt: new Date("2036-01-01T00:00:00.000Z"), adminId, result: verifiedPhase1Result() } });
   let phase1Before = await prisma.browserDataImport.findUnique({ where: { backupSha256: backupDigest } });
+  assert.equal((phase1Before?.result as any).imported, 183, "the Phase 1 ledger reports the original 183 imported records");
+  const ordinaryPhase1Before = {
+    media: await prisma.mediaAsset.findMany({ where: { id: { in: ordinaryVideoRows.map((row) => row.videoMediaId) } }, orderBy: { id: "asc" } }),
+    lookbook: await prisma.lookbookEntry.findMany({ where: { id: { in: normalLookbookIds } }, orderBy: { id: "asc" } }),
+    usages: await prisma.mediaUsage.findMany({ where: { entityId: { in: normalLookbookIds } }, orderBy: [{ entityId: "asc" }, { field: "asc" }] }),
+  };
   const phase1Service = new BrowserBackupMediaRecoveryService(prisma, mediaStorage, staticAssets);
   const adminRoutes = phase1Service;
   const persistentData = new PersistentDataService(prisma, mediaStorage);
@@ -205,6 +240,11 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   assert.equal(plan.canCommit, true, "the 50 MiB + 1 byte quarantine row is metadata-only and does not block other media");
   assert.ok(plan.totalPlanBytes <= MAX_PLAN_STATIC_BYTES);
   assert.equal(plan.items.length, 7);
+  assert.equal(plan.eligibleLookbookVideoCount, 2, "ordinary Phase 1 videos are excluded from the Phase 2 plan");
+  assert.deepEqual(plan.items.filter((item: any) => item.kind === "lookbook-video").map((item: any) => item.sourceRef), ["lookbook-001", "lookbook-002"]);
+  assert.ok(plan.items.filter((item: any) => item.kind === "unknown-visibility-quarantine").every((item: any) => /^legacy-.*\.jpg$/.test(item.filename)), "the Plan shows safe original filenames, not media reference IDs");
+  const expectedInitialPlanBytes = sourceSnapshots.get(originalVideoPaths[1])!.byteSize + fourDataUrls.reduce((sum, url) => sum + Buffer.from(url.split(",")[1], "base64").length, 0);
+  assert.equal(plan.totalPlanBytes, expectedInitialPlanBytes, "the initial plan total includes only Phase 2 files not already stored");
   const overLimitPlan = plan.items.find((item: any) => item.status === "overLimit");
   assert.ok(overLimitPlan);
   assert.equal(overLimitPlan.bytesAvailable, false);
@@ -225,7 +265,7 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   assert.equal(await prisma.quarantinedMediaAsset.count({ where: { sourceBackupSha256: backupDigest } }), 0);
   assert.equal(await prisma.mediaAsset.count({ where: { id: { in: [staticMediaId(staticReferenceKey(originalVideoPaths[1]), sourceSnapshots.get(originalVideoPaths[1])!.sha256)] } } }), 0);
   const afterRollbackFiles = await readdir(directory);
-  assert.deepEqual(afterRollbackFiles, [seedObject.storageKey], "newly written objects from a rolled-back transaction are removed");
+  assert.deepEqual(afterRollbackFiles.sort(), [...ordinaryStorageKeys, seedObject.storageKey].sort(), "newly written objects from a rolled-back transaction are removed while Phase 1 media remains intact");
 
   await prisma.mediaUsage.delete({ where: { id: seedUsageId } }); seedUsageId = undefined;
   await prisma.mediaAsset.delete({ where: { id: seedMediaId } }); seedMediaId = undefined;
@@ -233,6 +273,11 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   const freshPlanResponse = await app.inject({ method: "POST", url: planUrl, headers, payload: { backup } });
   assert.equal(freshPlanResponse.statusCode, 200);
   const freshPlan = freshPlanResponse.json().data;
+  const expectedFreshPlanBytes = expectedOriginalVideos.reduce((sum, video) => sum + video.byteSize, 0) + fourDataUrls.reduce((sum, url) => sum + Buffer.from(url.split(",")[1], "base64").length, 0);
+  assert.equal(freshPlan.eligibleLookbookVideoCount, 2);
+  assert.equal(freshPlan.quarantineRecordCount, 5);
+  assert.equal(freshPlan.items.length, 7);
+  assert.equal(freshPlan.totalPlanBytes, expectedFreshPlanBytes);
 
   let putCount = 0;
   (rawStorage as any).put = async (bytes: Buffer) => {
@@ -259,6 +304,10 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   assert.equal(pendingPlan.canCommit, true);
   assert.equal(Array.isArray(pendingPlan.items), true);
   assert.equal(pendingPlan.items.length, 7);
+  assert.equal(pendingPlan.eligibleLookbookVideoCount, 2);
+  assert.equal(pendingPlan.quarantineRecordCount, 5);
+  assert.equal(pendingPlan.totalPlanBytes, freshPlan.totalPlanBytes);
+  assert.deepEqual(pendingPlan.items.filter((item: any) => item.kind === "lookbook-video").map((item: any) => item.sourceRef), ["lookbook-001", "lookbook-002"]);
   const writesBeforeResume = putCount;
   const resumed = await app.inject({ method: "POST", url: commitUrl, headers, payload: { backup, planToken: pendingPlan.planToken, confirmation: pendingPlan.confirmationPhrase } });
   assert.equal(resumed.statusCode, 200, resumed.body);
@@ -277,6 +326,10 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   assert.equal(finalPlan.canCommit, false);
   assert.equal(Array.isArray(finalPlan.items), true);
   assert.equal(finalPlan.items.length, 7);
+  assert.equal(finalPlan.eligibleLookbookVideoCount, 2);
+  assert.equal(finalPlan.quarantineRecordCount, 5);
+  assert.equal(finalPlan.totalPlanBytes, freshPlan.totalPlanBytes);
+  assert.deepEqual(finalPlan.items.filter((item: any) => item.kind === "lookbook-video").map((item: any) => item.sourceRef), ["lookbook-001", "lookbook-002"]);
   assert.equal(finalPlan.items.filter((item: any) => item.kind === "unknown-visibility-quarantine" && item.bytesAvailable).length, 4);
   assert.equal(finalPlan.items.filter((item: any) => item.status === "overLimit" && item.bytesAvailable === false).length, 1);
   const repeatedCommit = await app.inject({ method: "POST", url: commitUrl, headers, payload: { backup, planToken: pendingPlan.planToken, confirmation: pendingPlan.confirmationPhrase } });
@@ -287,6 +340,12 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   const quarantineRows = await prisma.quarantinedMediaAsset.findMany({ where: { sourceBackupSha256: backupDigest }, orderBy: { sourceOrdinal: "asc" } });
   assert.equal(quarantineRows.length, 5);
   assert.equal(quarantineRows.filter((row: any) => row.visibilityStatus === "unknown").length, 5);
+  const sourceMediaRows = JSON.parse(backup.data.localStorage[BACKUP_KEYS.media]);
+  for (const row of quarantineRows) {
+    const sourceRow = sourceMediaRows[row.sourceOrdinal - 1];
+    assert.equal((row.originalMetadata as any).altText, sanitizedAltText(sourceRow.altText), `altText from source media ordinal ${row.sourceOrdinal} remains recoverable after commit`);
+    assert.ok((row.originalMetadata as any).altText.length <= 500);
+  }
   assert.equal(quarantineRows.filter((row: any) => row.bytesStatus === "stored").length, 4);
   const overLimitRow = quarantineRows.find((row: any) => row.bytesStatus === "overLimit");
   assert.ok(overLimitRow);
@@ -304,6 +363,7 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   const adminQuarantineList = await app.inject({ method: "GET", url: "/api/admin/quarantined-media?page=1&pageSize=20", headers: { cookie: adminCookie } });
   assert.equal(adminQuarantineList.statusCode, 200);
   assert.equal(adminQuarantineList.json().data.data.filter((row: any) => row.bytesAvailable).length, 4);
+  assert.equal(JSON.stringify(adminQuarantineList.json()).includes("Synthetic alt"), false, "quarantine list responses do not expose stored altText metadata");
   const oneSaved = storedQuarantine[0];
   const adminContent = await app.inject({ method: "GET", url: `/api/admin/quarantined-media/${oneSaved.id}/content`, headers: { cookie: adminCookie } });
   assert.equal(adminContent.statusCode, 200);
@@ -332,6 +392,12 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   }
   const phase1After = await prisma.browserDataImport.findUnique({ where: { backupSha256: backupDigest } });
   assert.deepEqual(phase1After, phase1Before, "Phase 2 leaves the entire verified Phase 1 row unchanged");
+  const ordinaryPhase1After = {
+    media: await prisma.mediaAsset.findMany({ where: { id: { in: ordinaryVideoRows.map((row) => row.videoMediaId) } }, orderBy: { id: "asc" } }),
+    lookbook: await prisma.lookbookEntry.findMany({ where: { id: { in: normalLookbookIds } }, orderBy: { id: "asc" } }),
+    usages: await prisma.mediaUsage.findMany({ where: { entityId: { in: normalLookbookIds } }, orderBy: [{ entityId: "asc" }, { field: "asc" }] }),
+  };
+  assert.deepEqual(ordinaryPhase1After, ordinaryPhase1Before, "ordinary Phase 1 video assets, Lookbook entries and usages are unchanged by Phase 2");
   const sourcesAfter = await Promise.all(originalVideoPaths.map((path) => publicResolver.read(path)));
   assert.deepEqual(sourcesAfter.map((asset) => ({ byteSize: asset?.byteSize, sha256: asset?.sha256 })), originalVideoPaths.map((path) => ({ byteSize: sourceSnapshots.get(path)!.byteSize, sha256: sourceSnapshots.get(path)!.sha256 })), "public originals are read-only and hash/size-identical before and after");
 
