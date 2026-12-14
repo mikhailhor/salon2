@@ -45,6 +45,24 @@ function mediaIdFromStoredPath(value: unknown): string | null {
 function safeBundledImage(value: unknown): boolean { return value == null || value === "" || typeof value === "string" && value.length <= 2048 && /^\/images\/[A-Za-z0-9._/-]+$/.test(value) && !value.split("/").includes(".."); }
 function unique(rows: Row[], field: string) { const seen = new Set<string>(), duplicates = new Set<string>(); for (const row of rows) { const value = row[field]; if (typeof value !== "string" || !value) continue; if (seen.has(value)) duplicates.add(value); else seen.add(value); } return duplicates; }
 function parseClock(value: unknown): number | null { return minute(value); }
+type CategoryRef = { id: string; parentId: string | null };
+function categoryPairMatches(categoryId: unknown, subCategoryId: unknown, categories: Map<string, CategoryRef>): boolean {
+  if (!validId(categoryId)) return false;
+  const category = categories.get(categoryId);
+  if (!category || category.parentId !== null) return false;
+  if (subCategoryId == null) return true;
+  if (!validId(subCategoryId)) return false;
+  return categories.get(subCategoryId)?.parentId === categoryId;
+}
+function dateKey(value: unknown): string | null {
+  if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString().slice(0, 10);
+  return strictDate(value) ? value as string : null;
+}
+function historyMatchesBooking(history: Row, booking: any): boolean {
+  return Boolean(booking && booking.customerProfileId === history.customerId && dateKey(booking.date) === history.date
+    && (history.specialistId == null || booking.specialistId === history.specialistId)
+    && [booking.categoryId, booking.subCategoryId, booking.serviceId].includes(history.categoryId));
+}
 function sourceArrays(data: Record<string, unknown>) {
   const rows = (key: string): Row[] => Array.isArray(data[key]) ? (data[key] as Row[]) : [];
   const cms = data[BACKUP_KEYS.cmsContent] && typeof data[BACKUP_KEYS.cmsContent] === "object" ? data[BACKUP_KEYS.cmsContent] as Record<string, any> : {};
@@ -148,31 +166,48 @@ export class BrowserBackupImportService {
       const found = await delegate.findMany({ where: { id: { in: rows.map((row) => row.id).filter(validId) } }, select: { id: true } });
       return new Set(found.map((row: any) => row.id as string));
     };
-    const sourceCategories = new Set<string>();
     const categoryRows = arrays.categories;
     const duplicateCategoryIds = unique(categoryRows, "id"), duplicateSlugs = unique(categoryRows, "slug");
-    const categoryDb = await (this.prisma as any).serviceCategory.findMany({ where: { OR: [{ id: { in: categoryRows.map((row) => row.id).filter(validId) } }, { slug: { in: categoryRows.map((row) => row.slug).filter((value) => typeof value === "string") } }] }, select: { id: true, slug: true, parentId: true } });
-    const dbCategoryIds = new Set(categoryDb.map((row: any) => row.id)); const dbCategorySlugs = new Set(categoryDb.map((row: any) => row.slug));
-    const categoryCandidates: Row[] = [];
+    const referencedCategoryIds = [
+      ...categoryRows.flatMap((row) => [row.id, row.parentId]),
+      ...arrays.services.map((row) => row.categoryId),
+      ...arrays.bookings.flatMap((row) => [row.categoryId, row.subCategoryId, row.serviceId]),
+      ...arrays.history.map((row) => row.categoryId),
+      ...arrays.lookbook.flatMap((row) => [row.categoryId, row.subCategoryId]),
+    ].filter(validId);
+    const categoryDb = await (this.prisma as any).serviceCategory.findMany({ where: { OR: [
+      { id: { in: [...new Set(referencedCategoryIds)] } },
+      { slug: { in: categoryRows.map((row) => row.slug).filter((value) => typeof value === "string") } },
+    ] }, select: { id: true, slug: true, parentId: true } });
+    const dbCategoryById = new Map<string, CategoryRef>(categoryDb.map((row: any) => [row.id, { id: row.id, parentId: row.parentId ?? null }]));
+    const dbCategoryIds = new Set(dbCategoryById.keys()); const dbCategorySlugs = new Set(categoryDb.map((row: any) => row.slug));
+    const structurallyValidCategories: Row[] = [];
     for (const row of categoryRows) {
       if (!validId(row.id) || !safeText(row.slug, 80) || !/^[a-z0-9][a-z0-9_-]{1,79}$/.test(row.slug) || !safeText(row.nameFa, 120) || !row.nameFa || !safeText(row.nameEn, 120) || !row.nameEn) { byEntity.categories.skipped++; continue; }
       if (!safeBundledImage(row.image)) { byEntity.categories.unsupported++; continue; }
       if (duplicateCategoryIds.has(row.id) || duplicateSlugs.has(row.slug) || dbCategoryIds.has(row.id) || dbCategorySlugs.has(row.slug)) { byEntity.categories.conflicting++; continue; }
-      if (row.parentId != null && (typeof row.parentId !== "string" || !categoryRows.some((candidate) => candidate.id === row.parentId) && !dbCategoryIds.has(row.parentId))) { byEntity.categories.skipped++; continue; }
-      categoryCandidates.push(row); sourceCategories.add(row.id);
+      structurallyValidCategories.push(row);
     }
-    const insertableCategoryIds = new Set(dbCategoryIds); const pendingCategories = new Map(categoryCandidates.map((row) => [row.id, row]));
-    while (pendingCategories.size) {
-      let progress = false;
-      for (const [id, row] of pendingCategories) if (row.parentId == null || insertableCategoryIds.has(row.parentId)) { insertableCategoryIds.add(id); pendingCategories.delete(id); progress = true; }
-      if (!progress) { byEntity.categories.skipped += pendingCategories.size; pendingCategories.clear(); }
+    const parentLookup = new Map(dbCategoryById);
+    for (const row of structurallyValidCategories) parentLookup.set(row.id, { id: row.id, parentId: row.parentId ?? null });
+    const categoryCandidates: Row[] = [];
+    for (const row of structurallyValidCategories) {
+      if (row.parentId != null && (!validId(row.parentId) || parentLookup.get(row.parentId)?.parentId !== null)) { byEntity.categories.skipped++; continue; }
+      categoryCandidates.push(row);
     }
-    candidates.categories = categoryCandidates.filter((row) => insertableCategoryIds.has(row.id));
+    const sourceCategories = new Set(categoryCandidates.map((row) => row.id));
+    const categoryLookup = new Map(dbCategoryById);
+    for (const row of categoryCandidates) categoryLookup.set(row.id, { id: row.id, parentId: row.parentId ?? null });
+    candidates.categories = categoryCandidates;
     byEntity.categories.importable = candidates.categories.length;
 
     const customerRows = arrays.customers;
     const duplicateCustomerIds = unique(customerRows, "id"), duplicatePhones = unique(customerRows, "phone"), duplicateEmails = unique(customerRows.filter((row) => row.email), "email");
-    const dbCustomers = await (this.prisma as any).customerProfile.findMany({ where: { OR: [{ id: { in: customerRows.map((row) => row.id).filter(validId) } }, { phone: { in: customerRows.map((row) => row.phone).filter((value) => typeof value === "string") } }, { email: { in: customerRows.map((row) => row.email).filter((value) => typeof value === "string") } }] }, select: { id: true, phone: true, email: true } });
+    const customerReferenceIds = [...new Set([
+      ...customerRows.map((row) => row.id), ...arrays.bookings.map((row) => row.customerId),
+      ...arrays.history.map((row) => row.customerId), ...arrays.notifications.map((row) => row.customerId),
+    ].filter(validId))];
+    const dbCustomers = await (this.prisma as any).customerProfile.findMany({ where: { OR: [{ id: { in: customerReferenceIds } }, { phone: { in: customerRows.map((row) => row.phone).filter((value) => typeof value === "string") } }, { email: { in: customerRows.map((row) => row.email).filter((value) => typeof value === "string") } }] }, select: { id: true, phone: true, email: true } });
     const dbCustomerIds = new Set(dbCustomers.map((row: any) => row.id)); const dbPhones = new Set(dbCustomers.map((row: any) => row.phone)); const dbEmails = new Set(dbCustomers.map((row: any) => row.email).filter(Boolean));
     const customerCandidates: Row[] = [];
     for (const row of customerRows) {
@@ -185,7 +220,11 @@ export class BrowserBackupImportService {
     const sourceCustomerIds = new Set([...dbCustomerIds, ...customerCandidates.map((row) => row.id)]);
 
     const specialistRows = arrays.specialists;
-    const specialistIdsInDb = await dbIds("specialist", specialistRows) ?? new Set<string>();
+    const specialistReferenceIds = [...new Set([
+      ...specialistRows.map((row) => row.id), ...arrays.bookings.map((row) => row.specialistId), ...arrays.history.map((row) => row.specialistId),
+    ].filter(validId))];
+    const specialistDbRows = specialistReferenceIds.length ? await (this.prisma as any).specialist.findMany({ where: { id: { in: specialistReferenceIds } }, select: { id: true } }) : [];
+    const specialistIdsInDb = new Set<string>(specialistDbRows.map((row: any) => row.id));
     const specialistCandidates: Row[] = [];
     for (const row of specialistRows) {
       if (!validId(row.id) || !safeText(row.name, 120) || !row.name.trim() || !safeText(row.nameEn ?? "", 120) || !safeText(row.role, 160) || !safeText(row.bio, 4000) || !safeBundledImage(row.image) || !safeText(row.image, 2048) || row.phone != null && !safeText(row.phone, 40) || !Array.isArray(row.categoryIds) || row.categoryIds.some((id: unknown) => !validId(id) || !sourceCategories.has(id) && !dbCategoryIds.has(id)) || new Set(row.categoryIds).size !== row.categoryIds.length || !Array.isArray(row.workingHours) || row.workingHours.length !== 7 || new Set(row.workingHours.map((hour: any) => hour.dayOfWeek)).size !== 7 || !row.workingHours.every(validWorkingHour) || row.daysOff !== undefined && (!Array.isArray(row.daysOff) || row.daysOff.some((date: unknown) => !strictDate(date)) || new Set(row.daysOff).size !== row.daysOff.length)) { byEntity.specialists.skipped++; continue; }
@@ -207,21 +246,33 @@ export class BrowserBackupImportService {
     }
     byEntity.services.importable = candidates.services.length;
 
-    const bookingRows = arrays.bookings, bookingDbIds = await dbIds("booking", bookingRows) ?? new Set<string>(), duplicateBookingIds = unique(bookingRows, "id");
+    const bookingRows = arrays.bookings, duplicateBookingIds = unique(bookingRows, "id");
+    const historyRows = arrays.history;
+    const bookingReferenceIds = [...new Set([...bookingRows.map((row) => row.id), ...historyRows.map((row) => row.bookingId)].filter(validId))];
+    const dbBookingRows = bookingReferenceIds.length ? await (this.prisma as any).booking.findMany({ where: { id: { in: bookingReferenceIds } }, select: { id: true, customerProfileId: true, categoryId: true, subCategoryId: true, serviceId: true, specialistId: true, date: true } }) : [];
+    const dbBookingById = new Map<string, any>(dbBookingRows.map((row: any) => [row.id, row]));
+    const bookingDbIds = new Set(dbBookingById.keys());
     candidates.bookings = [];
     for (const row of bookingRows) {
-      if (!validId(row.id) || !validId(row.categoryId) || !validId(row.serviceId) || !validId(row.specialistId) || !sourceCategories.has(row.categoryId) && !dbCategoryIds.has(row.categoryId) || !sourceCategories.has(row.serviceId) && !dbCategoryIds.has(row.serviceId) || !sourceSpecialists.has(row.specialistId) || !strictDate(row.date) || !safeText(row.jalaliDate, 20) || !safeText(row.timeSlot, 5) || parseClock(row.timeSlot) === null || !safeText(row.customerName, 500) || !safeText(row.customerPhone, 100) || !safeText(row.status, 30) || !Number.isSafeInteger(row.totalPrice) || !Number.isSafeInteger(row.depositAmount) || !Number.isSafeInteger(row.remainingAmount) || row.totalPrice < 0 || row.depositAmount < 0 || row.remainingAmount !== row.totalPrice - row.depositAmount || !Number.isInteger(row.durationMinutes) || row.durationMinutes <= 0 || row.subCategoryId != null && (!validId(row.subCategoryId) || !sourceCategories.has(row.subCategoryId) && !dbCategoryIds.has(row.subCategoryId)) || row.paymentStatus !== undefined && !["unpaid", "deposit_paid", "paid", "refunded"].includes(row.paymentStatus) || !["customerEmail", "notes"].every((key) => row[key] == null || safeText(row[key], 4000))) { byEntity.bookings.skipped++; continue; }
+      if (!validId(row.id) || !validId(row.categoryId) || !validId(row.serviceId) || !validId(row.specialistId) || !categoryPairMatches(row.categoryId, row.subCategoryId, categoryLookup) || row.serviceId !== (row.subCategoryId ?? row.categoryId) || !sourceSpecialists.has(row.specialistId) || !strictDate(row.date) || !safeText(row.jalaliDate, 20) || !safeText(row.timeSlot, 5) || parseClock(row.timeSlot) === null || !safeText(row.customerName, 500) || !safeText(row.customerPhone, 100) || !safeText(row.status, 30) || !Number.isSafeInteger(row.totalPrice) || !Number.isSafeInteger(row.depositAmount) || !Number.isSafeInteger(row.remainingAmount) || row.totalPrice < 0 || row.depositAmount < 0 || row.remainingAmount !== row.totalPrice - row.depositAmount || !Number.isInteger(row.durationMinutes) || row.durationMinutes <= 0 || row.paymentStatus !== undefined && !["unpaid", "deposit_paid", "paid", "refunded"].includes(row.paymentStatus) || !["customerEmail", "notes"].every((key) => row[key] == null || safeText(row[key], 4000))) { byEntity.bookings.skipped++; continue; }
       if (bookingDbIds.has(row.id) || duplicateBookingIds.has(row.id)) { byEntity.bookings.conflicting++; continue; }
       candidates.bookings.push(row);
     }
     byEntity.bookings.importable = candidates.bookings.length;
-    const sourceBookingIds = new Set([...bookingDbIds, ...candidates.bookings.map((row) => row.id)]);
+    const plannedBookingById = new Map<string, any>(dbBookingById);
+    for (const row of candidates.bookings) plannedBookingById.set(row.id, {
+      id: row.id,
+      customerProfileId: validId(row.customerId) && sourceCustomerIds.has(row.customerId) ? row.customerId : null,
+      categoryId: row.categoryId, subCategoryId: row.subCategoryId ?? null, serviceId: row.serviceId,
+      specialistId: row.specialistId, date: row.date,
+    });
 
-    const historyRows = arrays.history, historyDbIds = await dbIds("customerServiceHistory", historyRows) ?? new Set<string>(), duplicateHistoryIds = unique(historyRows, "id");
+    const historyDbIds = await dbIds("customerServiceHistory", historyRows) ?? new Set<string>(), duplicateHistoryIds = unique(historyRows, "id");
     candidates.history = [];
     for (const row of historyRows) {
-      if (!validId(row.id) || !sourceCustomerIds.has(row.customerId) || !sourceCategories.has(row.categoryId) && !dbCategoryIds.has(row.categoryId) || row.specialistId != null && !sourceSpecialists.has(row.specialistId) || row.bookingId != null && !sourceBookingIds.has(row.bookingId) || !strictDate(row.date) || !safeText(row.jalaliDate, 20) || !safeText(row.specialistName, 500) || !safeText(row.serviceName, 500) || !Number.isSafeInteger(row.pricePaid ?? 0) || row.pricePaid < 0 || ![undefined, "completed", "in_progress"].includes(row.status) || ["beforeImage", "afterImage"].some((key) => row[key] != null && (!safeText(row[key], 2048) || row[key].startsWith("data:"))) || ["beforeMediaId", "afterMediaId"].some((key) => row[key] != null && !validId(row[key]))) { byEntity.history.skipped++; continue; }
+      if (!validId(row.id) || !sourceCustomerIds.has(row.customerId) || !categoryLookup.has(row.categoryId) || row.specialistId != null && !sourceSpecialists.has(row.specialistId) || !strictDate(row.date) || !safeText(row.jalaliDate, 20) || !safeText(row.specialistName, 500) || !safeText(row.serviceName, 500) || !Number.isSafeInteger(row.pricePaid ?? 0) || row.pricePaid < 0 || ![undefined, "completed", "in_progress"].includes(row.status) || ["beforeImage", "afterImage"].some((key) => row[key] != null && (!safeText(row[key], 2048) || row[key].startsWith("data:"))) || ["beforeMediaId", "afterMediaId"].some((key) => row[key] != null && !validId(row[key]))) { byEntity.history.skipped++; continue; }
       if (historyDbIds.has(row.id) || duplicateHistoryIds.has(row.id)) { byEntity.history.conflicting++; continue; }
+      if (row.bookingId != null && !historyMatchesBooking(row, plannedBookingById.get(row.bookingId))) { byEntity.history.skipped++; continue; }
       candidates.history.push(row);
     }
     byEntity.history.importable = candidates.history.length;
@@ -229,7 +280,7 @@ export class BrowserBackupImportService {
     const lookbookRows = arrays.lookbook, lookbookDbIds = await dbIds("lookbookEntry", lookbookRows) ?? new Set<string>(), duplicateLookbookIds = unique(lookbookRows, "id");
     candidates.lookbook = [];
     for (const row of lookbookRows) {
-      if (!validId(row.id) || !safeText(row.titleFa, 1000) || !row.titleFa.trim() || !safeText(row.titleEn ?? "", 1000) || !safeText(row.description ?? "", 20_000) || !sourceCategories.has(row.categoryId) && !dbCategoryIds.has(row.categoryId) || row.subCategoryId != null && !sourceCategories.has(row.subCategoryId) && !dbCategoryIds.has(row.subCategoryId) || !["single", "beforeAfter", "video"].includes(row.mediaType) || ["image", "beforeImage", "afterImage", "videoUrl", "videoThumbnail"].some((key) => row[key] != null && (!safeText(row[key], 2048) || row[key].startsWith("data:"))) || ["imageMediaId", "beforeMediaId", "afterMediaId", "videoMediaId", "thumbnailMediaId"].some((key) => row[key] != null && !validId(row[key])) || row.createdAt != null && !strictDateTime(row.createdAt)) { byEntity.lookbook.skipped++; continue; }
+      if (!validId(row.id) || !safeText(row.titleFa, 1000) || !row.titleFa.trim() || !safeText(row.titleEn ?? "", 1000) || !safeText(row.description ?? "", 20_000) || !categoryPairMatches(row.categoryId, row.subCategoryId, categoryLookup) || !["single", "beforeAfter", "video"].includes(row.mediaType) || ["image", "beforeImage", "afterImage", "videoUrl", "videoThumbnail"].some((key) => row[key] != null && (!safeText(row[key], 2048) || row[key].startsWith("data:"))) || ["imageMediaId", "beforeMediaId", "afterMediaId", "videoMediaId", "thumbnailMediaId"].some((key) => row[key] != null && !validId(row[key])) || row.createdAt != null && !strictDateTime(row.createdAt)) { byEntity.lookbook.skipped++; continue; }
       if (lookbookDbIds.has(row.id) || duplicateLookbookIds.has(row.id)) { byEntity.lookbook.conflicting++; continue; }
       candidates.lookbook.push(row);
     }
@@ -345,6 +396,77 @@ export class BrowserBackupImportService {
     return plan;
   }
 
+  private async lockImportRows(tx: PrismaClientLike, table: "ServiceCategory" | "Specialist" | "CustomerProfile" | "Booking", ids: string[]) {
+    const values = [...new Set(ids.filter(validId))].sort();
+    if (!values.length) return;
+    if (table === "ServiceCategory") await tx.$queryRaw`SELECT "id" FROM "ServiceCategory" WHERE "id" = ANY(${values}::text[]) FOR UPDATE`;
+    else if (table === "Specialist") await tx.$queryRaw`SELECT "id" FROM "Specialist" WHERE "id" = ANY(${values}::text[]) FOR UPDATE`;
+    else if (table === "CustomerProfile") await tx.$queryRaw`SELECT "id" FROM "CustomerProfile" WHERE "id" = ANY(${values}::text[]) FOR UPDATE`;
+    else await tx.$queryRaw`SELECT "id" FROM "Booking" WHERE "id" = ANY(${values}::text[]) FOR UPDATE`;
+  }
+
+  private async validateCommitRelationships(tx: PrismaClientLike, rows: Record<string, Row[]>) {
+    const categoryRows = rows.categories ?? [];
+    const bookingRows = rows.bookings ?? [];
+    const historyRows = rows.history ?? [];
+    const lookbookRows = rows.lookbook ?? [];
+    const customerRows = rows.customers ?? [];
+    const specialistRows = rows.specialists ?? [];
+    const categoryIds = [...new Set([
+      ...categoryRows.flatMap((row) => [row.id, row.parentId]),
+      ...bookingRows.flatMap((row) => [row.categoryId, row.subCategoryId, row.serviceId]),
+      ...historyRows.map((row) => row.categoryId),
+      ...lookbookRows.flatMap((row) => [row.categoryId, row.subCategoryId]),
+      ...(rows.services ?? []).map((row) => row.categoryId),
+    ].filter(validId))];
+    const specialistIds = [...new Set([...specialistRows.map((row) => row.id), ...bookingRows.map((row) => row.specialistId), ...historyRows.map((row) => row.specialistId)].filter(validId))];
+    const customerIds = [...new Set([...customerRows.map((row) => row.id), ...bookingRows.map((row) => row.customerId), ...historyRows.map((row) => row.customerId), ...(rows.notifications ?? []).map((row) => row.customerId)].filter(validId))];
+    const existingBookingIds = [...new Set([...bookingRows.map((row) => row.id), ...historyRows.map((row) => row.bookingId)].filter(validId))];
+    await this.lockImportRows(tx, "ServiceCategory", categoryIds);
+    await this.lockImportRows(tx, "Specialist", specialistIds);
+    await this.lockImportRows(tx, "CustomerProfile", customerIds);
+    await this.lockImportRows(tx, "Booking", existingBookingIds);
+
+    const [dbCategories, dbSpecialists, dbCustomers, dbBookings] = await Promise.all([
+      categoryIds.length ? tx.serviceCategory.findMany({ where: { id: { in: categoryIds } }, select: { id: true, parentId: true } }) : [],
+      specialistIds.length ? tx.specialist.findMany({ where: { id: { in: specialistIds } }, select: { id: true } }) : [],
+      customerIds.length ? tx.customerProfile.findMany({ where: { id: { in: customerIds } }, select: { id: true } }) : [],
+      existingBookingIds.length ? tx.booking.findMany({ where: { id: { in: existingBookingIds } }, select: { id: true, customerProfileId: true, categoryId: true, subCategoryId: true, serviceId: true, specialistId: true, date: true } }) : [],
+    ]);
+    const dbCategoryById = new Map<string, CategoryRef>(dbCategories.map((row: any) => [row.id, { id: row.id, parentId: row.parentId ?? null }]));
+    const importedCategoryIds = new Set(categoryRows.map((row) => row.id));
+    if (categoryRows.some((row) => dbCategoryById.has(row.id))) throw apiError("IMPORT_RELATION_CHANGED", "دسته‌بندی واردشونده پس از تهیه طرح ایجاد شده است.");
+    const categoryById = new Map(dbCategoryById);
+    for (const row of categoryRows) categoryById.set(row.id, { id: row.id, parentId: row.parentId ?? null });
+    for (const row of categoryRows) if (row.parentId != null && categoryById.get(row.parentId)?.parentId !== null) throw apiError("IMPORT_RELATION_CHANGED", "والد دسته‌بندی پس از تهیه طرح تغییر کرده است.");
+
+    const dbSpecialistIds = new Set<string>(dbSpecialists.map((row: any) => row.id));
+    if (specialistRows.some((row) => dbSpecialistIds.has(row.id))) throw apiError("IMPORT_RELATION_CHANGED", "متخصص واردشونده پس از تهیه طرح ایجاد شده است.");
+    const specialistIdSet = new Set([...dbSpecialistIds, ...specialistRows.map((row) => row.id)]);
+    for (const row of specialistRows) if (!Array.isArray(row.categoryIds) || row.categoryIds.some((id: string) => !categoryById.has(id))) throw apiError("IMPORT_RELATION_CHANGED", "ارتباط دسته‌بندی متخصص پس از تهیه طرح تغییر کرده است.");
+
+    const dbCustomerIds = new Set<string>(dbCustomers.map((row: any) => row.id));
+    if (customerRows.some((row) => dbCustomerIds.has(row.id))) throw apiError("IMPORT_RELATION_CHANGED", "مشتری واردشونده پس از تهیه طرح ایجاد شده است.");
+    const customerIdSet = new Set([...dbCustomerIds, ...customerRows.map((row) => row.id)]);
+    const bookingById = new Map<string, any>(dbBookings.map((row: any) => [row.id, row]));
+    if (bookingRows.some((row) => bookingById.has(row.id))) throw apiError("IMPORT_RELATION_CHANGED", "رزرو واردشونده پس از تهیه طرح ایجاد شده است.");
+    for (const row of bookingRows) {
+      if (!categoryPairMatches(row.categoryId, row.subCategoryId, categoryById) || row.serviceId !== (row.subCategoryId ?? row.categoryId) || !specialistIdSet.has(row.specialistId)) throw apiError("IMPORT_RELATION_CHANGED", "ارتباط دسته، زیردسته یا متخصص رزرو پس از تهیه طرح تغییر کرده است.");
+      bookingById.set(row.id, {
+        id: row.id,
+        customerProfileId: validId(row.customerId) && customerIdSet.has(row.customerId) ? row.customerId : null,
+        categoryId: row.categoryId, subCategoryId: row.subCategoryId ?? null, serviceId: row.serviceId,
+        specialistId: row.specialistId, date: row.date,
+      });
+    }
+    for (const row of bookingById.values()) if (!categoryPairMatches(row.categoryId, row.subCategoryId, categoryById) || row.serviceId !== (row.subCategoryId ?? row.categoryId)) throw apiError("IMPORT_RELATION_CHANGED", "رابطهٔ دسته و خدمت رزرو مرتبط پس از تهیه طرح تغییر کرده است.");
+    for (const row of lookbookRows) if (!categoryPairMatches(row.categoryId, row.subCategoryId, categoryById)) throw apiError("IMPORT_RELATION_CHANGED", "ارتباط دسته و زیردستهٔ Lookbook پس از تهیه طرح تغییر کرده است.");
+    for (const row of historyRows) {
+      if (!customerIdSet.has(row.customerId) || !categoryById.has(row.categoryId) || row.specialistId != null && !specialistIdSet.has(row.specialistId)) throw apiError("IMPORT_RELATION_CHANGED", "ارجاع مشتری، دسته یا متخصص سابقه پس از تهیه طرح تغییر کرده است.");
+      if (row.bookingId != null && !historyMatchesBooking(row, bookingById.get(row.bookingId))) throw apiError("IMPORT_RELATION_CHANGED", "رزرو مرتبط با سابقه پس از تهیه طرح تغییر کرده یا با آن سازگار نیست.");
+    }
+  }
+
   async commit(input: unknown, adminId: string, planToken: string, confirmation: string): Promise<ImportResult> {
     let parsed: ReturnType<typeof parseBrowserBackupForImport>;
     try { parsed = parseBrowserBackupForImport(input); }
@@ -361,6 +483,7 @@ export class BrowserBackupImportService {
         const repeated = await tx.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 } });
         if (repeated) return { ...(repeated.result as ImportResult), alreadyImported: true };
         const rows = plan.candidates;
+        await this.validateCommitRelationships(tx, rows);
         const importedMediaIds = new Set((rows.media ?? []).map((row) => row.id));
         const policy = new Map<string, "public" | "private">();
         const addPolicy = (id: unknown, type: "public" | "private") => { if (validId(id) && !importedMediaIds.has(id)) policy.set(id, type); };

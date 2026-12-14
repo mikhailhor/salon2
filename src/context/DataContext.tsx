@@ -12,14 +12,10 @@ import type {
   SiteSettings,
   Specialist,
 } from "@/types";
-import { uid } from "@/lib/storage";
 import { fetchBookingCatalog } from "@/lib/bookingApi";
 import { adminAuthRequest } from "@/lib/adminAuthApi";
 import { useAuth } from "@/context/AuthContext";
-import { fromApiBooking, fromApiCategory, fromApiSpecialist } from "@/lib/adminManagementApi";
-import { itemBelongsToCategory } from "@/lib/categories";
-import { TIME_SLOTS } from "@/lib/format";
-import { isBookingSlotAvailable } from "@/lib/bookingRules";
+import { fromApiBooking, fromApiSpecialist } from "@/lib/adminManagementApi";
 
 interface DataContextValue {
   categories: ServiceCategory[];
@@ -34,32 +30,12 @@ interface DataContextValue {
   notifications: NotificationItem[];
   auditLogs: AuditLog[];
 
-  // category ops
-  addCategory: (c: Partial<ServiceCategory>) => void;
-  updateCategory: (id: string, patch: Partial<ServiceCategory>) => void;
-  deleteCategory: (id: string) => { ok: boolean; message?: string };
-  moveCategoryOrder: (id: string, direction: "up" | "down") => void;
-
-  // specialist
-  addSpecialist: (s: Partial<Specialist>) => void;
-  updateSpecialist: (id: string, patch: Partial<Specialist>) => void;
-  deleteSpecialist: (id: string) => void;
-
   // lookbook
   addLookbook: (l: Partial<LookbookItem>) => Promise<boolean>;
   updateLookbook: (id: string, patch: Partial<LookbookItem>) => Promise<boolean>;
   deleteLookbook: (id: string) => Promise<boolean>;
 
-  // bookings
-  createBooking: (b: Omit<Booking, "id" | "createdAt" | "updatedAt">) => { ok: boolean; booking?: Booking; message?: string };
-  updateBookingStatus: (id: string, status: Booking["status"]) => void;
-  updateBooking: (id: string, patch: Partial<Booking>) => void;
-  deleteBooking: (id: string) => void;
-  getAvailableSlots: (date: string, specialistId: string) => string[];
-  getBookingsByCustomer: (customerId: string) => Booking[];
-
   // customers/history
-  addCustomer: (c: Customer) => void;
   addCustomerNote: (customerId: string, note: string) => Promise<boolean>;
   updateCustomer: (id: string, patch: Partial<Customer>) => Promise<boolean>;
   addHistory: (h: Omit<BeautyHistory, "id">) => Promise<boolean>;
@@ -76,10 +52,7 @@ interface DataContextValue {
   updateSettings: (patch: Partial<SiteSettings>) => Promise<boolean>;
   reorderSections: (orderedIds: string[]) => Promise<boolean>;
 
-  // helpers
-  getCategoryTree: () => ServiceCategory[];
   getCategoryById: (id: string) => ServiceCategory | undefined;
-  getBookableById: (id: string) => ServiceCategory | undefined;
 
   dataLoading: boolean;
   dataError: string | null;
@@ -184,105 +157,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     return () => { active = false; };
   }, [reloadVersion, authLoading, isAdmin, authUser?.id, authUser?.role]);
 
-  const logAudit = useCallback((action: string, entity: string, entityId: string, detail?: string) => {
-    const entry: AuditLog = { id: uid("audit"), action, entity, entityId, detail, timestamp: new Date().toISOString() };
-    setAuditLogs((prev) => [entry, ...prev].slice(0, 200));
-  }, []);
-
-  const addCategory = useCallback((c: Partial<ServiceCategory>) => {
-    const cat: ServiceCategory = {
-      id: c.id || uid("cat"),
-      slug: c.slug || `cat-${Date.now()}`,
-      nameFa: c.nameFa || "دسته جدید",
-      nameEn: c.nameEn || "New Category",
-      descriptionFa: c.descriptionFa || "",
-      descriptionEn: c.descriptionEn || "",
-      image: c.image || (c.parentId ? undefined : "/images/services/color.jpg"),
-      parentId: c.parentId ?? null,
-      order: c.order ?? categories.length + 1,
-      isActive: c.isActive ?? true,
-      price: c.price ?? 0,
-      priceMax: c.priceMax ?? null,
-      durationMinutes: c.durationMinutes ?? 60,
-      depositEnabled: c.depositEnabled ?? false,
-      depositType: c.depositType ?? "percent",
-      depositValue: c.depositValue ?? 0,
-    };
-    setCategories((prev) => [...prev, cat]);
-    logAudit("create", "category", cat.id, cat.nameFa);
-  }, [categories.length, logAudit]);
-
-  const updateCategory = useCallback((id: string, patch: Partial<ServiceCategory>) => {
-    setCategories((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
-    logAudit("update", "category", id);
-  }, [logAudit]);
-
-  const deleteCategory = useCallback((id: string) => {
-    const hasChildren = categories.some((c) => c.parentId === id);
-    const hasLookbook = lookbook.some((l) => l.categoryId === id || l.subCategoryId === id);
-    const hasBookings = bookings.some((b) => b.categoryId === id || b.subCategoryId === id);
-    const hasHistory = history.some((item) => item.categoryId === id);
-    const assignedToSpecialist = specialists.some((specialist) => specialist.categoryIds.includes(id));
-    if (hasChildren || hasLookbook || hasBookings || hasHistory || assignedToSpecialist) {
-      return { ok: false, message: "این دسته دارای اطلاعات وابسته است. ابتدا وابستگی‌ها را منتقل یا حذف کنید." };
-    }
-    setCategories((prev) => prev.filter((c) => c.id !== id));
-    logAudit("delete", "category", id);
-    return { ok: true };
-  }, [categories, lookbook, bookings, history, specialists, logAudit]);
-
-  const moveCategoryOrder = useCallback((id: string, direction: "up" | "down") => {
-    setCategories((prev) => {
-      const sorted = [...prev].sort((a, b) => a.order - b.order);
-      const idx = sorted.findIndex((c) => c.id === id);
-      if (idx === -1) return prev;
-      const swapIdx = direction === "up" ? idx - 1 : idx + 1;
-      if (swapIdx < 0 || swapIdx >= sorted.length) return prev;
-      const a = sorted[idx], b = sorted[swapIdx];
-      const newA = { ...a, order: b.order };
-      const newB = { ...b, order: a.order };
-      return prev.map((c) => {
-        if (c.id === a.id) return newA;
-        if (c.id === b.id) return newB;
-        return c;
-      });
-    });
-  }, []);
-
-  const addSpecialist = useCallback((s: Partial<Specialist>) => {
-    const sp: Specialist = {
-      id: s.id || uid("sp"),
-      name: s.name || "متخصص جدید",
-      role: s.role || "متخصص",
-      bio: s.bio || "",
-      image: s.image || "/images/about/brand-model.jpg",
-      categoryIds: s.categoryIds || [],
-      isActive: s.isActive ?? true,
-      workingHours: s.workingHours || [
-        { dayOfWeek: 0, isWorking: true, start: "09:00", end: "19:00" },
-        { dayOfWeek: 1, isWorking: true, start: "09:00", end: "19:00" },
-        { dayOfWeek: 2, isWorking: true, start: "09:00", end: "19:00" },
-        { dayOfWeek: 3, isWorking: true, start: "09:00", end: "19:00" },
-        { dayOfWeek: 4, isWorking: true, start: "09:00", end: "19:00" },
-        { dayOfWeek: 5, isWorking: true, start: "09:00", end: "14:00" },
-        { dayOfWeek: 6, isWorking: false, start: "09:00", end: "14:00" },
-      ],
-      capacityPerSlot: s.capacityPerSlot ?? 1,
-    };
-    setSpecialists((prev) => [...prev, sp]);
-    logAudit("create", "specialist", sp.id);
-  }, [logAudit]);
-
-  const updateSpecialist = useCallback((id: string, patch: Partial<Specialist>) => {
-    setSpecialists((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
-    logAudit("update", "specialist", id);
-  }, [logAudit]);
-
-  const deleteSpecialist = useCallback((id: string) => {
-    setSpecialists((prev) => prev.filter((s) => s.id !== id));
-    logAudit("delete", "specialist", id);
-  }, [logAudit]);
-
   const toLookbook = (row: any): LookbookItem => ({
     id: row.id, titleFa: row.titleFa, titleEn: row.titleEn ?? undefined, description: row.description ?? "",
     categoryId: row.categoryId, subCategoryId: row.subCategoryId ?? null, mediaType: row.mediaType,
@@ -339,45 +213,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       await adminAuthRequest(`/api/admin/lookbook/${encodeURIComponent(id)}`, { method: "DELETE" });
       setLookbook((prev) => prev.filter((item) => item.id !== id)); setDataError(null); return true;
     } catch { setDataError("حذف Lookbook در PostgreSQL ناموفق بود."); return false; }
-  }, []);
-
-  const getAvailableSlots = useCallback((date: string, specialistId: string) => {
-    if (!specialistId) return [];
-    const specialist = specialists.find((item) => item.id === specialistId);
-    return TIME_SLOTS.filter((timeSlot) => isBookingSlotAvailable({
-      date,
-      timeSlot,
-      specialist,
-      holidays: settings.holidays || [],
-      bookings,
-      categories,
-      timeSlots: TIME_SLOTS,
-    }));
-  }, [bookings, specialists, settings.holidays, categories]);
-
-  const createBooking = useCallback((_booking: Omit<Booking, "id" | "createdAt" | "updatedAt">) => ({
-    ok: false, message: "ثبت رزرو باید از مسیر booking API انجام شود؛ مسیر حافظهٔ محلی غیرفعال است.",
-  }), []);
-
-  const updateBookingStatus = useCallback(async (id: string, status: Booking["status"]) => {
-    const current = bookings.find((booking) => booking.id === id);
-    if (!current) { setDataError("رزرو از PostgreSQL پیدا نشد."); return false; }
-    try {
-      const row = await adminAuthRequest<any>(`/api/admin/bookings/${encodeURIComponent(id)}/status`, { method: "PATCH", body: JSON.stringify({ status, expectedStatus: current.status }) });
-      const updated = fromApiBooking(row); setBookings((prev) => prev.map((booking) => booking.id === id ? updated : booking)); setDataError(null); return true;
-    } catch { setDataError("تغییر وضعیت رزرو در PostgreSQL ناموفق بود."); return false; }
-  }, [bookings]);
-
-  const updateBooking = useCallback(async (_id: string, _patch: Partial<Booking>) => {
-    setDataError("رزروها فقط از مسیر تغییر وضعیت مجازِ API قابل‌ویرایش‌اند؛ مبلغ و پرداخت قابل‌ویرایش نیستند."); return false;
-  }, []);
-
-  const deleteBooking = useCallback(async (_id: string) => {
-    setDataError("رزرو از سامانه حذف نمی‌شود."); return false;
-  }, []);
-
-  const addCustomer = useCallback(async (_customer: Customer) => {
-    setDataError("ساخت حساب مشتری فقط از مسیر ثبت‌نام احراز‌شدهٔ API انجام می‌شود."); return false;
   }, []);
 
   const addCustomerNote = useCallback(async (customerId: string, note: string) => {
@@ -474,32 +309,23 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     } catch { setDataError("مرتب‌سازی CMS در PostgreSQL ناموفق بود."); return false; }
   }, []);
 
-  const getCategoryTree = useCallback(() => categories.slice().sort((a, b) => a.order - b.order), [categories]);
   const getCategoryById = useCallback((id: string) => categories.find((c) => c.id === id), [categories]);
-  const getBookableById = getCategoryById;
-  const getBookingsByCustomer = useCallback((customerId: string) => bookings.filter((b) => b.customerId === customerId).sort((a,b)=> b.createdAt.localeCompare(a.createdAt)), [bookings]);
 
   const value = useMemo<DataContextValue>(() => ({
     categories, specialists, lookbook, bookings, customers, history, media, sections, settings, notifications, auditLogs,
-    addCategory, updateCategory, deleteCategory, moveCategoryOrder,
-    addSpecialist, updateSpecialist, deleteSpecialist,
     addLookbook, updateLookbook, deleteLookbook,
-    createBooking, updateBookingStatus, updateBooking, deleteBooking, getAvailableSlots,
-    addCustomer, addCustomerNote, updateCustomer, addHistory,
+    addCustomerNote, updateCustomer, addHistory,
     addMedia, updateMedia, deleteMedia,
     updateSection, addSection, deleteSection, updateSettings, reorderSections,
-    getCategoryTree, getCategoryById, getBookableById, getBookingsByCustomer,
+    getCategoryById,
     dataLoading, dataError, refresh,
   }), [
     categories, specialists, lookbook, bookings, customers, history, media, sections, settings, notifications, auditLogs,
-    addCategory, updateCategory, deleteCategory, moveCategoryOrder,
-    addSpecialist, updateSpecialist, deleteSpecialist,
     addLookbook, updateLookbook, deleteLookbook,
-    createBooking, updateBookingStatus, updateBooking, deleteBooking, getAvailableSlots,
-    addCustomer, addCustomerNote, updateCustomer, addHistory,
+    addCustomerNote, updateCustomer, addHistory,
     addMedia, updateMedia, deleteMedia,
     updateSection, addSection, deleteSection, updateSettings, reorderSections,
-    getCategoryTree, getCategoryById, getBookableById, getBookingsByCustomer, dataLoading, dataError, refresh
+    getCategoryById, dataLoading, dataError, refresh
   ]);
 
   return <DataContext.Provider value={value}>
