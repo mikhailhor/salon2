@@ -171,7 +171,7 @@ export class BrowserBackupMediaRecoveryService {
       const sourceSha256 = bytesInfo ? sha256(bytesInfo.bytes) : null;
       const filename = safeOriginalFilename(typeof row.filename === "string" ? row.filename : "legacy-media");
       quarantine.push({
-        sourceIndex: index, source: { id: row.id, url: row.url, mimeType: row.mimeType }, sourceRef: `media-${String(index + 1).padStart(3, "0")}`, 
+        sourceIndex: index, source: { id: row.id, url: row.url, mimeType: row.mimeType }, sourceRef: `media-${String(index + 1).padStart(3, "0")}`,
         originalSourceId: row.id, filename, sourceReferenceKind: pathKind(reference), sourceReferenceHash: reference ? safeReferenceHash(reference) : null,
         metadata: { ...decodeSourceMetadata(row), bytesStatusReason: overLimit ? "source-bytes-exceed-50-mib-cap" : bytesInfo ? null : "source-bytes-not-locally-available" },
         usedIn: Array.isArray(row.usedIn) ? row.usedIn.filter((value: unknown): value is string => typeof value === "string") : [],
@@ -394,4 +394,3 @@ export class BrowserBackupMediaRecoveryService {
     return { bytes, mimeType: row.mimeType && verifyMediaSignature(bytes, row.mimeType) ? row.mimeType : "application/octet-stream", byteSize: bytes.length };
   }
 }
-
