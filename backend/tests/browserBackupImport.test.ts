@@ -64,6 +64,7 @@ function fakePrisma(seed: { categories?: any[]; customers?: any[]; specialists?:
   });
   const prisma: any = {
     serviceCategory: delegate("categories"), legacyService: delegate("services"), customerProfile: delegate("customers"),
+    customerCredential: { findMany: async ({ where }: any) => db.customers.filter((row: any) => where.customerId.in.includes(row.id)).flatMap((row: any) => row.credential?.create ? [{ customerId: row.id, ...row.credential.create }] : []) },
     specialist: delegate("specialists"), booking: delegate("bookings"), customerServiceHistory: delegate("history"), lookbookEntry: delegate("lookbook"),
     mediaAsset: delegate("media"), cmsSection: delegate("sections"), customerNotification: delegate("notifications"), activityLog: delegate("logs"),
     browserDataImport: delegate("imports"), siteConfiguration: delegate("siteConfig"), salonSettings: delegate("salonSettings"), cmsHero: delegate("hero"), holiday: delegate("holidays"),
@@ -100,6 +101,40 @@ test("import planning validates exact versioned digests and performs no database
   assert.equal(db.creates, 0);
 });
 
+test("customer review records exactly reconcile with every customer counter and reason", async (t) => {
+  const valid = customer("customer-valid", "+15550119");
+  const cases: Array<{ name: string; rows: any[]; seed?: any; status: "importable" | "skipped" | "conflicting" | "unsupported"; reasonCode: string; fields: string[] }> = [
+    { name: "required profile field failure", rows: [{ ...valid, fullName: "x" }], status: "skipped", reasonCode: "required-customer-profile-fields-invalid", fields: ["fullName"] },
+    // Regression for the previous mismatch: planning incremented unsupported for an invalid avatar,
+    // while record diagnostics fell through and labeled the same customer skipped.
+    { name: "invalid avatar path counter and record status reconcile", rows: [{ ...valid, avatar: "https://cdn.invalid/customer.jpg" }], status: "unsupported", reasonCode: "customer-avatar-path-unsupported", fields: ["avatar"] },
+    { name: "missing legacy password", rows: [Object.fromEntries(Object.entries(valid).filter(([key]) => key !== "password"))], status: "unsupported", reasonCode: "customer-credential-missing-or-invalid-length", fields: ["password"] },
+    { name: "empty legacy password", rows: [{ ...valid, password: "" }], status: "unsupported", reasonCode: "customer-credential-missing-or-invalid-length", fields: ["password"] },
+    { name: "oversized legacy password", rows: [{ ...valid, password: "x".repeat(1025) }], status: "unsupported", reasonCode: "customer-credential-missing-or-invalid-length", fields: ["password"] },
+    { name: "untrusted role", rows: [{ ...valid, role: "admin" }], status: "unsupported", reasonCode: "untrusted-role-not-imported", fields: ["role"] },
+    { name: "duplicate source customer ID", rows: [{ ...valid, phone: "+15550120", email: "one@example.test" }, { ...valid, phone: "+15550121", email: "two@example.test" }], status: "conflicting", reasonCode: "duplicate-source-customer-id", fields: ["id"] },
+    { name: "duplicate source phone", rows: [{ ...valid, id: "phone-a", phone: "+15550125", email: "a@example.test" }, { ...valid, id: "phone-b", phone: "+15550125", email: "b@example.test" }], status: "conflicting", reasonCode: "duplicate-source-customer-phone", fields: ["phone"] },
+    { name: "duplicate source email", rows: [{ ...valid, id: "email-a", phone: "+15550126", email: "duplicate@example.test" }, { ...valid, id: "email-b", phone: "+15550127", email: "duplicate@example.test" }], status: "conflicting", reasonCode: "duplicate-source-customer-email", fields: ["email"] },
+    { name: "existing database customer ID", rows: [{ ...valid, id: "existing-customer", phone: "+15550122", email: "id-collision@example.test" }], seed: { customers: [{ id: "existing-customer", phone: "+15550199", email: "other@example.test" }] }, status: "conflicting", reasonCode: "existing-database-customer-id", fields: ["id"] },
+    { name: "existing phone collision", rows: [{ ...valid, phone: "+15550123", email: "phone-collision@example.test" }], seed: { customers: [{ id: "other-customer", phone: "+15550123", email: "other@example.test" }] }, status: "conflicting", reasonCode: "existing-database-customer-phone", fields: ["phone"] },
+    { name: "existing email collision", rows: [{ ...valid, phone: "+15550124", email: "email-collision@example.test" }], seed: { customers: [{ id: "other-customer", phone: "+15550198", email: "email-collision@example.test" }] }, status: "conflicting", reasonCode: "existing-database-customer-email", fields: ["email"] },
+    { name: "valid customer", rows: [valid], status: "importable", reasonCode: "customer-profile-and-credential-importable-scrypt-hash", fields: ["password"] },
+  ];
+  for (const scenario of cases) await t.test(scenario.name, async () => {
+    const source = backup({ [BACKUP_KEYS.customers]: scenario.rows });
+    const plan = await new BrowserBackupImportService(fakePrisma(scenario.seed).prisma).createPlan(source, "admin-customer-review");
+    const records = plan.review.records.filter((record: any) => record.entity === "customers");
+    const countStatus = scenario.status;
+    assert.equal(plan.byEntity.customers[countStatus], scenario.rows.length);
+    assert.deepEqual(records.map((record: any) => ({ status: record.status, reasonCode: record.reasonCode, fields: record.fields })), scenario.rows.map(() => ({ status: scenario.status, reasonCode: scenario.reasonCode, fields: scenario.fields })));
+    for (const status of ["importable", "skipped", "conflicting", "unsupported"] as const) {
+      assert.equal(records.filter((record: any) => record.status === status).length, plan.byEntity.customers[status]);
+    }
+    assert.equal(JSON.stringify(records).includes("NEVER_IMPORT_PLAINTEXT_PASSWORD"), false);
+    assert.equal(JSON.stringify(records).includes(String(scenario.rows[0]?.phone ?? "")), false);
+  });
+});
+
 test("untrusted customer role is classified unsupported and cannot create an admin identity", async () => {
   const { prisma, db } = fakePrisma();
   const source = backup({ [BACKUP_KEYS.customers]: [{ ...customer("cust-role-admin", "+15550109"), role: "admin" }] });
@@ -128,7 +163,7 @@ test("explicit insert-only commit preserves IDs, hashes legacy customer password
   const confirmation = `IMPORT ${plan.backupSha256.slice(0, 12)}`;
   const result = await service.commit(source, "admin-fixture", plan.planToken, confirmation);
   assert.equal(result.imported, 3);
-  assert.equal(result.verification?.status, "verified");
+  assert.equal(result.verification?.status, "verified", JSON.stringify(result.verification));
   assert.ok((result.verification?.checksTotal ?? 0) >= 2);
   assert.deepEqual(db.categories.map((row) => row.id).sort(), ["cat-child", "cat-root"]);
   assert.equal(db.categories.find((row) => row.id === "cat-child").parentId, "cat-root");

@@ -44,6 +44,13 @@ async function verifyPassword(password: string, encoded: string): Promise<boolea
     return timingSafeEqual(await derive(password, salt, expected.length), expected);
   } catch { return false; }
 }
+
+/** Verifies a candidate legacy value against the exact hash format accepted by customer login. */
+export async function verifyCustomerPasswordHash(password: string, encoded: string): Promise<boolean> {
+  return typeof password === "string" && password.length >= 1 && password.length <= 1024
+    && typeof encoded === "string" && await verifyPassword(password, encoded);
+}
+
 export function hashCustomerSessionToken(token: string): string { return createHash("sha256").update(token, "utf8").digest("hex"); }
 function csrfFor(token: string) { return createHmac("sha256", token).update("salon-customer-csrf-v1", "utf8").digest("base64url"); }
 function token() { return randomBytes(32).toString("base64url"); }

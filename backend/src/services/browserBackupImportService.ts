@@ -5,7 +5,7 @@ import { BACKUP_KEYS, parseBrowserBackupForImport, PreviewInputError } from "./b
 import { MAX_MEDIA_BYTES, safeOriginalFilename, verifyMediaSignature, type LocalMediaStorageService, type StoredObject } from "./mediaStorageService.js";
 import { insertSettingsParts, mapBooking, mapHero, mapHistory, mapLegacyActivity, mapLegacyService, mapLookbook, mapNotification, mapSection, mapSpecialist } from "./browserBackupImportMappings.js";
 import { PublicStaticAssetResolver, type ResolvedPublicAsset } from "./publicStaticAssetResolver.js";
-import { hashLegacyCustomerPassword } from "./customerAuthService.js";
+import { hashLegacyCustomerPassword, verifyCustomerPasswordHash } from "./customerAuthService.js";
 
 const PLAN_TTL_MS = 10 * 60 * 1000;
 const MAX_PLAN_STATIC_BYTES = 128 * 1024 * 1024;
@@ -189,11 +189,8 @@ export class BrowserBackupImportService {
           accepted.push(Object.fromEntries(Object.entries(row).filter(([field]) => allowed.has(field))) as Row);
           continue;
         }
+        if (entity === "customers") { accepted.push(row); continue; }
         if (unsupported.length) { byEntity[entity].unsupported++; continue; }
-        // An account is importable only when its own customer credential can be secured with
-        // the login-compatible scrypt format; malformed/missing credentials are never guessed.
-        if (entity === "customers" && (typeof row.password !== "string" || row.password.length < 1 || row.password.length > 1024)) { byEntity.customers.unsupported++; continue; }
-        if (entity === "customers" && row.role !== undefined && row.role !== "customer") { byEntity.customers.unsupported++; continue; }
         accepted.push(row);
       }
       return accepted;
@@ -255,13 +252,36 @@ export class BrowserBackupImportService {
     const dbCustomers = await (this.prisma as any).customerProfile.findMany({ where: { OR: [{ id: { in: customerReferenceIds } }, { phone: { in: customerRows.map((row) => row.phone).filter((value) => typeof value === "string") } }, { email: { in: customerRows.map((row) => row.email).filter((value) => typeof value === "string") } }] }, select: { id: true, phone: true, email: true } });
     const dbCustomerIds = new Set(dbCustomers.map((row: any) => row.id)); const dbPhones = new Set(dbCustomers.map((row: any) => row.phone)); const dbEmails = new Set(dbCustomers.map((row: any) => row.email).filter(Boolean));
     const customerCandidates: Row[] = [];
-    for (const row of customerRows) {
-      if (!validId(row.id) || !safeText(row.fullName, 200) || row.fullName.trim().length < 2 || !safeText(row.name, 200) || !safeText(row.familyName ?? "", 200) || !safeText(row.phone, 40) || !/^\+?[0-9.]+$/.test(row.phone.replace(/[\s()-]/g, "")) || row.email != null && (!safeText(row.email, 254) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.email)) || !strictDateTime(row.createdAt)) { byEntity.customers.skipped++; continue; }
-      if (!safeBundledImage(row.avatar)) { byEntity.customers.unsupported++; continue; }
-      if (duplicateCustomerIds.has(row.id) || duplicatePhones.has(row.phone) || row.email && duplicateEmails.has(row.email) || dbCustomerIds.has(row.id) || dbPhones.has(row.phone) || row.email && dbEmails.has(row.email)) { byEntity.customers.conflicting++; continue; }
+    const customerReviewByIndex = new Map<number, { status: "importable" | "skipped" | "conflicting" | "unsupported"; reasonCode: string; fields: string[] }>();
+    const classifyCustomer = (index: number, status: "importable" | "skipped" | "conflicting" | "unsupported", reasonCode: string, fields: string[] = []) => {
+      byEntity.customers[status]++;
+      customerReviewByIndex.set(index, { status, reasonCode, fields });
+    };
+    for (const [index, row] of customerRows.entries()) {
+      const unknownFields = Object.keys(row).filter((field) => !allowedKeys("customers").has(field)).map((field) => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(field) ? field : "unknown-field");
+      if (unknownFields.length) { classifyCustomer(index, "unsupported", "unknown-customer-fields-not-imported", unknownFields); continue; }
+      if (row.role !== undefined && row.role !== "customer") { classifyCustomer(index, "unsupported", "untrusted-role-not-imported", ["role"]); continue; }
+      if (typeof row.password !== "string" || row.password.length < 1 || row.password.length > 1024) { classifyCustomer(index, "unsupported", "customer-credential-missing-or-invalid-length", ["password"]); continue; }
+      const invalidFields: string[] = [];
+      if (!validId(row.id)) invalidFields.push("id");
+      if (!safeText(row.fullName, 200) || typeof row.fullName === "string" && row.fullName.trim().length < 2) invalidFields.push("fullName");
+      if (!safeText(row.name, 200)) invalidFields.push("name");
+      if (!safeText(row.familyName ?? "", 200)) invalidFields.push("familyName");
+      if (!safeText(row.phone, 40) || typeof row.phone === "string" && !/^\+?[0-9.]+$/.test(row.phone.replace(/[\s()-]/g, ""))) invalidFields.push("phone");
+      if (row.email != null && (!safeText(row.email, 254) || typeof row.email === "string" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.email))) invalidFields.push("email");
+      if (!strictDateTime(row.createdAt)) invalidFields.push("createdAt");
+      if (invalidFields.length) { classifyCustomer(index, "skipped", "required-customer-profile-fields-invalid", [...new Set(invalidFields)]); continue; }
+      if (!safeBundledImage(row.avatar)) { classifyCustomer(index, "unsupported", "customer-avatar-path-unsupported", ["avatar"]); continue; }
+      if (duplicateCustomerIds.has(row.id)) { classifyCustomer(index, "conflicting", "duplicate-source-customer-id", ["id"]); continue; }
+      if (dbCustomerIds.has(row.id)) { classifyCustomer(index, "conflicting", "existing-database-customer-id", ["id"]); continue; }
+      if (duplicatePhones.has(row.phone)) { classifyCustomer(index, "conflicting", "duplicate-source-customer-phone", ["phone"]); continue; }
+      if (dbPhones.has(row.phone)) { classifyCustomer(index, "conflicting", "existing-database-customer-phone", ["phone"]); continue; }
+      if (row.email && duplicateEmails.has(row.email)) { classifyCustomer(index, "conflicting", "duplicate-source-customer-email", ["email"]); continue; }
+      if (row.email && dbEmails.has(row.email)) { classifyCustomer(index, "conflicting", "existing-database-customer-email", ["email"]); continue; }
       customerCandidates.push(row);
+      classifyCustomer(index, "importable", "customer-profile-and-credential-importable-scrypt-hash", ["password"]);
     }
-    candidates.customers = customerCandidates; byEntity.customers.importable = customerCandidates.length;
+    candidates.customers = customerCandidates;
     const sourceCustomerIds = new Set([...dbCustomerIds, ...customerCandidates.map((row) => row.id)]);
 
     const specialistRows = arrays.specialists;
@@ -705,19 +725,18 @@ export class BrowserBackupImportService {
           reviewRecords.push({ sourceRef, entity, status: importableParts ? "importable" : rejectedParts ? (components.some(([, detail]) => detail.conflicting > 0) ? "conflicting" : "unsupported") : "skipped", reasonCode: unknownSettingFields.length ? "unknown-settings-fields-discarded" : reasonCodes[0] ?? (importableParts ? "independent-settings-components-planned" : "no-settings-components"), fields: unknownSettingFields });
           continue;
         }
-        if (entity === "customers" && row.role !== undefined && row.role !== "customer") {
-          reviewRecords.push({ sourceRef, entity, status: "unsupported", reasonCode: "untrusted-role-not-imported", fields: ["role"] });
-          continue;
-        }
-        if (entity === "customers" && (typeof row.password !== "string" || row.password.length < 1 || row.password.length > 1024)) {
-          reviewRecords.push({ sourceRef, entity, status: "unsupported", reasonCode: "customer-credential-missing-or-invalid-length", fields: ["password"] });
+        if (entity === "customers") {
+          const classification = customerReviewByIndex.get(index);
+          reviewRecords.push({
+            sourceRef, entity,
+            status: classification?.status ?? "unsupported",
+            reasonCode: classification?.reasonCode ?? "customer-classification-internal-error",
+            fields: classification?.fields ?? [],
+          });
           continue;
         }
         if (typeof row.id === "string" && candidateIds.has(row.id)) {
-          // Only a scrypt password hash is persisted; the plaintext backup value remains
-          // transient and is never returned by Plan, Commit, logs, or customer projections.
-          const hasLegacyPassword = entity === "customers" && typeof row.password === "string";
-          reviewRecords.push({ sourceRef, entity, status: "importable", reasonCode: hasLegacyPassword ? "customer-profile-and-credential-importable-scrypt-hash" : "validated-insert-only", fields: hasLegacyPassword ? ["password"] : [] });
+          reviewRecords.push({ sourceRef, entity, status: "importable", reasonCode: "validated-insert-only", fields: [] });
           continue;
         }
         const unknownFields = Object.keys(row).filter((field) => !allowedKeys(entity).has(field)).map((field) => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(field) ? field : "unknown-field");
@@ -912,52 +931,155 @@ export class BrowserBackupImportService {
     let checksTotal = 0;
     let checksPassed = 0;
     const failedCheckGroups: string[] = [];
+    const check = async (group: string, run: () => Promise<boolean>) => {
+      checksTotal++;
+      try {
+        if (await run()) checksPassed++;
+        else failedCheckGroups.push(group);
+      } catch {
+        failedCheckGroups.push(group);
+      }
+    };
     const delegates: Record<string, string> = {
       categories: "serviceCategory", services: "legacyService", customers: "customerProfile", specialists: "specialist",
       bookings: "booking", history: "customerServiceHistory", lookbook: "lookbookEntry", media: "mediaAsset",
       sections: "cmsSection", hero: "cmsHero", notifications: "customerNotification", audit: "activityLog",
     };
-    try {
-      for (const [entity, delegateName] of Object.entries(delegates)) {
-        const targets = rows[entity] ?? [];
-        if (!targets.length) continue;
-        checksTotal++;
+    for (const [entity, delegateName] of Object.entries(delegates)) {
+      const targets = rows[entity] ?? [];
+      if (!targets.length) continue;
+      await check(entity, async () => {
         const targetIds = targets.map((row) => entity === "hero" ? "hero" : row.id);
         const found = await (this.prisma as any)[delegateName].findMany({ where: { id: { in: targetIds } }, select: { id: true } });
-        if (found.length === targetIds.length && targetIds.every((targetId) => found.some((row: any) => row.id === targetId))) checksPassed++;
-        else failedCheckGroups.push(entity);
-      }
-      const settingsParts = rows.settings?.[0]?.__parts;
-      if (settingsParts?.createSite) {
-        checksTotal++;
-        if (await (this.prisma as any).siteConfiguration.findUnique({ where: { id: "site" } })) checksPassed++; else failedCheckGroups.push("siteConfiguration");
-      }
-      if (settingsParts?.phones?.length) {
-        checksTotal++;
-        const found = await (this.prisma as any).sitePhone.findMany({ where: { siteConfigurationId: "site" } });
-        if (settingsParts.phones.every((expected: any) => found.some((actual: any) => actual.label === expected.label && actual.value === expected.value && actual.telephone === expected.telephone && actual.whatsapp === expected.whatsapp && actual.sortOrder === expected.sortOrder))) checksPassed++; else failedCheckGroups.push("sitePhones");
-      }
-      if (settingsParts?.socialLinks?.length) {
-        checksTotal++;
-        const found = await (this.prisma as any).siteSocialLink.findMany({ where: { siteConfigurationId: "site" } });
-        if (settingsParts.socialLinks.every((expected: any) => found.some((actual: any) => actual.platform === expected.platform && actual.url === expected.url && actual.icon === expected.icon && actual.sortOrder === expected.sortOrder))) checksPassed++; else failedCheckGroups.push("siteSocialLinks");
-      }
-      if (settingsParts?.salon) {
-        checksTotal++;
-        const actual = await (this.prisma as any).salonSettings.findUnique({ where: { id: "salon" } });
-        if (actual && actual.depositGlobalEnabled === settingsParts.salon.depositGlobalEnabled && actual.depositGlobalType === settingsParts.salon.depositGlobalType && actual.depositGlobalValue === settingsParts.salon.depositGlobalValue) checksPassed++; else failedCheckGroups.push("salonSettings");
-      }
-      if (settingsParts?.holidays?.length) {
-        checksTotal++;
-        const expectedDates = settingsParts.holidays.map(dateOnly);
-        const found = await (this.prisma as any).holiday.findMany({ where: { date: { in: expectedDates } }, select: { date: true } });
-        if (found.length === expectedDates.length) checksPassed++; else failedCheckGroups.push("holidays");
-      }
-      return { status: checksPassed === checksTotal ? "verified" : "pending", checksPassed, checksTotal, failedCheckGroups, verifiedAt: checksPassed === checksTotal ? this.now().toISOString() : null };
-    } catch {
-      failedCheckGroups.push("verification-query-error");
-      return { status: "pending", checksPassed, checksTotal, failedCheckGroups, verifiedAt: null };
+        return found.length === targetIds.length && targetIds.every((id) => found.filter((row: any) => row.id === id).length === 1);
+      });
     }
+    const customers = rows.customers ?? [];
+    if (customers.length) {
+      await check("customer-profile-fields", async () => {
+        const found = await (this.prisma as any).customerProfile.findMany({ where: { id: { in: customers.map((row) => row.id) } }, select: { id: true, fullName: true, name: true, familyName: true, phone: true, email: true, avatarUrl: true, notes: true, isActive: true, createdAt: true } });
+        return customers.every((expected) => {
+          const actual = found.find((row: any) => row.id === expected.id);
+          return Boolean(actual && actual.fullName === expected.fullName.trim().replace(/\s+/g, " ")
+            && actual.name === (expected.name || expected.fullName.trim().split(/\s+/)[0])
+            && actual.familyName === (expected.familyName ?? expected.fullName.trim().split(/\s+/).slice(1).join(" "))
+            && actual.phone === expected.phone && actual.email === (expected.email ?? null)
+            && actual.avatarUrl === (expected.avatar ?? null) && actual.notes === (expected.notes ?? null)
+            && actual.isActive === true && new Date(actual.createdAt).getTime() === new Date(expected.createdAt).getTime());
+        });
+      });
+      await check("customer-credentials-scrypt", async () => {
+        const credentials = await (this.prisma as any).customerCredential.findMany({ where: { customerId: { in: customers.map((row) => row.id) } }, select: { customerId: true, passwordHash: true } });
+        if (credentials.length !== customers.length) return false;
+        for (const expected of customers) {
+          const matches = credentials.filter((credential: any) => credential.customerId === expected.id);
+          if (matches.length !== 1 || !await verifyCustomerPasswordHash(expected.password, matches[0].passwordHash)) return false;
+        }
+        return true;
+      });
+    }
+    const media = rows.media ?? [];
+    if (media.length) {
+      await check("media-metadata-integrity-and-visibility", async () => {
+        const found = await (this.prisma as any).mediaAsset.findMany({ where: { id: { in: media.map((row) => row.id) } }, select: { id: true, sha256: true, byteSize: true, mimeType: true, isPublic: true, everPublic: true, originalName: true, altText: true } });
+        return media.every((expected) => {
+          const actual = found.find((row: any) => row.id === expected.id);
+          const bytes = expected.__bytes as Buffer;
+          return Boolean(actual && actual.sha256 === createHash("sha256").update(bytes).digest("hex")
+            && Number(actual.byteSize) === bytes.length && actual.mimeType === expected.__mimeType
+            && actual.isPublic === expected.isPublic && actual.everPublic === expected.everPublic
+            && actual.originalName === safeOriginalFilename(expected.filename) && actual.altText === expected.altText);
+        });
+      });
+    }
+    const expectedUsages: Array<{ mediaId: string; entityType: string; entityId: string; field: string }> = [];
+    for (const row of rows.history ?? []) for (const [field, mediaId] of [["before", row.beforeMediaId], ["after", row.afterMediaId]]) if (mediaId) expectedUsages.push({ mediaId, entityType: "customerHistory", entityId: row.id, field });
+    for (const row of rows.lookbook ?? []) for (const [field, mediaId] of [["image", row.imageMediaId], ["before", row.beforeMediaId], ["after", row.afterMediaId], ["thumbnail", row.thumbnailMediaId], ["video", row.videoMediaId]]) if (mediaId) expectedUsages.push({ mediaId, entityType: "lookbook", entityId: row.id, field });
+    for (const row of rows.sections ?? []) for (const [field, mediaId] of [["image", row.imageMediaId], ["video", row.videoMediaId]]) if (mediaId) expectedUsages.push({ mediaId, entityType: "cmsSection", entityId: row.id, field });
+    for (const row of rows.hero ?? []) for (const [field, mediaId] of [["image", row.imageMediaId], ["video", row.videoMediaId]]) if (mediaId) expectedUsages.push({ mediaId, entityType: "cmsHero", entityId: "hero", field });
+    const usageTargetEntityIds = [...new Set([...(rows.history ?? []).map((row) => row.id), ...(rows.lookbook ?? []).map((row) => row.id), ...(rows.sections ?? []).map((row) => row.id), ...(rows.hero ?? []).map(() => "hero")])];
+    if (usageTargetEntityIds.length) {
+      await check("media-usage-tuples", async () => {
+        const entityIds = usageTargetEntityIds;
+        const found = await (this.prisma as any).mediaUsage.findMany({ where: { entityId: { in: entityIds } }, select: { mediaId: true, entityType: true, entityId: true, field: true } });
+        const key = (item: any) => JSON.stringify([item.mediaId, item.entityType, item.entityId, item.field]);
+        const expectedKeys = expectedUsages.map(key).sort(); const foundKeys = found.map(key).sort();
+        return expectedKeys.length === foundKeys.length && expectedKeys.every((value, index) => value === foundKeys[index]);
+      });
+    }
+    const linkedBookings = rows.bookings ?? [];
+    if (linkedBookings.length) await check("booking-customer-relations", async () => {
+      const referencedIds = [...new Set(linkedBookings.map((row) => row.customerId).filter(validId))];
+      const profiles = referencedIds.length ? await (this.prisma as any).customerProfile.findMany({ where: { id: { in: referencedIds } }, select: { id: true } }) : [];
+      const existingIds = new Set(profiles.map((row: any) => row.id));
+      const found = await (this.prisma as any).booking.findMany({ where: { id: { in: linkedBookings.map((row) => row.id) } }, select: { id: true, customerProfileId: true, categoryId: true, subCategoryId: true, serviceId: true, specialistId: true, date: true } });
+      return linkedBookings.every((expected) => {
+        const actual = found.find((row: any) => row.id === expected.id);
+        const shouldLink = validId(expected.customerId) && existingIds.has(expected.customerId) ? expected.customerId : null;
+        return Boolean(actual && actual.customerProfileId === shouldLink && actual.categoryId === expected.categoryId
+          && actual.subCategoryId === (expected.subCategoryId ?? null) && actual.serviceId === expected.serviceId
+          && actual.specialistId === expected.specialistId && new Date(actual.date).toISOString().slice(0, 10) === expected.date);
+      });
+    });
+    const histories = rows.history ?? [];
+    if (histories.length) await check("history-customer-media-relations", async () => {
+      const found = await (this.prisma as any).customerServiceHistory.findMany({ where: { id: { in: histories.map((row) => row.id) } }, select: { id: true, customerId: true, bookingId: true, categoryId: true, specialistId: true, date: true, beforeMediaId: true, afterMediaId: true } });
+      const ids = [...new Set(histories.flatMap((row) => [row.beforeMediaId, row.afterMediaId]).filter(Boolean))];
+      const assets = ids.length ? await (this.prisma as any).mediaAsset.findMany({ where: { id: { in: ids } }, select: { id: true, isPublic: true, everPublic: true } }) : [];
+      return histories.every((expected) => {
+        const actual = found.find((row: any) => row.id === expected.id);
+        return Boolean(actual && actual.customerId === expected.customerId && actual.bookingId === (expected.bookingId ?? null)
+          && actual.categoryId === expected.categoryId && actual.specialistId === (expected.specialistId ?? null)
+          && new Date(actual.date).toISOString().slice(0, 10) === expected.date
+          && actual.beforeMediaId === (expected.beforeMediaId ?? null) && actual.afterMediaId === (expected.afterMediaId ?? null)
+          && [expected.beforeMediaId, expected.afterMediaId].filter(Boolean).every((id) => assets.some((asset: any) => asset.id === id && asset.isPublic === false && asset.everPublic === false)));
+      });
+    });
+    for (const [entity, delegateName, mediaFields] of [
+      ["lookbook", "lookbookEntry", ["imageMediaId", "beforeMediaId", "afterMediaId", "thumbnailMediaId", "videoMediaId"]],
+      ["sections", "cmsSection", ["imageMediaId", "videoMediaId"]], ["hero", "cmsHero", ["imageMediaId", "videoMediaId"]],
+    ] as Array<[string, string, string[]]>) {
+      const targets = rows[entity] ?? [];
+      if (targets.length) await check(`${entity}-media-relations-and-visibility`, async () => {
+        const ids = targets.map((row) => entity === "hero" ? "hero" : row.id);
+        const found = await (this.prisma as any)[delegateName].findMany({ where: { id: { in: ids } }, select: { id: true, ...(entity === "lookbook" ? { categoryId: true, subCategoryId: true } : {}), ...Object.fromEntries(mediaFields.map((field) => [field, true])) } });
+        const assetMap = new Map<string, any>();
+        const referencedIds = [...new Set(targets.flatMap((row) => mediaFields.map((field) => row[field]).filter(Boolean)))];
+        const assets = referencedIds.length ? await (this.prisma as any).mediaAsset.findMany({ where: { id: { in: referencedIds } }, select: { id: true, isPublic: true, everPublic: true } }) : [];
+        for (const asset of assets) assetMap.set(asset.id, asset);
+        return targets.every((expected) => {
+          const actual = found.find((row: any) => row.id === (entity === "hero" ? "hero" : expected.id));
+          return Boolean(actual && (entity !== "lookbook" || actual.categoryId === expected.categoryId && actual.subCategoryId === (expected.subCategoryId ?? null)) && mediaFields.every((field) => {
+            const id = expected[field] ?? null;
+            if ((actual[field] ?? null) !== id) return false;
+            if (!id) return true;
+            const asset = assetMap.get(id);
+            const isPrivate = entity === "history";
+            return Boolean(asset && (isPrivate ? asset.isPublic === false && asset.everPublic === false : asset.isPublic === true && asset.everPublic === true));
+          }));
+        });
+      });
+    }
+    const settingsParts = rows.settings?.[0]?.__parts;
+    if (settingsParts?.createSite) await check("siteConfiguration", async () => Boolean(await (this.prisma as any).siteConfiguration.findUnique({ where: { id: "site" } })));
+    if (settingsParts?.phones?.length) await check("sitePhones", async () => {
+      const found = await (this.prisma as any).sitePhone.findMany({ where: { siteConfigurationId: "site" } });
+      return settingsParts.phones.every((expected: any) => found.some((actual: any) => actual.label === expected.label && actual.value === expected.value && actual.telephone === expected.telephone && actual.whatsapp === expected.whatsapp && actual.sortOrder === expected.sortOrder));
+    });
+    if (settingsParts?.socialLinks?.length) await check("siteSocialLinks", async () => {
+      const found = await (this.prisma as any).siteSocialLink.findMany({ where: { siteConfigurationId: "site" } });
+      return settingsParts.socialLinks.every((expected: any) => found.some((actual: any) => actual.platform === expected.platform && actual.url === expected.url && actual.icon === expected.icon && actual.sortOrder === expected.sortOrder));
+    });
+    if (settingsParts?.salon) await check("salonSettings", async () => {
+      const actual = await (this.prisma as any).salonSettings.findUnique({ where: { id: "salon" } });
+      return Boolean(actual && actual.depositGlobalEnabled === settingsParts.salon.depositGlobalEnabled && actual.depositGlobalType === settingsParts.salon.depositGlobalType && actual.depositGlobalValue === settingsParts.salon.depositGlobalValue);
+    });
+    if (settingsParts?.holidays?.length) await check("holidays", async () => {
+      const expectedDates = settingsParts.holidays.map(dateOnly);
+      const found = await (this.prisma as any).holiday.findMany({ where: { date: { in: expectedDates } }, select: { date: true } });
+      return found.length === expectedDates.length;
+    });
+    return { status: checksTotal > 0 && checksPassed === checksTotal ? "verified" : "pending", checksPassed, checksTotal, failedCheckGroups, verifiedAt: checksTotal > 0 && checksPassed === checksTotal ? this.now().toISOString() : null };
   }
 
   async commit(input: unknown, adminId: string, planToken: string, confirmation: string): Promise<ImportResult> {
@@ -1008,7 +1130,7 @@ export class BrowserBackupImportService {
           await tx.customerProfile.create({ data: {
             id: row.id, fullName: row.fullName.trim().replace(/\s+/g, " "), name: row.name || first,
             familyName: row.familyName ?? rest.join(" "), phone: row.phone, email: row.email ?? null,
-            avatarUrl: row.avatar ?? null, notes: row.notes ?? null, isActive: true,
+            avatarUrl: row.avatar ?? null, notes: row.notes ?? null, isActive: true, createdAt: new Date(row.createdAt),
             credential: { create: { passwordHash } },
           } });
         }

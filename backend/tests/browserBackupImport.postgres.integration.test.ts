@@ -145,15 +145,16 @@ test("PostgreSQL commit persists verified public static bytes and exact Lookbook
   const adminId = `static-import-admin-${suffix}`;
   const categoryId = `static-import-category-${suffix}`;
   const lookbookId = `static-import-lookbook-${suffix}`;
+  const customerIds = [`static-import-customer-a-${suffix}`, `static-import-customer-b-${suffix}`];
   const backup = syntheticBackup(`static-import-${suffix}`);
   replaceBackupValue(backup, BACKUP_KEYS.categories, [{ id: categoryId, slug: categoryId, nameFa: "Synthetic static category", nameEn: "Synthetic static category", parentId: null, order: 1, isActive: true }]);
-  replaceBackupValue(backup, BACKUP_KEYS.customers, []);
+  replaceBackupValue(backup, BACKUP_KEYS.customers, customerIds.map((id, index) => ({ id, name: "Synthetic", familyName: `Customer ${index}`, fullName: `Synthetic Customer ${index}`, phone: `+1555${Math.floor(Math.random() * 1e7).toString().padStart(7, "0")}`, email: `${id}@example.test`, password: `SYNTHETIC_STATIC_PASSWORD_${index}_NEVER_RETURNED`, role: "customer", createdAt: "2036-01-01T00:00:00.000Z" })));
   replaceBackupValue(backup, BACKUP_KEYS.specialists, []);
   replaceBackupValue(backup, BACKUP_KEYS.bookings, []);
   replaceBackupValue(backup, BACKUP_KEYS.history, []);
   replaceBackupValue(backup, BACKUP_KEYS.media, []);
   replaceBackupValue(backup, BACKUP_KEYS.sections, []);
-  replaceBackupValue(backup, BACKUP_KEYS.lookbook, [{ id: lookbookId, titleFa: "Synthetic static Lookbook", categoryId, subCategoryId: null, mediaType: "single", image: "/assets/static.jpg", order: 7, isActive: true }]);
+  replaceBackupValue(backup, BACKUP_KEYS.lookbook, [{ id: lookbookId, titleFa: "Synthetic static Lookbook", categoryId, subCategoryId: null, mediaType: "beforeAfter", image: "/assets/static.jpg", beforeImage: "/assets/static.jpg", afterImage: "/assets/static.jpg", order: 7, isActive: true }]);
   const tempRoot = await mkdtemp(join(tmpdir(), "salon-pg-static-import-"));
   const publicRoot = join(tempRoot, "public");
   const storageRoot = join(tempRoot, "media-objects");
@@ -170,6 +171,7 @@ test("PostgreSQL commit persists verified public static bytes and exact Lookbook
     await prisma.mediaAsset.deleteMany({ where: { uploadedByAdminId: adminId } });
     await prisma.browserDataImport.deleteMany({ where: { adminId } });
     await prisma.activityLog.deleteMany({ where: { actorAdminId: adminId } });
+    await prisma.customerProfile.deleteMany({ where: { id: { in: customerIds } } });
     await prisma.serviceCategory.deleteMany({ where: { id: categoryId } });
     await prisma.adminAccount.deleteMany({ where: { id: adminId } });
     await rm(tempRoot, { recursive: true, force: true });
@@ -181,7 +183,9 @@ test("PostgreSQL commit persists verified public static bytes and exact Lookbook
   await assert.rejects(() => readdir(storageRoot), { code: "ENOENT" }, "planning must not persist the static file");
   assert.equal(await prisma.serviceCategory.count({ where: { id: categoryId } }), 0);
   const result = await importer.commit(backup, adminId, plan.planToken, `IMPORT ${plan.backupSha256.slice(0, 12)}`);
-  assert.equal(result.imported, 3);
+  assert.equal(result.imported, 5);
+  assert.equal(result.verification?.status, "verified");
+  assert.equal(result.verification?.checksPassed, result.verification?.checksTotal);
   const importedLookbook = await prisma.lookbookEntry.findUnique({ where: { id: lookbookId } });
   assert.ok(importedLookbook?.imageMediaId);
   assert.equal(importedLookbook?.imageUrl, null);
@@ -189,8 +193,9 @@ test("PostgreSQL commit persists verified public static bytes and exact Lookbook
   assert.equal(asset.isPublic, true);
   assert.equal(asset.everPublic, true);
   assert.equal(asset.sha256, createHash("sha256").update(bytes).digest("hex"));
-  const usage = await prisma.mediaUsage.findFirst({ where: { mediaId: asset.id, entityType: "lookbook", entityId: lookbookId, field: "image" } });
-  assert.ok(usage);
+  const usages = await prisma.mediaUsage.findMany({ where: { mediaId: asset.id, entityType: "lookbook", entityId: lookbookId } });
+  assert.deepEqual(usages.map((row: any) => row.field).sort(), ["after", "before", "image"]);
+  assert.equal(await prisma.customerCredential.count({ where: { customerId: { in: customerIds } } }), 2);
   assert.deepEqual(await storage.get(asset.storageKey), bytes);
 });
 
@@ -268,4 +273,86 @@ test("PostgreSQL import is authenticated, insert-only, privacy-safe, transaction
   const importLedger = await prisma.browserDataImport.findUnique({ where: { backupSha256: plan.backupSha256 } });
   assert.equal(importLedger?.adminId, adminId);
   assert.equal((importLedger?.result as any)?.verification?.status, "verified", "post-import verification status is persisted in the idempotency ledger");
+});
+
+test("PostgreSQL post-commit verification failure injection leaves the SHA ledger pending with redacted groups", { skip: !testDatabaseUrl }, async (t) => {
+  const prisma = await createPrismaClient(testDatabaseUrl!) as PrismaClientLike;
+  const suffix = randomUUID().replaceAll("-", "");
+  const tempRoot = await mkdtemp(join(tmpdir(), "salon-pg-verify-faults-"));
+  const publicRoot = join(tempRoot, "public"); const storageRoot = join(tempRoot, "media");
+  await mkdir(join(publicRoot, "assets"), { recursive: true });
+  const bytes = Buffer.from([0xff, 0xd8, 0xff, 0x00, 1, 2, 3, 4, 5, 6, 7, 8]);
+  const cases = [
+    { mode: "credential", group: "customer-credentials-scrypt" },
+    { mode: "usage", group: "media-usage-tuples" },
+    { mode: "metadata", group: "media-metadata-integrity-and-visibility" },
+    { mode: "relationship", group: "lookbook-media-relations-and-visibility" },
+  ] as const;
+  const ids: Array<{ adminId: string; categoryId: string; customerId: string; lookbookId: string; sha: string; mediaIds: string[] }> = [];
+  t.after(async () => {
+    for (const item of ids) {
+      const assets = await prisma.mediaAsset.findMany({ where: { uploadedByAdminId: item.adminId }, select: { id: true } });
+      await prisma.mediaUsage.deleteMany({ where: { OR: [{ entityId: item.lookbookId }, { mediaId: { in: assets.map((row: any) => row.id) } }] } });
+      await prisma.lookbookEntry.deleteMany({ where: { id: item.lookbookId } });
+      await prisma.mediaAsset.deleteMany({ where: { uploadedByAdminId: item.adminId } });
+      await prisma.browserDataImport.deleteMany({ where: { backupSha256: item.sha } });
+      await prisma.activityLog.deleteMany({ where: { actorAdminId: item.adminId } });
+      await prisma.customerProfile.deleteMany({ where: { id: item.customerId } });
+      await prisma.serviceCategory.deleteMany({ where: { id: item.categoryId } });
+      await prisma.adminAccount.deleteMany({ where: { id: item.adminId } });
+    }
+    await rm(tempRoot, { recursive: true, force: true });
+    await prisma.$disconnect();
+  });
+
+  for (const { mode, group } of cases) {
+    const adminId = `verify-${mode}-admin-${suffix}`;
+    const categoryId = `verify-${mode}-category-${suffix}`;
+    const customerId = `verify-${mode}-customer-${suffix}`;
+    const lookbookId = `verify-${mode}-lookbook-${suffix}`;
+    const filename = `${mode}.jpg`;
+    await writeFile(join(publicRoot, "assets", filename), bytes);
+    const source = syntheticBackup(`verify-${mode}-${suffix}`);
+    replaceBackupValue(source, BACKUP_KEYS.categories, [{ id: categoryId, slug: categoryId, nameFa: "Synthetic verification category", nameEn: "Synthetic verification category", parentId: null, order: 1, isActive: true }]);
+    replaceBackupValue(source, BACKUP_KEYS.customers, [{ id: customerId, name: "Synthetic", familyName: "Verification", fullName: "Synthetic Verification", phone: `+1555${Math.floor(Math.random() * 1e7).toString().padStart(7, "0")}`, email: `${mode}-${suffix}@example.test`, password: `SYNTHETIC_${mode}_PASSWORD_NEVER_RETURNED`, role: "customer", createdAt: "2036-01-01T00:00:00.000Z" }]);
+    replaceBackupValue(source, BACKUP_KEYS.specialists, []); replaceBackupValue(source, BACKUP_KEYS.bookings, []);
+    replaceBackupValue(source, BACKUP_KEYS.history, []); replaceBackupValue(source, BACKUP_KEYS.media, []);
+    replaceBackupValue(source, BACKUP_KEYS.sections, []);
+    replaceBackupValue(source, BACKUP_KEYS.lookbook, [{ id: lookbookId, titleFa: "Synthetic verification Lookbook", categoryId, mediaType: "single", image: `/assets/${filename}`, order: 1, isActive: true }]);
+    await prisma.adminAccount.create({ data: { id: adminId, username: adminId, passwordHash: "synthetic-verification-admin-hash" } });
+    const storage = new LocalMediaStorageService(storageRoot);
+    let injectFault = false;
+    const faultClient = new Proxy(prisma as any, { get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver);
+      if (["customerCredential", "mediaUsage", "mediaAsset", "lookbookEntry"].includes(String(property)) && value) return new Proxy(value, { get(delegate, method, delegateReceiver) {
+        const operation = Reflect.get(delegate, method, delegateReceiver);
+        if (typeof operation !== "function") return operation;
+        return async (args: any) => {
+          if (injectFault && mode === "credential" && property === "customerCredential" && method === "findMany") return [];
+          if (injectFault && mode === "usage" && property === "mediaUsage" && method === "findMany") return [];
+          if (injectFault && mode === "metadata" && property === "mediaAsset" && method === "findMany" && args?.select?.sha256) {
+            const rows = await operation.call(delegate, args); return rows.map((row: any) => ({ ...row, sha256: "0".repeat(64) }));
+          }
+          if (injectFault && mode === "relationship" && property === "lookbookEntry" && method === "findMany" && args?.select?.imageMediaId) throw new Error("synthetic relation read failure");
+          return operation.call(delegate, args);
+        };
+      } });
+      return typeof value === "function" ? value.bind(target) : value;
+    } }) as PrismaClientLike;
+    const importer = new BrowserBackupImportService(faultClient, () => new Date(), storage, new PublicStaticAssetResolver(publicRoot));
+    const plan = await importer.createPlan(source, adminId);
+    assert.equal(plan.byEntity.customers.importable, 1);
+    assert.equal(plan.byEntity.media.importable, 1);
+    assert.equal(plan.byEntity.lookbook.importable, 1);
+    const sha = plan.backupSha256;
+    ids.push({ adminId, categoryId, customerId, lookbookId, sha, mediaIds: [] });
+    injectFault = true;
+    const result = await importer.commit(source, adminId, plan.planToken, `IMPORT ${sha.slice(0, 12)}`);
+    assert.equal(result.verification?.status, "pending", `${mode} fault must not report verified`);
+    assert.ok(result.verification?.failedCheckGroups.includes(group));
+    assert.equal(JSON.stringify(result.verification).includes(`SYNTHETIC_${mode}_PASSWORD_NEVER_RETURNED`), false);
+    assert.equal(JSON.stringify(result.verification).includes(customerId), false);
+    const ledger = await prisma.browserDataImport.findUnique({ where: { backupSha256: sha } });
+    assert.equal((ledger?.result as any)?.verification?.status, "pending");
+  }
 });
