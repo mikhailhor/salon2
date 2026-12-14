@@ -263,7 +263,7 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   const resumed = await app.inject({ method: "POST", url: commitUrl, headers, payload: { backup, planToken: pendingPlan.planToken, confirmation: pendingPlan.confirmationPhrase } });
   assert.equal(resumed.statusCode, 200, resumed.body);
   assert.equal(resumed.json().data.alreadyCommitted, true);
-  assert.equal(resumed.json().data.verification.status, "verified");
+  assert.equal(resumed.json().data.verification.status, "verified", `pending verification groups: ${JSON.stringify(resumed.json().data.verification.failedCheckGroups)}`);
   assert.equal(resumed.json().data.verification.checksPassed, resumed.json().data.verification.checksTotal);
   assert.equal(putCount, writesBeforeResume, "pending verification retry must not create objects again");
   assert.equal(await prisma.lookbookEntry.count({ where: { id: { in: lookbookIds } } }), 2);

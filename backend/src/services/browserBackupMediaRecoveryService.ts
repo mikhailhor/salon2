@@ -22,6 +22,11 @@ export type MediaRecoveryResult = { sourceBackupSha256: string; recoveryStage: s
 
 const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const isRecord = (value: unknown): value is Row => typeof value === "object" && value !== null && !Array.isArray(value);
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (isRecord(value)) return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
+  return JSON.stringify(value) ?? "undefined";
+}
 function phase1LedgerVerified(ledger: Row | null) {
   const verification = ledger && isRecord(ledger.result) ? ledger.result.verification : null;
   return isRecord(verification) && verification.status === "verified" && Number.isInteger(verification.checksTotal) && verification.checksTotal > 0 && verification.checksPassed === verification.checksTotal && Array.isArray(verification.failedCheckGroups) && verification.failedCheckGroups.length === 0 && typeof verification.verifiedAt === "string" && Number.isFinite(Date.parse(verification.verifiedAt));
@@ -477,7 +482,7 @@ export class BrowserBackupMediaRecoveryService {
     const quarantineRows = await this.prisma.quarantinedMediaAsset.findMany({ where: { sourceBackupSha256: digest }, select: { id: true, originalSourceId: true, sourceBackupSha256: true, sourceOrdinal: true, originalFilename: true, mimeType: true, byteSize: true, sha256: true, storageKey: true, originalMetadata: true, legacyUsedIn: true, visibilityStatus: true, bytesStatus: true, sourceReferenceHash: true, sourceReferenceKind: true } });
     const quarantineOkay = quarantineRows.length === quarantine.length && quarantine.every((item) => {
       const row = quarantineRows.find((entry: Row) => entry.sourceOrdinal === item.sourceIndex + 1);
-      return Boolean(row && row.originalSourceId === item.originalSourceId && row.sourceBackupSha256 === digest && row.originalFilename === item.filename && row.mimeType === item.mimeType && (item.byteSize == null ? row.byteSize == null : Number(row.byteSize) === item.byteSize) && row.sha256 === item.sha256 && row.sourceReferenceHash === item.sourceReferenceHash && row.sourceReferenceKind === item.sourceReferenceKind && JSON.stringify(row.originalMetadata) === JSON.stringify(item.metadata) && JSON.stringify(row.legacyUsedIn) === JSON.stringify(item.usedIn) && row.visibilityStatus === "unknown" && (item.bytesStatus === "stored" ? row.bytesStatus === "stored" && row.storageKey != null : row.bytesStatus === item.bytesStatus && row.storageKey == null));
+      return Boolean(row && row.originalSourceId === item.originalSourceId && row.sourceBackupSha256 === digest && row.originalFilename === item.filename && row.mimeType === item.mimeType && (item.byteSize == null ? row.byteSize == null : Number(row.byteSize) === item.byteSize) && row.sha256 === item.sha256 && row.sourceReferenceHash === item.sourceReferenceHash && row.sourceReferenceKind === item.sourceReferenceKind && canonicalJson(row.originalMetadata) === canonicalJson(item.metadata) && canonicalJson(row.legacyUsedIn) === canonicalJson(item.usedIn) && row.visibilityStatus === "unknown" && (item.bytesStatus === "stored" ? row.bytesStatus === "stored" && row.storageKey != null : row.bytesStatus === item.bytesStatus && row.storageKey == null));
     });
     checks.push(["quarantine-metadata-and-unknown-visibility", quarantineOkay]);
     let quarantineBytesOkay = true;
