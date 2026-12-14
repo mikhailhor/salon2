@@ -4,7 +4,7 @@ import { basename, join, resolve } from "node:path";
 import { ApiError } from "../domain/errors.js";
 
 export const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
-const MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif", "video/mp4", "video/webm"]);
+const MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif", "image/heic", "video/mp4", "video/quicktime", "video/webm"]);
 
 export function safeOriginalFilename(value: string): string {
   const clean = basename(value.replace(/\\/g, "/")).replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 180);
@@ -17,7 +17,9 @@ export function verifyMediaSignature(bytes: Buffer, mimeType: string): boolean {
   if (mimeType === "image/png") return bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
   if (mimeType === "image/webp") return bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP";
   if (mimeType === "image/avif") return bytes.toString("ascii", 4, 8) === "ftyp" && /^(avif|avis)$/.test(bytes.toString("ascii", 8, 12));
-  if (mimeType === "video/mp4") return bytes.toString("ascii", 4, 8) === "ftyp";
+  if (mimeType === "image/heic") return bytes.toString("ascii", 4, 8) === "ftyp" && /^(heic|heix|hevc|hevx|mif1|msf1)$/.test(bytes.toString("ascii", 8, 12));
+  if (mimeType === "video/quicktime") return bytes.toString("ascii", 4, 8) === "ftyp" && bytes.toString("ascii", 8, 12) === "qt  ";
+  if (mimeType === "video/mp4") return bytes.toString("ascii", 4, 8) === "ftyp" && bytes.toString("ascii", 8, 12) !== "qt  ";
   if (mimeType === "video/webm") return bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
   return false;
 }
@@ -41,10 +43,17 @@ export class LocalMediaStorageService {
     if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new ApiError(400, "EMPTY_MEDIA", "فایل خالی است.");
     if (bytes.length > MAX_MEDIA_BYTES) throw new ApiError(413, "MEDIA_TOO_LARGE", "حداکثر اندازه فایل ۲۵ مگابایت است.");
     const storageKey = randomUUID();
-    await mkdir(this.root, { recursive: true, mode: 0o700 });
-    await chmod(this.root, 0o700);
-    await writeFile(this.objectPath(storageKey), bytes, { flag: "wx", mode: 0o600 });
-    return { storageKey, byteSize: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    const target = this.objectPath(storageKey);
+    try {
+      await mkdir(this.root, { recursive: true, mode: 0o700 });
+      await chmod(this.root, 0o700);
+      await writeFile(target, bytes, { flag: "wx", mode: 0o600 });
+      return { storageKey, byteSize: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    } catch (error) {
+      // A failed write must not leave an untracked partial object behind.
+      await rm(target, { force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 
   get(storageKey: string) { return readFile(this.objectPath(storageKey)); }

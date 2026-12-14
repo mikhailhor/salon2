@@ -57,7 +57,7 @@ test("PostgreSQL customer accounts, history privacy, CMS/Lookbook media dependen
   const data = new PersistentDataService(prisma, storage);
   const adminAuth = new AdminAuthService(new PrismaAdminAuthRepository(prisma));
   const customerAuth = new CustomerAuthService(prisma);
-  assert.equal(await adminAuth.bootstrap(adminUsername, password), true);
+  assert.equal(await adminAuth.bootstrap(adminUsername, password), true, "PostgreSQL administrator bootstrap must succeed");
   adminId = (await prisma.adminAccount.findUnique({ where: { username: adminUsername }, select: { id: true } }))?.id;
   assert.ok(adminId);
   app = buildApp(new SalonService({} as never), {
@@ -118,7 +118,7 @@ test("PostgreSQL customer accounts, history privacy, CMS/Lookbook media dependen
   assert.equal(secondHistory.json().data.length, 0);
   const ownerImage = await app.inject({ method: "GET", url: `/api/customer/history/${historyId}/media/before`, headers: { cookie: firstLoginCookie } });
   assert.equal(ownerImage.statusCode, 200, "history owner must be able to retrieve private media");
-  assert.equal(ownerImage.rawPayload.equals(jpeg), true);
+  assert.equal(ownerImage.rawPayload.equals(jpeg), true, "history media response must preserve the exact uploaded bytes");
   assert.equal((await app.inject({ method: "GET", url: `/api/customer/history/${historyId}/media/before`, headers: { cookie: second.cookie } })).statusCode, 404);
   assert.equal((await app.inject({ method: "GET", url: `/api/media/${historyImage}` })).statusCode, 404);
   await assert.rejects(data.updateMedia(historyImage, { isPublic: true }, adminId!), (error: any) => error?.code === "CUSTOMER_HISTORY_MEDIA_PRIVATE");
@@ -136,14 +136,14 @@ test("PostgreSQL customer accounts, history privacy, CMS/Lookbook media dependen
   await assert.rejects(data.updateMedia(cmsImage, { isPublic: false }, adminId!), (error: any) => error?.code === "MEDIA_VISIBILITY_IN_USE");
   const sectionUpdate = await data.updateSection(section.id, { titleFa: "CI CMS Updated" }, adminId!);
   assert.equal(sectionUpdate.imageMediaId, cmsImage);
-  assert.equal((await data.listSections(false)).data.some((row) => row.id === section.id), true);
+  assert.equal((await data.listSections(false)).data.some((row) => row.id === section.id), true, "new CMS section must be visible in persisted section listings");
   const lookbook = await data.createLookbook({ titleFa: "CI Lookbook", categoryId, mediaType: "single", imageMediaId: cmsImage }, adminId!);
   lookbookIds.push(lookbook.id);
   assert.equal(await prisma.mediaUsage.count({ where: { mediaId: cmsImage, entityType: "lookbook" } }), 1);
   await assert.rejects(data.updateMedia(cmsImage, { isPublic: false }, adminId!), (error: any) => error?.code === "MEDIA_VISIBILITY_IN_USE");
   const lookbookUpdate = await data.updateLookbook(lookbook.id, { titleFa: "CI Lookbook Updated" }, adminId!);
   assert.equal(lookbookUpdate.imageMediaId, cmsImage);
-  assert.equal((await data.listLookbook(false)).data.some((row) => row.id === lookbook.id), true);
+  assert.equal((await data.listLookbook(false)).data.some((row) => row.id === lookbook.id), true, "new Lookbook entry must be visible in persisted Lookbook listings");
   const videoBytes = Buffer.concat([Buffer.alloc(4), Buffer.from("ftypisom"), Buffer.alloc(4)]);
   const videoAsset = await data.uploadMedia({ bytes: videoBytes, mimeType: "video/mp4", filename: "lookbook.mp4", isPublic: true }, adminId!);
   mediaIds.push(videoAsset.id);
@@ -158,7 +158,7 @@ test("PostgreSQL customer accounts, history privacy, CMS/Lookbook media dependen
   await data.deleteSection(section.id, adminId!);
   assert.equal(await prisma.mediaUsage.count({ where: { mediaId: cmsImage } }), 0);
   await data.updateMedia(cmsImage, { isPublic: false }, adminId!);
-  assert.equal((await prisma.mediaAsset.findUnique({ where: { id: cmsImage }, select: { isPublic: true, everPublic: true } }))?.everPublic, true);
+  assert.equal((await prisma.mediaAsset.findUnique({ where: { id: cmsImage }, select: { isPublic: true, everPublic: true } }))?.everPublic, true, "public history must remain monotonic after visibility revocation");
 
   // Competing visibility and CMS link writes serialize on the MediaAsset row: exactly one valid state commits.
   const raceImage = await upload("race.jpg", true);
@@ -168,18 +168,18 @@ test("PostgreSQL customer accounts, history privacy, CMS/Lookbook media dependen
     data.createSection({ key: raceKey, titleFa: "CI concurrent", imageMediaId: raceImage }, adminId!),
   ]);
   const fulfilled = race.filter((result) => result.status === "fulfilled").length;
-  assert.equal(fulfilled, 1);
+  assert.equal(fulfilled, 1, "exactly one concurrent visibility/link mutation must commit");
   const racedSection = await prisma.cmsSection.findUnique({ where: { key: raceKey }, select: { id: true, imageMediaId: true } });
   const racedAsset = await prisma.mediaAsset.findUnique({ where: { id: raceImage }, select: { isPublic: true } });
   if (racedSection) {
     sectionIds.push(racedSection.id);
     assert.equal(racedSection.imageMediaId, raceImage);
-    assert.equal(racedAsset?.isPublic, true);
+    assert.equal(racedAsset?.isPublic, true, "a committed CMS relation must keep the referenced media public");
   } else {
-    assert.equal(racedAsset?.isPublic, false);
+    assert.equal(racedAsset?.isPublic, false, "a committed visibility downgrade must not leave a CMS relation");
   }
 
   // DB-level marker is monotonic for public-to-private transitions and remains false for never-public history media.
-  assert.equal((await prisma.mediaAsset.findUnique({ where: { id: formerlyPublicImage }, select: { isPublic: true, everPublic: true } }))?.everPublic, true);
-  assert.equal((await prisma.mediaAsset.findUnique({ where: { id: historyImage }, select: { isPublic: true, everPublic: true } }))?.everPublic, false);
+  assert.equal((await prisma.mediaAsset.findUnique({ where: { id: formerlyPublicImage }, select: { isPublic: true, everPublic: true } }))?.everPublic, true, "everPublic must remain true after the asset is made private");
+  assert.equal((await prisma.mediaAsset.findUnique({ where: { id: historyImage }, select: { isPublic: true, everPublic: true } }))?.everPublic, false, "history-only media must never be marked public");
 });
