@@ -74,4 +74,3 @@ export class PublicStaticAssetResolver {
     finally { await handle?.close().catch(() => undefined); }
   }
 }
-
