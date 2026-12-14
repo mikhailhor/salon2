@@ -5,6 +5,7 @@ import { BACKUP_KEYS, parseBrowserBackupForImport, PreviewInputError } from "./b
 import { MAX_MEDIA_BYTES, safeOriginalFilename, verifyMediaSignature, type LocalMediaStorageService, type StoredObject } from "./mediaStorageService.js";
 import { insertSettingsParts, mapBooking, mapHero, mapHistory, mapLegacyActivity, mapLegacyService, mapLookbook, mapNotification, mapSection, mapSpecialist } from "./browserBackupImportMappings.js";
 import { PublicStaticAssetResolver, type ResolvedPublicAsset } from "./publicStaticAssetResolver.js";
+import { hashLegacyCustomerPassword, verifyCustomerPasswordHash } from "./customerAuthService.js";
 
 const PLAN_TTL_MS = 10 * 60 * 1000;
 const MAX_PLAN_STATIC_BYTES = 128 * 1024 * 1024;
@@ -13,7 +14,8 @@ type Entity = typeof entityKeys[number];
 type Row = Record<string, any> & { id: string };
 type Counts = { importable: number; imported: number; skipped: number; conflicting: number; unsupported: number };
 type PlanInternal = { backupSha256: string; adminId: string; expiresAt: number; token: string; candidates: Record<string, Row[]>; byEntity: Record<Entity, Counts>; exportedAt: string };
-export type ImportResult = { backupSha256: string; imported: number; skipped: number; conflicting: number; unsupported: number; byEntity: Record<Entity, Counts>; committedAt: string; alreadyImported?: boolean };
+export type ImportVerification = { status: "verified" | "pending" | "not-applicable"; checksPassed: number; checksTotal: number; failedCheckGroups: string[]; verifiedAt: string | null };
+export type ImportResult = { backupSha256: string; imported: number; skipped: number; conflicting: number; unsupported: number; byEntity: Record<Entity, Counts>; committedAt: string; verification?: ImportVerification; alreadyImported?: boolean };
 
 function count(): Counts { return { importable: 0, imported: 0, skipped: 0, conflicting: 0, unsupported: 0 }; }
 function validId(value: unknown): value is string { return typeof value === "string" && value.length >= 1 && value.length <= 200 && /^[A-Za-z0-9_-]+$/.test(value); }
@@ -187,9 +189,8 @@ export class BrowserBackupImportService {
           accepted.push(Object.fromEntries(Object.entries(row).filter(([field]) => allowed.has(field))) as Row);
           continue;
         }
+        if (entity === "customers") { accepted.push(row); continue; }
         if (unsupported.length) { byEntity[entity].unsupported++; continue; }
-        // Legacy passwords are deliberately ignored; no credential value reaches the database.
-        if (entity === "customers" && row.role !== undefined && row.role !== "customer") { byEntity.customers.unsupported++; continue; }
         accepted.push(row);
       }
       return accepted;
@@ -251,13 +252,36 @@ export class BrowserBackupImportService {
     const dbCustomers = await (this.prisma as any).customerProfile.findMany({ where: { OR: [{ id: { in: customerReferenceIds } }, { phone: { in: customerRows.map((row) => row.phone).filter((value) => typeof value === "string") } }, { email: { in: customerRows.map((row) => row.email).filter((value) => typeof value === "string") } }] }, select: { id: true, phone: true, email: true } });
     const dbCustomerIds = new Set(dbCustomers.map((row: any) => row.id)); const dbPhones = new Set(dbCustomers.map((row: any) => row.phone)); const dbEmails = new Set(dbCustomers.map((row: any) => row.email).filter(Boolean));
     const customerCandidates: Row[] = [];
-    for (const row of customerRows) {
-      if (!validId(row.id) || !safeText(row.fullName, 200) || row.fullName.trim().length < 2 || !safeText(row.name, 200) || !safeText(row.familyName ?? "", 200) || !safeText(row.phone, 40) || !/^\+?[0-9.]+$/.test(row.phone.replace(/[\s()-]/g, "")) || row.email != null && (!safeText(row.email, 254) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.email)) || !strictDateTime(row.createdAt)) { byEntity.customers.skipped++; continue; }
-      if (!safeBundledImage(row.avatar)) { byEntity.customers.unsupported++; continue; }
-      if (duplicateCustomerIds.has(row.id) || duplicatePhones.has(row.phone) || row.email && duplicateEmails.has(row.email) || dbCustomerIds.has(row.id) || dbPhones.has(row.phone) || row.email && dbEmails.has(row.email)) { byEntity.customers.conflicting++; continue; }
+    const customerReviewByIndex = new Map<number, { status: "importable" | "skipped" | "conflicting" | "unsupported"; reasonCode: string; fields: string[] }>();
+    const classifyCustomer = (index: number, status: "importable" | "skipped" | "conflicting" | "unsupported", reasonCode: string, fields: string[] = []) => {
+      byEntity.customers[status]++;
+      customerReviewByIndex.set(index, { status, reasonCode, fields });
+    };
+    for (const [index, row] of customerRows.entries()) {
+      const unknownFields = Object.keys(row).filter((field) => !allowedKeys("customers").has(field)).map((field) => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(field) ? field : "unknown-field");
+      if (unknownFields.length) { classifyCustomer(index, "unsupported", "unknown-customer-fields-not-imported", unknownFields); continue; }
+      if (row.role !== undefined && row.role !== "customer") { classifyCustomer(index, "unsupported", "untrusted-role-not-imported", ["role"]); continue; }
+      if (typeof row.password !== "string" || row.password.length < 1 || row.password.length > 1024) { classifyCustomer(index, "unsupported", "customer-credential-missing-or-invalid-length", ["password"]); continue; }
+      const invalidFields: string[] = [];
+      if (!validId(row.id)) invalidFields.push("id");
+      if (!safeText(row.fullName, 200) || typeof row.fullName === "string" && row.fullName.trim().length < 2) invalidFields.push("fullName");
+      if (!safeText(row.name, 200)) invalidFields.push("name");
+      if (!safeText(row.familyName ?? "", 200)) invalidFields.push("familyName");
+      if (!safeText(row.phone, 40) || typeof row.phone === "string" && !/^\+?[0-9.]+$/.test(row.phone.replace(/[\s()-]/g, ""))) invalidFields.push("phone");
+      if (row.email != null && (!safeText(row.email, 254) || typeof row.email === "string" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.email))) invalidFields.push("email");
+      if (!strictDateTime(row.createdAt)) invalidFields.push("createdAt");
+      if (invalidFields.length) { classifyCustomer(index, "skipped", "required-customer-profile-fields-invalid", [...new Set(invalidFields)]); continue; }
+      if (!safeBundledImage(row.avatar)) { classifyCustomer(index, "unsupported", "customer-avatar-path-unsupported", ["avatar"]); continue; }
+      if (duplicateCustomerIds.has(row.id)) { classifyCustomer(index, "conflicting", "duplicate-source-customer-id", ["id"]); continue; }
+      if (dbCustomerIds.has(row.id)) { classifyCustomer(index, "conflicting", "existing-database-customer-id", ["id"]); continue; }
+      if (duplicatePhones.has(row.phone)) { classifyCustomer(index, "conflicting", "duplicate-source-customer-phone", ["phone"]); continue; }
+      if (dbPhones.has(row.phone)) { classifyCustomer(index, "conflicting", "existing-database-customer-phone", ["phone"]); continue; }
+      if (row.email && duplicateEmails.has(row.email)) { classifyCustomer(index, "conflicting", "duplicate-source-customer-email", ["email"]); continue; }
+      if (row.email && dbEmails.has(row.email)) { classifyCustomer(index, "conflicting", "existing-database-customer-email", ["email"]); continue; }
       customerCandidates.push(row);
+      classifyCustomer(index, "importable", "customer-profile-and-credential-importable-scrypt-hash", ["password"]);
     }
-    candidates.customers = customerCandidates; byEntity.customers.importable = customerCandidates.length;
+    candidates.customers = customerCandidates;
     const sourceCustomerIds = new Set([...dbCustomerIds, ...customerCandidates.map((row) => row.id)]);
 
     const specialistRows = arrays.specialists;
@@ -701,6 +725,16 @@ export class BrowserBackupImportService {
           reviewRecords.push({ sourceRef, entity, status: importableParts ? "importable" : rejectedParts ? (components.some(([, detail]) => detail.conflicting > 0) ? "conflicting" : "unsupported") : "skipped", reasonCode: unknownSettingFields.length ? "unknown-settings-fields-discarded" : reasonCodes[0] ?? (importableParts ? "independent-settings-components-planned" : "no-settings-components"), fields: unknownSettingFields });
           continue;
         }
+        if (entity === "customers") {
+          const classification = customerReviewByIndex.get(index);
+          reviewRecords.push({
+            sourceRef, entity,
+            status: classification?.status ?? "unsupported",
+            reasonCode: classification?.reasonCode ?? "customer-classification-internal-error",
+            fields: classification?.fields ?? [],
+          });
+          continue;
+        }
         if (typeof row.id === "string" && candidateIds.has(row.id)) {
           reviewRecords.push({ sourceRef, entity, status: "importable", reasonCode: "validated-insert-only", fields: [] });
           continue;
@@ -776,7 +810,8 @@ export class BrowserBackupImportService {
     const recordLimit = 2000;
     const review = {
       insertOnly: true, existingRowsOverwritten: 0, rowsDeleted: 0, guestBookingIdentityInference: false,
-      passwordFieldsImported: false, authenticatedCustomerCredentialCreated: false,
+      passwordFieldsImported: false, authenticatedCustomerCredentialCreated: candidates.customers.some((row) => typeof row.password === "string"),
+      credentialPolicy: "Eligible customer passwords are converted to the login-compatible salted scrypt hash during Commit; plaintext is never persisted or returned.",
       supportedEntityGroups: entityKeys.filter((entity) => byEntity[entity].importable > 0),
       unsupportedReason: "فقط داده‌های نگاشت‌شده با شناسه دقیق و رسانهٔ دارای بایت و سیاست قابل‌تأیید منتقل می‌شوند؛ موارد دیگر در شمارندهٔ پشتیبانی‌نشده باقی می‌مانند.",
       records: reviewRecords.slice(0, recordLimit), recordReviewOmitted: Math.max(0, reviewRecords.length - recordLimit),
@@ -891,6 +926,162 @@ export class BrowserBackupImportService {
     }
   }
 
+  private async verifyCommittedTargets(rows: Record<string, Row[]>, importedCount: number): Promise<ImportVerification> {
+    if (importedCount === 0) return { status: "not-applicable", checksPassed: 0, checksTotal: 0, failedCheckGroups: [], verifiedAt: null };
+    let checksTotal = 0;
+    let checksPassed = 0;
+    const failedCheckGroups: string[] = [];
+    const check = async (group: string, run: () => Promise<boolean>) => {
+      checksTotal++;
+      try {
+        if (await run()) checksPassed++;
+        else failedCheckGroups.push(group);
+      } catch {
+        failedCheckGroups.push(group);
+      }
+    };
+    const delegates: Record<string, string> = {
+      categories: "serviceCategory", services: "legacyService", customers: "customerProfile", specialists: "specialist",
+      bookings: "booking", history: "customerServiceHistory", lookbook: "lookbookEntry", media: "mediaAsset",
+      sections: "cmsSection", hero: "cmsHero", notifications: "customerNotification", audit: "activityLog",
+    };
+    for (const [entity, delegateName] of Object.entries(delegates)) {
+      const targets = rows[entity] ?? [];
+      if (!targets.length) continue;
+      await check(entity, async () => {
+        const targetIds = targets.map((row) => entity === "hero" ? "hero" : row.id);
+        const found = await (this.prisma as any)[delegateName].findMany({ where: { id: { in: targetIds } }, select: { id: true } });
+        return found.length === targetIds.length && targetIds.every((id) => found.filter((row: any) => row.id === id).length === 1);
+      });
+    }
+    const customers = rows.customers ?? [];
+    if (customers.length) {
+      await check("customer-profile-fields", async () => {
+        const found = await (this.prisma as any).customerProfile.findMany({ where: { id: { in: customers.map((row) => row.id) } }, select: { id: true, fullName: true, name: true, familyName: true, phone: true, email: true, avatarUrl: true, notes: true, isActive: true, createdAt: true } });
+        return customers.every((expected) => {
+          const actual = found.find((row: any) => row.id === expected.id);
+          return Boolean(actual && actual.fullName === expected.fullName.trim().replace(/\s+/g, " ")
+            && actual.name === (expected.name || expected.fullName.trim().split(/\s+/)[0])
+            && actual.familyName === (expected.familyName ?? expected.fullName.trim().split(/\s+/).slice(1).join(" "))
+            && actual.phone === expected.phone && actual.email === (expected.email ?? null)
+            && actual.avatarUrl === (expected.avatar ?? null) && actual.notes === (expected.notes ?? null)
+            && actual.isActive === true && new Date(actual.createdAt).getTime() === new Date(expected.createdAt).getTime());
+        });
+      });
+      await check("customer-credentials-scrypt", async () => {
+        const credentials = await (this.prisma as any).customerCredential.findMany({ where: { customerId: { in: customers.map((row) => row.id) } }, select: { customerId: true, passwordHash: true } });
+        if (credentials.length !== customers.length) return false;
+        for (const expected of customers) {
+          const matches = credentials.filter((credential: any) => credential.customerId === expected.id);
+          if (matches.length !== 1 || !await verifyCustomerPasswordHash(expected.password, matches[0].passwordHash)) return false;
+        }
+        return true;
+      });
+    }
+    const media = rows.media ?? [];
+    if (media.length) {
+      await check("media-metadata-integrity-and-visibility", async () => {
+        const found = await (this.prisma as any).mediaAsset.findMany({ where: { id: { in: media.map((row) => row.id) } }, select: { id: true, sha256: true, byteSize: true, mimeType: true, isPublic: true, everPublic: true, originalName: true, altText: true } });
+        return media.every((expected) => {
+          const actual = found.find((row: any) => row.id === expected.id);
+          const bytes = expected.__bytes as Buffer;
+          return Boolean(actual && actual.sha256 === createHash("sha256").update(bytes).digest("hex")
+            && Number(actual.byteSize) === bytes.length && actual.mimeType === expected.__mimeType
+            && actual.isPublic === expected.isPublic && actual.everPublic === expected.everPublic
+            && actual.originalName === safeOriginalFilename(expected.filename) && actual.altText === expected.altText);
+        });
+      });
+    }
+    const expectedUsages: Array<{ mediaId: string; entityType: string; entityId: string; field: string }> = [];
+    for (const row of rows.history ?? []) for (const [field, mediaId] of [["before", row.beforeMediaId], ["after", row.afterMediaId]]) if (mediaId) expectedUsages.push({ mediaId, entityType: "customerHistory", entityId: row.id, field });
+    for (const row of rows.lookbook ?? []) for (const [field, mediaId] of [["image", row.imageMediaId], ["before", row.beforeMediaId], ["after", row.afterMediaId], ["thumbnail", row.thumbnailMediaId], ["video", row.videoMediaId]]) if (mediaId) expectedUsages.push({ mediaId, entityType: "lookbook", entityId: row.id, field });
+    for (const row of rows.sections ?? []) for (const [field, mediaId] of [["image", row.imageMediaId], ["video", row.videoMediaId]]) if (mediaId) expectedUsages.push({ mediaId, entityType: "cmsSection", entityId: row.id, field });
+    for (const row of rows.hero ?? []) for (const [field, mediaId] of [["image", row.imageMediaId], ["video", row.videoMediaId]]) if (mediaId) expectedUsages.push({ mediaId, entityType: "cmsHero", entityId: "hero", field });
+    const usageTargetEntityIds = [...new Set([...(rows.history ?? []).map((row) => row.id), ...(rows.lookbook ?? []).map((row) => row.id), ...(rows.sections ?? []).map((row) => row.id), ...(rows.hero ?? []).map(() => "hero")])];
+    if (usageTargetEntityIds.length) {
+      await check("media-usage-tuples", async () => {
+        const entityIds = usageTargetEntityIds;
+        const found = await (this.prisma as any).mediaUsage.findMany({ where: { entityId: { in: entityIds } }, select: { mediaId: true, entityType: true, entityId: true, field: true } });
+        const key = (item: any) => JSON.stringify([item.mediaId, item.entityType, item.entityId, item.field]);
+        const expectedKeys = expectedUsages.map(key).sort(); const foundKeys = found.map(key).sort();
+        return expectedKeys.length === foundKeys.length && expectedKeys.every((value, index) => value === foundKeys[index]);
+      });
+    }
+    const linkedBookings = rows.bookings ?? [];
+    if (linkedBookings.length) await check("booking-customer-relations", async () => {
+      const referencedIds = [...new Set(linkedBookings.map((row) => row.customerId).filter(validId))];
+      const profiles = referencedIds.length ? await (this.prisma as any).customerProfile.findMany({ where: { id: { in: referencedIds } }, select: { id: true } }) : [];
+      const existingIds = new Set(profiles.map((row: any) => row.id));
+      const found = await (this.prisma as any).booking.findMany({ where: { id: { in: linkedBookings.map((row) => row.id) } }, select: { id: true, customerProfileId: true, categoryId: true, subCategoryId: true, serviceId: true, specialistId: true, date: true } });
+      return linkedBookings.every((expected) => {
+        const actual = found.find((row: any) => row.id === expected.id);
+        const shouldLink = validId(expected.customerId) && existingIds.has(expected.customerId) ? expected.customerId : null;
+        return Boolean(actual && actual.customerProfileId === shouldLink && actual.categoryId === expected.categoryId
+          && actual.subCategoryId === (expected.subCategoryId ?? null) && actual.serviceId === expected.serviceId
+          && actual.specialistId === expected.specialistId && new Date(actual.date).toISOString().slice(0, 10) === expected.date);
+      });
+    });
+    const histories = rows.history ?? [];
+    if (histories.length) await check("history-customer-media-relations", async () => {
+      const found = await (this.prisma as any).customerServiceHistory.findMany({ where: { id: { in: histories.map((row) => row.id) } }, select: { id: true, customerId: true, bookingId: true, categoryId: true, specialistId: true, date: true, beforeMediaId: true, afterMediaId: true } });
+      const ids = [...new Set(histories.flatMap((row) => [row.beforeMediaId, row.afterMediaId]).filter(Boolean))];
+      const assets = ids.length ? await (this.prisma as any).mediaAsset.findMany({ where: { id: { in: ids } }, select: { id: true, isPublic: true, everPublic: true } }) : [];
+      return histories.every((expected) => {
+        const actual = found.find((row: any) => row.id === expected.id);
+        return Boolean(actual && actual.customerId === expected.customerId && actual.bookingId === (expected.bookingId ?? null)
+          && actual.categoryId === expected.categoryId && actual.specialistId === (expected.specialistId ?? null)
+          && new Date(actual.date).toISOString().slice(0, 10) === expected.date
+          && actual.beforeMediaId === (expected.beforeMediaId ?? null) && actual.afterMediaId === (expected.afterMediaId ?? null)
+          && [expected.beforeMediaId, expected.afterMediaId].filter(Boolean).every((id) => assets.some((asset: any) => asset.id === id && asset.isPublic === false && asset.everPublic === false)));
+      });
+    });
+    for (const [entity, delegateName, mediaFields] of [
+      ["lookbook", "lookbookEntry", ["imageMediaId", "beforeMediaId", "afterMediaId", "thumbnailMediaId", "videoMediaId"]],
+      ["sections", "cmsSection", ["imageMediaId", "videoMediaId"]], ["hero", "cmsHero", ["imageMediaId", "videoMediaId"]],
+    ] as Array<[string, string, string[]]>) {
+      const targets = rows[entity] ?? [];
+      if (targets.length) await check(`${entity}-media-relations-and-visibility`, async () => {
+        const ids = targets.map((row) => entity === "hero" ? "hero" : row.id);
+        const found = await (this.prisma as any)[delegateName].findMany({ where: { id: { in: ids } }, select: { id: true, ...(entity === "lookbook" ? { categoryId: true, subCategoryId: true } : {}), ...Object.fromEntries(mediaFields.map((field) => [field, true])) } });
+        const assetMap = new Map<string, any>();
+        const referencedIds = [...new Set(targets.flatMap((row) => mediaFields.map((field) => row[field]).filter(Boolean)))];
+        const assets = referencedIds.length ? await (this.prisma as any).mediaAsset.findMany({ where: { id: { in: referencedIds } }, select: { id: true, isPublic: true, everPublic: true } }) : [];
+        for (const asset of assets) assetMap.set(asset.id, asset);
+        return targets.every((expected) => {
+          const actual = found.find((row: any) => row.id === (entity === "hero" ? "hero" : expected.id));
+          return Boolean(actual && (entity !== "lookbook" || actual.categoryId === expected.categoryId && actual.subCategoryId === (expected.subCategoryId ?? null)) && mediaFields.every((field) => {
+            const id = expected[field] ?? null;
+            if ((actual[field] ?? null) !== id) return false;
+            if (!id) return true;
+            const asset = assetMap.get(id);
+            const isPrivate = entity === "history";
+            return Boolean(asset && (isPrivate ? asset.isPublic === false && asset.everPublic === false : asset.isPublic === true && asset.everPublic === true));
+          }));
+        });
+      });
+    }
+    const settingsParts = rows.settings?.[0]?.__parts;
+    if (settingsParts?.createSite) await check("siteConfiguration", async () => Boolean(await (this.prisma as any).siteConfiguration.findUnique({ where: { id: "site" } })));
+    if (settingsParts?.phones?.length) await check("sitePhones", async () => {
+      const found = await (this.prisma as any).sitePhone.findMany({ where: { siteConfigurationId: "site" } });
+      return settingsParts.phones.every((expected: any) => found.some((actual: any) => actual.label === expected.label && actual.value === expected.value && actual.telephone === expected.telephone && actual.whatsapp === expected.whatsapp && actual.sortOrder === expected.sortOrder));
+    });
+    if (settingsParts?.socialLinks?.length) await check("siteSocialLinks", async () => {
+      const found = await (this.prisma as any).siteSocialLink.findMany({ where: { siteConfigurationId: "site" } });
+      return settingsParts.socialLinks.every((expected: any) => found.some((actual: any) => actual.platform === expected.platform && actual.url === expected.url && actual.icon === expected.icon && actual.sortOrder === expected.sortOrder));
+    });
+    if (settingsParts?.salon) await check("salonSettings", async () => {
+      const actual = await (this.prisma as any).salonSettings.findUnique({ where: { id: "salon" } });
+      return Boolean(actual && actual.depositGlobalEnabled === settingsParts.salon.depositGlobalEnabled && actual.depositGlobalType === settingsParts.salon.depositGlobalType && actual.depositGlobalValue === settingsParts.salon.depositGlobalValue);
+    });
+    if (settingsParts?.holidays?.length) await check("holidays", async () => {
+      const expectedDates = settingsParts.holidays.map(dateOnly);
+      const found = await (this.prisma as any).holiday.findMany({ where: { date: { in: expectedDates } }, select: { date: true } });
+      return found.length === expectedDates.length;
+    });
+    return { status: checksTotal > 0 && checksPassed === checksTotal ? "verified" : "pending", checksPassed, checksTotal, failedCheckGroups, verifiedAt: checksTotal > 0 && checksPassed === checksTotal ? this.now().toISOString() : null };
+  }
+
   async commit(input: unknown, adminId: string, planToken: string, confirmation: string): Promise<ImportResult> {
     let parsed: ReturnType<typeof parseBrowserBackupForImport>;
     try { parsed = parseBrowserBackupForImport(input); }
@@ -901,8 +1092,9 @@ export class BrowserBackupImportService {
     if (!plan || plan.adminId !== adminId || plan.backupSha256 !== parsed.backupSha256 || plan.expiresAt <= this.now().getTime() || !this.checkToken(planToken, parsed.backupSha256, adminId, createHash("sha256").update(JSON.stringify({ byEntity: plan.byEntity, candidateIds: Object.fromEntries(Object.entries(plan.candidates).map(([key, rows]) => [key, rows.map((row) => row.id).sort()])) })).digest("hex"))) throw apiError("IMPORT_PLAN_INVALID", "طرح واردسازی معتبر نیست یا منقضی شده است.", 409);
     if (confirmation !== `IMPORT ${parsed.backupSha256.slice(0, 12)}`) throw apiError("IMPORT_CONFIRMATION_REQUIRED", "عبارت تأیید واردسازی درست نیست.", 400);
     const storedObjects: StoredObject[] = [];
+    let committedResult: ImportResult;
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      committedResult = await this.prisma.$transaction(async (tx) => {
         await tx.$queryRaw`WITH lock AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended(${parsed.backupSha256}, 0))) SELECT 1::integer FROM lock`;
         const repeated = await tx.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 } });
         if (repeated) return { ...(repeated.result as ImportResult), alreadyImported: true };
@@ -932,7 +1124,16 @@ export class BrowserBackupImportService {
           if (!progressed) throw apiError("IMPORT_RELATION_CHANGED", "رابطه دسته‌بندی‌ها پس از تهیه طرح تغییر کرده است.");
         }
         for (const row of rows.services ?? []) await tx.legacyService.create({ data: mapLegacyService(row) });
-        for (const row of rows.customers ?? []) { const [first, ...rest] = row.fullName.trim().split(/\s+/); await tx.customerProfile.create({ data: { id: row.id, fullName: row.fullName.trim().replace(/\s+/g, " "), name: row.name || first, familyName: row.familyName ?? rest.join(" "), phone: row.phone, email: row.email ?? null, avatarUrl: row.avatar ?? null, notes: row.notes ?? null, isActive: true } }); }
+        for (const row of rows.customers ?? []) {
+          const [first, ...rest] = row.fullName.trim().split(/\s+/);
+          const passwordHash = await hashLegacyCustomerPassword(row.password);
+          await tx.customerProfile.create({ data: {
+            id: row.id, fullName: row.fullName.trim().replace(/\s+/g, " "), name: row.name || first,
+            familyName: row.familyName ?? rest.join(" "), phone: row.phone, email: row.email ?? null,
+            avatarUrl: row.avatar ?? null, notes: row.notes ?? null, isActive: true, createdAt: new Date(row.createdAt),
+            credential: { create: { passwordHash } },
+          } });
+        }
         for (const row of rows.specialists ?? []) await tx.specialist.create({ data: mapSpecialist(row) });
         for (const row of rows.bookings ?? []) { const linkedCustomer = row.customerId ? await tx.customerProfile.findUnique({ where: { id: row.customerId }, select: { id: true } }) : null; await tx.booking.create({ data: mapBooking(row, linkedCustomer?.id ?? null) }); }
         for (const row of rows.media ?? []) {
@@ -951,7 +1152,7 @@ export class BrowserBackupImportService {
         if (mediaUsages.length) await tx.mediaUsage.createMany({ data: mediaUsages });
         for (const row of rows.notifications ?? []) await tx.customerNotification.create({ data: mapNotification(row) });
         for (const row of rows.audit ?? []) await tx.activityLog.create({ data: mapLegacyActivity(row) });
-        const result: ImportResult = { backupSha256: parsed.backupSha256, imported: safeTotals(plan.byEntity).importable, skipped: safeTotals(plan.byEntity).skipped, conflicting: safeTotals(plan.byEntity).conflicting, unsupported: safeTotals(plan.byEntity).unsupported, byEntity: structuredClone(plan.byEntity), committedAt: this.now().toISOString() };
+        const result: ImportResult = { backupSha256: parsed.backupSha256, imported: safeTotals(plan.byEntity).importable, skipped: safeTotals(plan.byEntity).skipped, conflicting: safeTotals(plan.byEntity).conflicting, unsupported: safeTotals(plan.byEntity).unsupported, byEntity: structuredClone(plan.byEntity), committedAt: this.now().toISOString(), verification: { status: "pending", checksPassed: 0, checksTotal: 0, failedCheckGroups: [], verifiedAt: null } };
         for (const entity of entityKeys) result.byEntity[entity].imported = result.byEntity[entity].importable;
         await tx.browserDataImport.create({ data: { backupSha256: result.backupSha256, schemaVersion: 1, exportedAt: new Date(plan.exportedAt), adminId, result } });
         await tx.activityLog.create({ data: { actorType: "admin", actorAdminId: adminId, action: "browserDataImport", entity: "browserBackup", entityId: result.backupSha256, detail: JSON.stringify({ imported: result.imported, skipped: result.skipped, conflicting: result.conflicting, unsupported: result.unsupported }) } });
@@ -962,5 +1163,16 @@ export class BrowserBackupImportService {
       if (error instanceof ApiError) throw error;
       throw apiError("IMPORT_TRANSACTION_FAILED", "تراکنش واردسازی انجام نشد؛ هیچ تغییری ثبت نشد.");
     }
+
+    const verification = await this.verifyCommittedTargets(plan.candidates, committedResult.imported);
+    const verifiedResult: ImportResult = { ...committedResult, verification };
+    try {
+      await (this.prisma as any).browserDataImport.update({ where: { backupSha256: parsed.backupSha256 }, data: { result: verifiedResult } });
+    } catch {
+      // The transaction is already committed. Keep the durable ledger's pending status;
+      // callers must not interpret the insert as complete until verification is stored.
+      return { ...committedResult, verification: { status: "pending", checksPassed: verification.checksPassed, checksTotal: verification.checksTotal, failedCheckGroups: [...verification.failedCheckGroups, "ledger-status-update-failed"], verifiedAt: null } };
+    }
+    return verifiedResult;
   }
 }

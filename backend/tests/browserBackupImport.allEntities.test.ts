@@ -55,6 +55,8 @@ test("all explicit entities map source fields and exact media relations inside o
   assert.equal(plan.byEntity.bookings.importable, 1);
   const result = await service.commit(backup, "admin-synthetic", plan.planToken, `IMPORT ${plan.backupSha256.slice(0, 12)}`);
   assert.equal(result.imported, 18);
+  assert.equal(result.verification?.status, "verified", JSON.stringify(result.verification));
+  assert.equal(result.verification?.checksPassed, result.verification?.checksTotal);
   assert.equal(db.services[0].categoryId, "cat-impl");
   assert.equal(db.specialists[0].categoryLinks.create[0].categoryId, "cat-impl");
   assert.equal(db.specialists[0].workingHours.create[0].breaks.create[0].startMinute, 720);
@@ -87,7 +89,8 @@ test("all explicit entities map source fields and exact media relations inside o
   assert.equal(db.logs[0].actorType, "legacy_import");
   assert.equal(db.logs[0].legacyActorId, "untrusted-legacy-actor");
   assert.equal(db.logs[0].actorAdminId, null);
-  assert.equal(db.customers[0].credential, undefined);
+  assert.match(db.customers[0].credential.create.passwordHash, /^scrypt\$32768\$8\$1\$/);
+  assert.equal(db.customers[0].credential.create.passwordHash.includes("PLAINTEXT_MUST_NOT_IMPORT"), false);
   assert.deepEqual(removed, []);
 });
 

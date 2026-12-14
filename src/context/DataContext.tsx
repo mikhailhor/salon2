@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type {
   AuditLog,
   BeautyHistory,
+  CmsContent,
   Booking,
   Customer,
   LookbookItem,
@@ -26,6 +27,7 @@ interface DataContextValue {
   history: BeautyHistory[];
   media: MediaItem[];
   sections: SiteSection[];
+  hero: CmsContent["hero"] | null;
   settings: SiteSettings;
   notifications: NotificationItem[];
   auditLogs: AuditLog[];
@@ -73,6 +75,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [history, setHistory] = useState<BeautyHistory[]>([]);
   const [media, setMedia] = useState<MediaItem[]>([]);
   const [sections, setSections] = useState<SiteSection[]>([]);
+  const [hero, setHero] = useState<CmsContent["hero"] | null>(null);
   const [settings, setSettings] = useState<SiteSettings>({
     brandName: "", brandShort: "", tagline: "", statement: "", city: "", location: "", locationShort: "",
     phones: [], whatsapp: "", whatsappDisplay: "", mapsQuery: "", socialLinks: [], currency: "TOMAN",
@@ -113,7 +116,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     };
     setDataLoading(true); setDataError(null);
     setCategories([]); setSpecialists([]); setLookbook([]); setBookings([]); setCustomers(authUser?.role === "customer" ? [authUser] : []);
-    setHistory([]); setMedia([]); setSections([]); settingsDraftRef.current = emptySettings(); setSettings(emptySettings()); setNotifications([]); setAuditLogs([]);
+    setHistory([]); setMedia([]); setSections([]); setHero(null); settingsDraftRef.current = emptySettings(); setSettings(emptySettings()); setNotifications([]); setAuditLogs([]);
     const lookbookPath = isAdmin ? "/api/admin/lookbook" : "/api/lookbook";
     const sectionsPath = isAdmin ? "/api/admin/cms/sections" : "/api/cms/sections";
     const baseRequests = Promise.all([fetchBookingCatalog(), allPages(lookbookPath, isAdmin), allPages(sectionsPath, isAdmin), json(isAdmin ? "/api/admin/site-configuration" : "/api/site-configuration")]);
@@ -141,6 +144,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         buttonText: row.buttonText ?? undefined, buttonLink: row.buttonLink ?? undefined, order: row.sortOrder ?? row.order ?? 0,
         isActive: row.isActive, mode: row.mode, bgColor: row.bgColor ?? undefined,
       })));
+      const apiHero = site?.hero;
+      setHero(apiHero && typeof apiHero.titleFa === "string" ? {
+        titleFa: apiHero.titleFa, titleEn: apiHero.titleEn ?? undefined, subtitle: apiHero.subtitle ?? "",
+        description: apiHero.description ?? "", image: apiHero.image ?? "", video: apiHero.video ?? "",
+        ctaPrimary: apiHero.ctaPrimary ?? "", ctaSecondary: apiHero.ctaSecondary ?? "",
+      } : null);
       const siteSettings = site?.settings;
       const loadedSettings = siteSettings ? { ...siteSettings, depositGlobalEnabled: catalog.settings.enabled, depositGlobalType: catalog.settings.type, depositGlobalValue: catalog.settings.value } : emptySettings();
       settingsDraftRef.current = loadedSettings; setSettings(loadedSettings);
@@ -312,7 +321,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const getCategoryById = useCallback((id: string) => categories.find((c) => c.id === id), [categories]);
 
   const value = useMemo<DataContextValue>(() => ({
-    categories, specialists, lookbook, bookings, customers, history, media, sections, settings, notifications, auditLogs,
+    categories, specialists, lookbook, bookings, customers, history, media, sections, hero, settings, notifications, auditLogs,
     addLookbook, updateLookbook, deleteLookbook,
     addCustomerNote, updateCustomer, addHistory,
     addMedia, updateMedia, deleteMedia,
@@ -320,7 +329,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     getCategoryById,
     dataLoading, dataError, refresh,
   }), [
-    categories, specialists, lookbook, bookings, customers, history, media, sections, settings, notifications, auditLogs,
+    categories, specialists, lookbook, bookings, customers, history, media, sections, hero, settings, notifications, auditLogs,
     addLookbook, updateLookbook, deleteLookbook,
     addCustomerNote, updateCustomer, addHistory,
     addMedia, updateMedia, deleteMedia,
