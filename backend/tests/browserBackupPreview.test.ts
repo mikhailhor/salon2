@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { MAX_MEDIA_BYTES } from "../src/services/mediaStorageService.js";
 import { buildApp } from "../src/app.js";
 import { SalonService } from "../src/services/salonService.js";
 import {
   BACKUP_KEYS,
   BROWSER_BACKUP_MAX_BYTES,
   BrowserBackupPreviewService,
+  PublicStaticAssetResolver,
   SUPPORTED_BACKUP_KEYS,
   type BrowserBackupPreviewQuery,
   type BrowserBackupPreviewRepository,
@@ -409,4 +414,112 @@ test("read-only admin preview endpoint enforces origin, admin session, CSRF, lim
       assert.doesNotMatch(failed.body, /SYNTHETIC_PHONE|SYNTHETIC_PASSWORD|private@example\.test/);
     } finally { await failingApp.close(); }
   } finally { await app.close(); }
+});
+
+test("Preview identifies the safe customer-role rule without mapping admin identities to customers", async () => {
+  const backup = makeBackup({ [BACKUP_KEYS.customers]: [{ ...customer, id: "synthetic-admin-role-id", role: "admin" }] });
+  const report = await new BrowserBackupPreviewService(new FixtureRepository(), new FixtureAssets()).preview(backup);
+  assert.deepEqual(report.customerRoleDiagnostics, [{ sourceRef: "customers-001", reasonCode: "untrusted-role-not-imported", safeMapping: "none" }]);
+  const serialized = JSON.stringify(report);
+  assert.doesNotMatch(serialized, /synthetic-admin-role-id|synthetic-legacy-password-do-not-return/);
+  assert.equal(report.privacy.customerNamesReturned, false);
+});
+
+test("Preview explains why media visibility cannot be inferred even from conflicting exact relations", async () => {
+  const mediaId = "synthetic-media-visibility-id";
+  const backup = makeBackup({
+    [BACKUP_KEYS.media]: [{ id: mediaId, url: `/api/media/${mediaId}`, filename: "do-not-return.jpg", altText: "synthetic", mimeType: "image/jpeg", uploadedAt: "2036-01-01T00:00:00.000Z", usedIn: [] }],
+    [BACKUP_KEYS.lookbook]: [{ ...lookbook, image: `/api/media/${mediaId}` }],
+    [BACKUP_KEYS.history]: [{ id: "synthetic-history-visibility", customerId: customer.id, categoryId: category.id, date: "2036-01-01", jalaliDate: "1414/10/11", specialistName: "synthetic", serviceName: "synthetic", beforeImage: `/api/media/${mediaId}` }],
+  });
+  const report = await new BrowserBackupPreviewService(new FixtureRepository(), new FixtureAssets()).preview(backup);
+  assert.deepEqual(report.mediaPathAnalysis.mediaPolicyDiagnostics, [{ sourceRef: "media-001", reasonCode: "mixed-public-private-relations-no-safe-policy", relationEvidence: ["private", "public"] }]);
+  assert.equal(report.mediaPathAnalysis.visibilityChangesProposed, 0);
+  assert.doesNotMatch(JSON.stringify(report), /synthetic-media-visibility-id|do-not-return\.jpg|\/api\/media/);
+});
+
+test("Preview diagnoses missing, invalid-signature, and oversized local Lookbook video references without returning paths", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "salon-preview-video-diagnostics-"));
+  const publicRoot = join(root, "public");
+  await mkdir(join(publicRoot, "videos"), { recursive: true });
+  await writeFile(join(publicRoot, "videos", "invalid.mp4"), Buffer.alloc(32, 0x11));
+  await writeFile(join(publicRoot, "videos", "image-not-video.mp4"), Buffer.from([0xff, 0xd8, 0xff, 0, 1, 2, 3, 4, 5, 6, 7, 8]));
+  await writeFile(join(publicRoot, "videos", "oversized.mp4"), Buffer.alloc(MAX_MEDIA_BYTES + 1, 0x11));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const backup = makeBackup({
+    [BACKUP_KEYS.lookbook]: [
+      { ...lookbook, id: "synthetic-video-missing", videoUrl: "/videos/not-present.mp4" },
+      { ...lookbook, id: "synthetic-video-invalid", videoUrl: "/videos/invalid.mp4" },
+      { ...lookbook, id: "synthetic-video-image-kind", videoUrl: "/videos/image-not-video.mp4" },
+      { ...lookbook, id: "synthetic-video-large", videoUrl: "/videos/oversized.mp4" },
+    ],
+  });
+  const report = await new BrowserBackupPreviewService(new FixtureRepository(), new PublicStaticAssetResolver(publicRoot)).preview(backup);
+  assert.deepEqual(report.mediaPathAnalysis.videoAssetDiagnostics?.map(({ sourceRef, field, reasonCode }) => ({ sourceRef, field, reasonCode })), [
+    { sourceRef: "lookbook-001", field: "videoUrl", reasonCode: "public-static-file-not-found" },
+    { sourceRef: "lookbook-002", field: "videoUrl", reasonCode: "media-signature-invalid" },
+    { sourceRef: "lookbook-003", field: "videoUrl", reasonCode: "media-kind-mismatch-video-expected" },
+    { sourceRef: "lookbook-004", field: "videoUrl", reasonCode: "media-exceeds-size-limit" },
+  ]);
+  const serialized = JSON.stringify(report);
+  assert.doesNotMatch(serialized, /not-present\.mp4|invalid\.mp4|image-not-video\.mp4|oversized\.mp4|synthetic-video-(missing|invalid|large|image-kind)/);
+  assert.equal(report.mediaPathAnalysis.externalNetworkRequestsMade, 0);
+});
+
+test("Preview classifies LegacyService rows using the planner contract and keeps the model distinct from bookable categories", async () => {
+  const backup = makeBackup({ [BACKUP_KEYS.services]: [
+    { id: "synthetic-valid-service", name: "synthetic service", categoryId: category.id, price: 123 },
+    { id: "synthetic-existing-service", name: "existing" },
+    { id: "synthetic-existing-service", name: "duplicate" },
+    { id: "synthetic-duplicate-source", name: "first duplicate" },
+    { id: "synthetic-duplicate-source", name: "second duplicate" },
+    { id: "synthetic-invalid-service", name: "invalid", price: "not-a-number" },
+  ] });
+  const report = await new BrowserBackupPreviewService(new FixtureRepository(makeSnapshot({ legacyServiceIds: ["synthetic-existing-service"] })), new FixtureAssets()).preview(backup);
+  assert.equal(report.entities.services.comparisonStatusCounts.importable, 1);
+  assert.equal(report.entities.services.comparisonStatusCounts.conflicting, 4);
+  assert.equal(report.entities.services.comparisonStatusCounts.skipped, 1);
+  assert.equal(report.entities.services.recordsNotSafelyMapped, 1);
+  assert.equal(report.entities.services.mapping, "LegacyService records are imported separately from bookable ServiceCategory records.");
+  assert.doesNotMatch(JSON.stringify(report.mappingDiagnostics), /no-direct-postgres-service-model|synthetic-existing-service|synthetic-invalid-service|synthetic service/);
+});
+
+test("Preview distinguishes settings comparison field conflicts from independently importable child items", async () => {
+  const siteSource = { ...siteSettings,
+    phones: [{ label: "A", value: "A", tel: "tel:a" }, { label: "B", value: "B", tel: "tel:b" }, { label: "C", value: "C", tel: "tel:c" }],
+    socialLinks: [{ platform: "one", url: "https://example.test/one", icon: "one" }, { platform: "two", url: "https://example.test/two", icon: "two" }],
+    holidays: ["2036-05-01", "2036-05-02"],
+  };
+  const snapshot = makeSnapshot();
+  const siteConfiguration = { ...snapshot.siteConfiguration } as any;
+  for (const field of ["brandName", "brandShort", "tagline", "statement", "city", "location", "locationShort", "whatsapp", "whatsappDisplay", "mapsQuery"]) siteConfiguration[field] = `preserved-${field}`;
+  const salonSettings = { ...snapshot.salonSettings, depositGlobalEnabled: true, depositGlobalType: "fixed", depositGlobalValue: 99 };
+  const backup = makeBackup({ [BACKUP_KEYS.settings]: siteSource });
+  const report = await new BrowserBackupPreviewService(new FixtureRepository(makeSnapshot({ siteConfiguration, salonSettings })), new FixtureAssets()).preview(backup);
+  assert.equal(report.entities.settings.fieldConflictCount, 16);
+  assert.deepEqual(report.settingsImportabilityAssessment, {
+    comparisonConflictFieldCount: 16,
+    independentlyImportableCount: 7,
+    components: { siteConfiguration: 0, phones: 3, socialLinks: 2, salonSettings: 0, holidays: 2 },
+    existingValuesPreserved: true,
+    noOverwriteProposed: true,
+  });
+});
+
+test("Preview never derives media visibility from public-only, private-only, mixed, or absent relationships", async () => {
+  const ids = ["media-public-only", "media-private-only", "media-mixed", "media-unreferenced"];
+  const backup = makeBackup({
+    [BACKUP_KEYS.media]: ids.map((id) => ({ id, url: `/api/media/${id}`, filename: "synthetic.jpg", altText: "synthetic", mimeType: "image/jpeg", uploadedAt: "2036-01-01T00:00:00.000Z", usedIn: [] })),
+    [BACKUP_KEYS.lookbook]: ids.slice(0, 1).concat(ids[2]).map((id, index) => ({ ...lookbook, id: `look-${index}`, imageMediaId: id })),
+    [BACKUP_KEYS.history]: [ids[1], ids[2]].map((id, index) => ({ id: `history-${index}`, customerId: customer.id, categoryId: category.id, date: "2036-01-01", jalaliDate: "1414/10/11", specialistName: "synthetic", serviceName: "synthetic", beforeMediaId: id })),
+  });
+  const report = await new BrowserBackupPreviewService(new FixtureRepository(), new FixtureAssets()).preview(backup);
+  assert.deepEqual(report.mediaPathAnalysis.mediaPolicyDiagnostics?.map(({ sourceRef, reasonCode, relationEvidence }) => ({ sourceRef, reasonCode, relationEvidence })), [
+    { sourceRef: "media-001", reasonCode: "public-relation-does-not-prove-ever-public", relationEvidence: ["public"] },
+    { sourceRef: "media-002", reasonCode: "private-relation-does-not-prove-never-public", relationEvidence: ["private"] },
+    { sourceRef: "media-003", reasonCode: "mixed-public-private-relations-no-safe-policy", relationEvidence: ["private", "public"] },
+    { sourceRef: "media-004", reasonCode: "no-exact-trusted-relation-no-safe-policy", relationEvidence: [] },
+  ]);
+  assert.equal(report.mediaPathAnalysis.visibilityChangesProposed, 0);
+  assert.doesNotMatch(JSON.stringify(report), /media-public-only|media-private-only|media-mixed|media-unreferenced|synthetic\.jpg/);
 });

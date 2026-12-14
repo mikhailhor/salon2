@@ -17,6 +17,13 @@ test("preview remains read-only and exposes an explicit confirmation-gated impor
   assert.match(component, /IMPORT \$\{importPlan\.backupSha256\.slice\(0, 12\)\}/);
   assert.match(component, /قابل درج/);
   assert.match(component, /پشتیبانی‌نشده/);
+  assert.match(component, /videoAssetDiagnostics/);
+  assert.match(component, /mediaPolicyDiagnostics/);
+  assert.match(component, /customerRoleDiagnostics/);
+  assert.match(component, /mappingDiagnostics/);
+  assert.match(component, /settingsImportabilityAssessment/);
+  assert.match(component, /ever-public|ever-public/i);
+  assert.match(component, /noOverwriteProposed/);
   assert.match(component, /هیچ عملیات واردسازی پیشنهاد نشده است|این Preview فقط خواندنی است/);
   assert.doesNotMatch(component, /localStorage\.(?:setItem|removeItem|clear)/);
   assert.match(component, /به هیچ سرویس ثالثی/);

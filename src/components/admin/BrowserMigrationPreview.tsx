@@ -7,7 +7,7 @@ const ENTITY_LABELS: Record<string, string> = {
   categories: "دسته‌بندی‌ها", specialists: "متخصصان", bookings: "رزروها", customers: "مشتریان",
   history: "سوابق خدمات", lookbook: "Lookbook", media: "رسانه‌ها", sections: "بخش‌های CMS",
   settings: "تنظیمات سایت", hero: "Hero سایت", notifications: "اعلان‌ها", audit: "گزارش فعالیت", services: "خدمات مستقل قدیمی",
-  cmsContent: "کلید ترکیبی CMS", cleanupMarker: "نشانگر boot migration",
+  cmsContent: "کلید ترکیبی CMS", cleanupMarker: "نشانگر boot migration", "legacy-services": "خدمات مستقل قدیمی", "compound-cms": "کلید ترکیبی CMS",
 };
 const REVIEW_LABELS: Record<string, string> = {
   categories: "دسته‌بندی‌های قدیمی", cmsContent: "محتوای ترکیبی CMS", "unknown-site-settings": "فیلدهای ناشناختهٔ تنظیمات",
@@ -42,7 +42,10 @@ type PreviewReport = {
   duplicateIdentifiers: Record<string, number>;
   customerIdentityConflicts: { count: number; automaticMergeProposed: boolean };
   passwordMigration: { eligibleCredentialRecordCount: number; plaintextValuesReturned: boolean; importPolicy: string };
-  mediaPathAnalysis: { applicationRelative: number; external: number; dataUrl: number; unsafe: number; checkedStatic: number; foundStatic: number; missingStatic: number; serverMediaReferences: number; externalNetworkRequestsMade: number };
+  mediaPathAnalysis: { applicationRelative: number; external: number; dataUrl: number; unsafe: number; checkedStatic: number; foundStatic: number; missingStatic: number; serverMediaReferences: number; externalNetworkRequestsMade: number; videoAssetDiagnostics?: Array<{ sourceRef: string; collection: string; field: string; status: string; reasonCode: string }>; mediaPolicyDiagnostics?: Array<{ sourceRef: string; reasonCode: string; relationEvidence: string[] }> };
+  customerRoleDiagnostics?: Array<{ sourceRef: string; reasonCode: string; safeMapping: string }>;
+  mappingDiagnostics?: Array<{ collection: string; sourceRef: string; reasonCode: string }>;
+  settingsImportabilityAssessment?: { comparisonConflictFieldCount: number; independentlyImportableCount: number; components: Record<string, number>; existingValuesPreserved: boolean; noOverwriteProposed: boolean };
   unknownFields: Record<string, string[]>;
   unknownLocalStorageKeyCount: number;
   references: { invalidReferenceCount: number; missingDependencyCount: number; invalidReferencesByField: Record<string, number> };
@@ -256,6 +259,7 @@ export default function BrowserMigrationPreview() {
               const unverified = fieldNamesFrom(entity.unverifiedFields);
               return details.length || unverified.length ? [<p key={key}>{ENTITY_LABELS[key] ?? key}: {details.length ? `اختلاف ${details.map((item) => `${item.ref} (${item.fields.join("، ")})`).join("؛ ")}` : "بدون اختلاف فیلدِ مقایسه‌شده"}{unverified.length ? `؛ غیرقابل‌تأیید: ${unverified.join("، ")}` : ""}</p>] : [];
             })}
+            {report.settingsImportabilityAssessment && <div className="rounded-lg bg-ink-3 p-3"><p>تنظیمات: {formatNumber(report.settingsImportabilityAssessment.comparisonConflictFieldCount)} فیلدِ مقایسه‌ای متفاوت است؛ این عدد با تعداد اقلام قابل‌درج مستقل یکی نیست.</p><p>اقلام مستقلِ قابل‌درجِ برآوردشده: {formatNumber(report.settingsImportabilityAssessment.independentlyImportableCount)}؛ اجزا: {Object.entries(report.settingsImportabilityAssessment.components).map(([name, count]) => `${name} ${formatNumber(count)}`).join(" · ")}.</p><p>مقادیر موجود حفظ می‌شوند؛ overwrite پیشنهاد نمی‌شود.</p></div>}
             {fieldNamesFrom(report.entities.settings?.fieldConflicts).length > 0 && <p>تنظیمات سایت: {fieldNamesFrom(report.entities.settings?.fieldConflicts).join("، ")}</p>}
             {fieldNamesFrom(report.entities.cmsContent?.hero).length > 0 && <p>Hero: {fieldNamesFrom(report.entities.cmsContent?.hero).join("، ")}</p>}
           </div>
@@ -267,12 +271,15 @@ export default function BrowserMigrationPreview() {
               <p>رکورد دارای رمز قدیمیِ غیرخالی: {formatNumber(report.passwordMigration.eligibleCredentialRecordCount)}؛ مقدار رمز در پاسخ: خیر.</p>
               <p>{report.passwordMigration.importPolicy}</p>
               <p>تلفن/ایمیل برای تطبیق صرفاً جهت کشف تعارض بررسی شده‌اند؛ مقادیرشان در گزارش نیست.</p>
+              {Boolean(report.customerRoleDiagnostics?.length) && <div><p>نقش‌های غیرقابل‌نگاشت (ارجاع بی‌نام):</p>{report.customerRoleDiagnostics?.map((item) => <p key={item.sourceRef} dir="ltr">{item.sourceRef} · {item.reasonCode} · safeMapping: {item.safeMapping}</p>)}<p>فقط مقدار دقیق «customer» یا نبود نقش در مجموعهٔ مشتریان پذیرفته می‌شود؛ «admin» به مشتری تنزل داده نمی‌شود.</p></div>}
             </div>
             <div className="rounded-xl border border-white/10 p-4 text-sm leading-7 text-mist">
               <h4 className="font-bold text-ivory">مسیر رسانه و فایل</h4>
               <p>مسیر نسبی: {formatNumber(report.mediaPathAnalysis.applicationRelative)}؛ فایل محلی پیدا‌شده: {formatNumber(report.mediaPathAnalysis.foundStatic)}؛ گم‌شده/حل‌نشده: {formatNumber(report.mediaPathAnalysis.missingStatic)}.</p>
               <p>URL خارجی (بدون درخواست شبکه): {formatNumber(report.mediaPathAnalysis.external)}؛ data URL: {formatNumber(report.mediaPathAnalysis.dataUrl)}؛ مسیر ناامن: {formatNumber(report.mediaPathAnalysis.unsafe)}.</p>
               <p>بررسی URL به معنی وجود بایت فایل در PostgreSQL نیست؛ هیچ فایل آپلود یا visibilityای تغییر داده نشده.</p>
+              {Boolean(report.mediaPathAnalysis.videoAssetDiagnostics?.length) && <div><p>تشخیص امن ارجاع ویدیو (بدون URL، نام فایل یا ID):</p>{report.mediaPathAnalysis.videoAssetDiagnostics?.map((item) => <p key={`${item.sourceRef}-${item.field}`} dir="ltr">{item.collection} / {item.sourceRef} / {item.field}: {item.reasonCode}</p>)}</div>}
+              {Boolean(report.mediaPathAnalysis.mediaPolicyDiagnostics?.length) && <div><p>visibility صریح رسانه موجود نیست؛ رابطه به‌تنهایی برای اثبات ever-public یا never-public کافی نیست، پس policy حدس زده یا تغییر داده نمی‌شود.</p>{report.mediaPathAnalysis.mediaPolicyDiagnostics?.map((item) => <p key={item.sourceRef} dir="ltr">{item.sourceRef}: {item.reasonCode}{item.relationEvidence.length ? ` (${item.relationEvidence.join("+")})` : ""}</p>)}</div>}
             </div>
           </div>
 
@@ -282,7 +289,8 @@ export default function BrowserMigrationPreview() {
             <p>مراجع نامعتبر/وابستگی‌های حل‌نشده: {formatNumber(report.references?.invalidReferenceCount ?? 0)}؛ کلیدهای LocalStorage حل‌نشده در فایل: {formatNumber(report.unknownLocalStorageKeyCount)}.</p>
             <p>فیلدهای ناشناخته: {formatNumber(Object.values(report.unknownFields).reduce((sum, fields) => sum + fields.length, 0))}؛ رکورد/مجموعه‌های هنوز غیرقابل‌نگاشت امن: {formatNumber(report.recordsCannotYetBeSafelyMapped.length)}.</p>
             {Object.entries(report.unknownFields).length > 0 && <ul className="mt-2 list-inside list-disc">{Object.entries(report.unknownFields).map(([entity, fields]) => <li key={entity}>{ENTITY_LABELS[entity] ?? entity}: {fields.join("، ")}</li>)}</ul>}
-            {report.recordsCannotYetBeSafelyMapped.length > 0 && <p className="mt-2">نیازمند بررسی: {report.recordsCannotYetBeSafelyMapped.map((key) => REVIEW_LABELS[key] ?? "نگاشت نامشخص").join("، ")}.</p>}
+            {report.recordsCannotYetBeSafelyMapped.length > 0 && <p className="mt-2">نیازمند بررسی: {report.recordsCannotYetBeSafelyMapped.map((key) => REVIEW_LABELS[key] ?? ENTITY_LABELS[key] ?? "نگاشت نامشخص").join("، ")}.</p>}
+            {Boolean(report.mappingDiagnostics?.length) && <div className="mt-2"><p>نگاشتِ حل‌نشده (مجموعه و ارجاع بی‌نام، بدون شناسه یا مقدار رکورد):</p>{report.mappingDiagnostics?.map((item) => <p key={`${item.collection}-${item.sourceRef}`} dir="ltr">{ENTITY_LABELS[item.collection] ?? item.collection} · {item.sourceRef} · {item.reasonCode}</p>)}</div>}
           </div>
 
           <p className="text-xs leading-6 text-mist">Preview به‌تنهایی هیچ تغییری نمی‌دهد. plan برای دسته‌بندی، خدمت قدیمی مستقل، مشتری بدون اعتبارنامه، متخصص و زمان‌بندی، رزرو، سابقه، Lookbook، رسانهٔ دارای بایت، CMS، تنظیمات، اعلان و audit نگاشت جدا دارد؛ هر ردیف فاقد رابطه یا فایل قابل‌تأیید در شمارندهٔ رد/تعارض/پشتیبانی‌نشده می‌ماند.</p>
