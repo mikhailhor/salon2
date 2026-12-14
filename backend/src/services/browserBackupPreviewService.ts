@@ -829,6 +829,9 @@ export class BrowserBackupPreviewService {
     const mappingDiagnostics = unresolvedMappingDiagnostics(serviceRows, cms);
     const allowedServiceFields = new Set(["id", "name", "nameFa", "nameEn", "categoryId", "price", "durationMinutes"]);
     const seenServiceIds = new Set<string>();
+    const sourceServiceIdCounts = new Map<string, number>();
+    for (const row of serviceRows) if (typeof row.id === "string") sourceServiceIdCounts.set(row.id, (sourceServiceIdCounts.get(row.id) ?? 0) + 1);
+    const duplicateServiceIds = new Set([...sourceServiceIdCounts].filter(([, count]) => count > 1).map(([id]) => id));
     const existingServiceIds = new Set(snapshot.legacyServiceIds ?? []);
     const serviceStatusCounts = { importable: 0, conflicting: 0, skipped: 0 };
     for (const row of serviceRows) {
@@ -839,7 +842,7 @@ export class BrowserBackupPreviewService {
         && ["price", "durationMinutes"].every((key) => row[key] == null || Number.isSafeInteger(row[key]))
         && (row.categoryId == null || typeof row.categoryId === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(row.categoryId) && (records.categories.some((category) => category.id === row.categoryId) || snapshot.categoryReferenceIds.includes(row.categoryId)));
       if (!valid) serviceStatusCounts.skipped++;
-      else if (existingServiceIds.has(id) || seenServiceIds.has(id)) serviceStatusCounts.conflicting++;
+      else if (existingServiceIds.has(id) || duplicateServiceIds.has(id) || seenServiceIds.has(id)) serviceStatusCounts.conflicting++;
       else serviceStatusCounts.importable++;
       if (typeof id === "string") seenServiceIds.add(id);
     }

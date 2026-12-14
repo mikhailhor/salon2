@@ -471,11 +471,13 @@ test("Preview classifies LegacyService rows using the planner contract and keeps
     { id: "synthetic-valid-service", name: "synthetic service", categoryId: category.id, price: 123 },
     { id: "synthetic-existing-service", name: "existing" },
     { id: "synthetic-existing-service", name: "duplicate" },
+    { id: "synthetic-duplicate-source", name: "first duplicate" },
+    { id: "synthetic-duplicate-source", name: "second duplicate" },
     { id: "synthetic-invalid-service", name: "invalid", price: "not-a-number" },
   ] });
   const report = await new BrowserBackupPreviewService(new FixtureRepository(makeSnapshot({ legacyServiceIds: ["synthetic-existing-service"] })), new FixtureAssets()).preview(backup);
   assert.equal(report.entities.services.comparisonStatusCounts.importable, 1);
-  assert.equal(report.entities.services.comparisonStatusCounts.conflicting, 2);
+  assert.equal(report.entities.services.comparisonStatusCounts.conflicting, 4);
   assert.equal(report.entities.services.comparisonStatusCounts.skipped, 1);
   assert.equal(report.entities.services.recordsNotSafelyMapped, 1);
   assert.equal(report.entities.services.mapping, "LegacyService records are imported separately from bookable ServiceCategory records.");
