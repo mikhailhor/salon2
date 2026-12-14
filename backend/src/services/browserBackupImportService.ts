@@ -51,6 +51,11 @@ function isLocalPublicPath(value: unknown): value is string {
 function staticMediaId(path: string, sha256: string): string {
   return `public-${createHash("sha256").update(`${path}\n${sha256}`).digest("hex").slice(0, 40)}`;
 }
+function staticReferenceKey(path: string): string {
+  let decoded = path;
+  try { decoded = decodeURIComponent(path); } catch { return path; }
+  return decoded.startsWith("/") ? decoded.slice(1) : decoded.startsWith("./") ? decoded.slice(2) : decoded;
+}
 function publicAssetKindMatches(field: string, mimeType: string): boolean {
   const expectsVideo = field === "videoUrl" || field === "video";
   return expectsVideo ? mimeType.startsWith("video/") : mimeType.startsWith("image/");
@@ -325,7 +330,26 @@ export class BrowserBackupImportService {
     }
     byEntity.lookbook.importable = candidates.lookbook.length;
 
+    const staticReadCache = new Map<string, Promise<ResolvedPublicAsset | null>>();
+    const staticBudgetRejected = new Set<string>();
+    const privateStaticSourcePaths = new Set<string>();
+    let staticBytesPlanned = 0;
+    const readStaticOnce = (path: string) => {
+      const cacheKey = staticReferenceKey(path);
+      let pending = staticReadCache.get(cacheKey);
+      if (!pending) {
+        pending = this.staticAssets.read(path).then((asset) => {
+          if (!asset) return null;
+          if (staticBytesPlanned + asset.byteSize > MAX_PLAN_STATIC_BYTES) { staticBudgetRejected.add(cacheKey); return null; }
+          staticBytesPlanned += asset.byteSize;
+          return asset;
+        });
+        staticReadCache.set(cacheKey, pending);
+      }
+      return pending;
+    };
     const mediaRows = arrays.media, mediaDelegate = (this.prisma as any).mediaAsset;
+    for (const row of mediaRows) if (isLocalPublicPath(row.url) && (row.isPublic === false || row.everPublic === false)) privateStaticSourcePaths.add(staticReferenceKey(row.url));
     const mediaDatabaseIds = new Set<string>();
     candidates.media = [];
     if (mediaRows.length && (!this.mediaStorage || !mediaDelegate)) byEntity.media.unsupported += mediaRows.length;
@@ -341,8 +365,11 @@ export class BrowserBackupImportService {
         let decoded = parseDataUrl(row.url);
         let localAsset: ResolvedPublicAsset | null = null;
         if (!decoded && isLocalPublicPath(row.url)) {
-          localAsset = await this.staticAssets.read(row.url);
-          if (localAsset && typeof row.isPublic === "boolean" && typeof row.everPublic === "boolean" && row.isPublic === true && row.everPublic === true) decoded = { bytes: localAsset.bytes, mimeType: localAsset.mimeType };
+          // Explicit private flags block path-only public entity promotion and avoid reading the bytes.
+          if (row.isPublic !== false && row.everPublic !== false) {
+            localAsset = await readStaticOnce(row.url);
+            if (localAsset && row.isPublic === true && row.everPublic === true) decoded = { bytes: localAsset.bytes, mimeType: localAsset.mimeType };
+          }
         }
         if (!validId(row.id) || Object.keys(row).some((key) => !allowed.has(key)) || !safeText(row.filename || localAsset?.filename, 180) || !safeText(row.altText ?? "", 500) || row.uploadedAt != null && !strictDateTime(row.uploadedAt) || !Array.isArray(row.usedIn ?? []) || (row.usedIn ?? []).some((item: unknown) => !safeText(item, 1000)) || row.sizeLabel != null && !safeText(row.sizeLabel, 1000) || typeof row.isPublic !== "boolean" || typeof row.everPublic !== "boolean" || row.isPublic && !row.everPublic || !decoded || row.mimeType != null && decoded.mimeType !== row.mimeType || decoded.bytes.length > MAX_MEDIA_BYTES || !verifyMediaSignature(decoded.bytes, decoded.mimeType)) { byEntity.media.unsupported++; continue; }
         if (localAsset && (row.isPublic !== true || row.everPublic !== true)) { byEntity.media.unsupported++; continue; }
@@ -544,27 +571,11 @@ export class BrowserBackupImportService {
     for (const entity of ["history", "lookbook", "sections", "hero"] as const) for (const row of candidates[entity] ?? []) entityRows.push({ entity, row });
     const importedMedia = new Map<string, Row>((candidates.media ?? []).map((row) => [row.id, row]));
     const localSourceMedia = new Map<string, Row>();
-    for (const row of candidates.media ?? []) if (typeof row.__sourcePath === "string") localSourceMedia.set(row.__sourcePath, row);
+    for (const row of candidates.media ?? []) if (typeof row.__sourcePath === "string") localSourceMedia.set(staticReferenceKey(row.__sourcePath), row);
     const generatedStatic = new Map<string, Row>();
     const staticExistingCandidates: Row[] = [];
     const failedRows = new Map<string, Set<Row>>();
     const staticFailureReasons = new Map<Row, string>();
-    const staticReadCache = new Map<string, Promise<ResolvedPublicAsset | null>>();
-    const staticBudgetRejected = new Set<string>();
-    let staticBytesPlanned = 0;
-    const readStaticOnce = (path: string) => {
-      let pending = staticReadCache.get(path);
-      if (!pending) {
-        pending = this.staticAssets.read(path).then((asset) => {
-          if (!asset) return null;
-          if (staticBytesPlanned + asset.byteSize > MAX_PLAN_STATIC_BYTES) { staticBudgetRejected.add(path); return null; }
-          staticBytesPlanned += asset.byteSize;
-          return asset;
-        });
-        staticReadCache.set(path, pending);
-      }
-      return pending;
-    };
     for (const { entity, row } of entityRows) {
       let failed = false;
       let failureReason = "media-reference-or-policy-invalid";
@@ -576,12 +587,14 @@ export class BrowserBackupImportService {
         if (url != null && url !== "" && isLocalPublicPath(url)) {
           // A public-directory file is intrinsically public. It can only serve Lookbook/CMS/Hero, never private history.
           if (visibility !== "public") { failureReason = "public-static-file-not-private-history-media"; failed = true; break; }
+          const staticPathKey = staticReferenceKey(url);
+          if (privateStaticSourcePaths.has(staticPathKey)) { failureReason = "static-source-media-explicitly-private"; failed = true; break; }
           const asset = await readStaticOnce(url);
-          if (!asset) { failureReason = staticBudgetRejected.has(url) ? "static-plan-total-byte-budget-exceeded" : "public-file-missing-invalid-or-too-large"; failed = true; break; }
+          if (!asset) { failureReason = staticBudgetRejected.has(staticPathKey) ? "static-plan-total-byte-budget-exceeded" : "public-file-missing-invalid-or-too-large"; failed = true; break; }
           if (!publicAssetKindMatches(urlKey, asset.mimeType)) { failureReason = "file-signature-does-not-match-media-field"; failed = true; break; }
           if (!this.mediaStorage || !mediaDelegate) { failureReason = "persistent-media-storage-unavailable"; failed = true; break; }
-          const sourceMedia = localSourceMedia.get(url);
-          const expectedId = sourceMedia?.id ?? staticMediaId(url, asset.sha256);
+          const sourceMedia = localSourceMedia.get(staticPathKey);
+          const expectedId = sourceMedia?.id ?? staticMediaId(staticPathKey, asset.sha256);
           if (id && id !== expectedId) { failureReason = "static-file-media-id-mismatch"; failed = true; break; }
           id = expectedId;
           const explicitImported = importedMedia.get(id);
@@ -600,7 +613,7 @@ export class BrowserBackupImportService {
               if (sourceMedia.__sha256 !== asset.sha256 || sourceMedia.__mimeType !== asset.mimeType || sourceMedia.isPublic !== true || sourceMedia.everPublic !== true) { failureReason = "static-file-source-media-content-or-policy-mismatch"; failed = true; break; }
               generatedStatic.set(id, sourceMedia);
             } else {
-              const generatedRow: Row = { id, filename: asset.filename, altText: "", mimeType: asset.mimeType, uploadedAt: parsed.backup.metadata.exportedAt, usedIn: [], isPublic: true, everPublic: true, __bytes: asset.bytes, __mimeType: asset.mimeType, __sha256: asset.sha256, __sourcePath: url, __staticAsset: true };
+              const generatedRow: Row = { id, filename: asset.filename, altText: "", mimeType: asset.mimeType, uploadedAt: parsed.backup.metadata.exportedAt, usedIn: [], isPublic: true, everPublic: true, __bytes: asset.bytes, __mimeType: asset.mimeType, __sha256: asset.sha256, __sourcePath: staticPathKey, __staticAsset: true };
               generatedStatic.set(id, generatedRow);
               staticExistingCandidates.push(generatedRow);
             }
@@ -716,7 +729,8 @@ export class BrowserBackupImportService {
           else if (typeof row.url === "string" && (/^https?:\/\//i.test(row.url) || row.url.startsWith("//"))) { status = "unsupported"; reasonCode = "external-url-not-fetched"; fields = ["url"]; }
           else if (typeof row.isPublic !== "boolean" || typeof row.everPublic !== "boolean") { status = "unsupported"; reasonCode = "media-visibility-not-explicit"; fields = ["isPublic", "everPublic"]; }
           else if (row.isPublic && !row.everPublic) { status = "unsupported"; reasonCode = "public-media-must-be-ever-public"; fields = ["isPublic", "everPublic"]; }
-          else if (isLocalPublicPath(row.url)) { status = "unsupported"; reasonCode = staticBudgetRejected.has(row.url) ? "static-plan-total-byte-budget-exceeded" : "public-static-media-not-resolved-or-incompatible"; fields = ["url"]; }
+          else if (isLocalPublicPath(row.url) && (row.isPublic === false || row.everPublic === false)) { status = "unsupported"; reasonCode = "static-source-media-explicitly-private"; fields = ["url", "isPublic", "everPublic"]; }
+          else if (isLocalPublicPath(row.url)) { status = "unsupported"; reasonCode = staticBudgetRejected.has(staticReferenceKey(row.url)) ? "static-plan-total-byte-budget-exceeded" : "public-static-media-not-resolved-or-incompatible"; fields = ["url"]; }
           else if (typeof row.url === "string" && row.url.startsWith("data:")) {
             const decoded = parseDataUrl(row.url);
             if (!decoded) { status = "unsupported"; reasonCode = "data-url-malformed-or-mime-signature-invalid"; fields = ["url"]; }

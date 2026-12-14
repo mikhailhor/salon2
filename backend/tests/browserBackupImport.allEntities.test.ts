@@ -198,6 +198,89 @@ test("85 Lookbook rows and CMS records receive independent anonymized diagnostic
   await assert.rejects(() => readdir(storageRoot), { code: "ENOENT" }, "Plan may read files but must not persist them");
 });
 
+test("static media byte budget is shared across media rows and Lookbook paths with one cached read per path", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "salon-static-plan-budget-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { backup } = fixture();
+  for (const [key, value] of Object.entries({
+    [BACKUP_KEYS.services]: [], [BACKUP_KEYS.specialists]: [], [BACKUP_KEYS.customers]: [], [BACKUP_KEYS.bookings]: [],
+    [BACKUP_KEYS.history]: [], [BACKUP_KEYS.sections]: [], [BACKUP_KEYS.settings]: {}, [BACKUP_KEYS.notifications]: [], [BACKUP_KEYS.audit]: [],
+  })) resealStorageValue(backup, key, value);
+  const bytes = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+  const mimeType = "image/jpeg";
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const declaredSizes = new Map([["/assets/a.jpg", 96 * 1024 * 1024], ["/assets/over-budget.jpg", 40 * 1024 * 1024], ["/assets/within-budget.jpg", 20 * 1024 * 1024]]);
+  const readCounts = new Map<string, number>();
+  const virtualResolver = { read: async (reference: unknown) => {
+    const path = String(reference);
+    readCounts.set(path, (readCounts.get(path) ?? 0) + 1);
+    const byteSize = declaredSizes.get(path);
+    return byteSize ? { bytes, mimeType, byteSize, sha256, filename: path.split("/").at(-1)! } : null;
+  } };
+  resealStorageValue(backup, BACKUP_KEYS.media, [{
+    id: "media-static-a", url: "/assets/a.jpg", filename: "a.jpg", altText: "synthetic", mimeType,
+    uploadedAt: "2036-01-01T00:00:00.000Z", usedIn: [], sizeLabel: "virtual", isPublic: true, everPublic: true,
+  }]);
+  resealStorageValue(backup, BACKUP_KEYS.lookbook, [
+    { id: "lookbook-static-a", titleFa: "A", categoryId: "cat-impl", mediaType: "single", image: "/assets/a.jpg", order: 1 },
+    { id: "lookbook-static-over", titleFa: "Over", categoryId: "cat-impl", mediaType: "single", image: "/assets/over-budget.jpg", order: 2 },
+    { id: "lookbook-static-within", titleFa: "Within", categoryId: "cat-impl", mediaType: "single", image: "/assets/within-budget.jpg", order: 3 },
+  ]);
+  resealStorageValue(backup, BACKUP_KEYS.cmsContent, {});
+
+  const { prisma } = fakeImportPrisma();
+  const plan = await new BrowserBackupImportService(prisma, undefined, new LocalMediaStorageService(join(root, "media")), virtualResolver).createPlan(backup, "admin-synthetic");
+  assert.equal(plan.byEntity.media.importable, 2, "source static media and a later in-budget Lookbook asset should remain candidates");
+  assert.equal(plan.byEntity.lookbook.importable, 2);
+  assert.equal(plan.byEntity.lookbook.unsupported, 1);
+  assert.equal(plan.review.records.find((record: any) => record.sourceRef === "lookbook-0002")?.reasonCode, "static-plan-total-byte-budget-exceeded");
+  assert.deepEqual([...readCounts.entries()].sort(), [["/assets/a.jpg", 1], ["/assets/over-budget.jpg", 1], ["/assets/within-budget.jpg", 1]]);
+});
+
+test("explicitly private static media cannot be promoted by a Lookbook path reference", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "salon-private-static-reference-"));
+  const publicRoot = join(root, "public");
+  const storageRoot = join(root, "persistent-media");
+  await mkdir(join(publicRoot, "assets"), { recursive: true });
+  const imageBytes = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+  await writeFile(join(publicRoot, "assets", "private.jpg"), imageBytes);
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const { backup } = fixture();
+  for (const [key, value] of Object.entries({
+    [BACKUP_KEYS.services]: [], [BACKUP_KEYS.specialists]: [], [BACKUP_KEYS.customers]: [], [BACKUP_KEYS.bookings]: [],
+    [BACKUP_KEYS.history]: [], [BACKUP_KEYS.sections]: [], [BACKUP_KEYS.settings]: {}, [BACKUP_KEYS.notifications]: [], [BACKUP_KEYS.audit]: [],
+  })) resealStorageValue(backup, key, value);
+  resealStorageValue(backup, BACKUP_KEYS.media, [{
+    id: "private-static-source", url: "/assets/private.jpg", filename: "private.jpg", altText: "synthetic private asset",
+    mimeType: "image/jpeg", uploadedAt: "2036-01-01T00:00:00.000Z", usedIn: [], sizeLabel: "12 B", isPublic: false, everPublic: false,
+  }]);
+  resealStorageValue(backup, BACKUP_KEYS.lookbook, [{
+    id: "lookbook-private-static-ref", titleFa: "Synthetic private reference", titleEn: "Synthetic private reference", description: "synthetic",
+    categoryId: "cat-impl", subCategoryId: null, mediaType: "single", image: "/assets/private.jpg", featured: false, isActive: true, order: 1,
+  }]);
+  resealStorageValue(backup, BACKUP_KEYS.cmsContent, {});
+
+  const { prisma, db } = fakeImportPrisma();
+  const storage = new LocalMediaStorageService(storageRoot);
+  const resolver = new PublicStaticAssetResolver(publicRoot);
+  const readPaths: string[] = [];
+  const guardedResolver = { read: async (reference: unknown) => { readPaths.push(String(reference)); return resolver.read(reference); } };
+  const plan = await new BrowserBackupImportService(prisma, undefined, storage, guardedResolver).createPlan(backup, "admin-synthetic");
+
+  assert.equal(plan.byEntity.media.importable, 0);
+  assert.equal(plan.byEntity.media.unsupported, 1);
+  assert.equal(plan.byEntity.lookbook.importable, 0);
+  assert.equal(plan.byEntity.lookbook.unsupported, 1);
+  assert.equal(plan.review.records.find((record: any) => record.entity === "media")?.reasonCode, "static-source-media-explicitly-private");
+  assert.equal(plan.review.records.find((record: any) => record.entity === "lookbook")?.reasonCode, "static-source-media-explicitly-private");
+  assert.deepEqual(readPaths, [], "explicit false/false visibility blocks resolving the local bytes");
+  assert.equal(db.media.length, 0);
+  assert.equal(db.lookbook.length, 0);
+  assert.equal(db.imports.length, 0);
+  await assert.rejects(() => readdir(storageRoot), { code: "ENOENT" }, "planning must not persist media bytes");
+});
+
 test("public Lookbook, CMS, and Hero paths become exact public MediaAsset and MediaUsage links at commit", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "salon-static-commit-"));
   const publicRoot = join(root, "public");
