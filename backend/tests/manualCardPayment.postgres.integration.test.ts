@@ -114,11 +114,11 @@ test("PostgreSQL manual payment attempts are owner-scoped, private, audited and 
     return { user, cookie: (response.headers["set-cookie"] as string).split(";")[0], csrf: response.json().data.csrfToken };
   };
   const owner = await register(1), other = await register(2);
-  const booking = async (id: string, ownerId: string | null, name: string, phone: string, status: "pending" | "awaiting_payment" | "confirmed" | "cancelled" | "rejected" | "completed" | "no_show" = "pending") => {
+  const booking = async (id: string, ownerId: string | null, name: string, phone: string, status: "pending" | "awaiting_payment" | "confirmed" | "cancelled" | "rejected" | "completed" | "no_show" = "pending", paymentStatus: "unpaid" | "deposit_paid" | "paid" | "refunded" = "unpaid", depositAmountToman = 20_000) => {
     const row = await prisma.booking.create({ data: {
       id, categoryId, serviceId: categoryId, specialistId, date: new Date("2035-01-10T00:00:00.000Z"), jalaliDate: "1413/10/20",
       timeSlot: "10:00", startMinute: 600, durationMinutes: 60, status, totalPriceToman: 100_000,
-      depositAmountToman: 20_000, remainingToman: 80_000, paymentStatus: "unpaid", customerName: name, customerPhone: phone,
+      depositAmountToman, remainingToman: 100_000 - depositAmountToman, paymentStatus, customerName: name, customerPhone: phone,
       customerProfileId: ownerId,
     } });
     bookingIds.push(row.id);
@@ -143,10 +143,8 @@ test("PostgreSQL manual payment attempts are owner-scoped, private, audited and 
   const guestApprovalRaceBooking = await booking(`payment-booking-guest-approval-race-${suffix}`, null, "Guest approval race", "+10000000007");
   const guestCancellationRaceBooking = await booking(`payment-booking-guest-cancel-race-${suffix}`, null, "Guest cancellation race", "+10000000008");
   const ineligibleGuestBookings = await Promise.all((["cancelled", "rejected", "completed", "no_show"] as const).map((status, index) => booking(`payment-booking-reissue-${status}-${suffix}`, null, `Reissue ${status}`, `+1000000001${index}`, status)));
-  const paidGuestBooking = await booking(`payment-booking-reissue-paid-${suffix}`, null, "Reissue paid", "+10000000020");
-  const zeroDepositGuestBooking = await booking(`payment-booking-reissue-zero-${suffix}`, null, "Reissue zero", "+10000000021");
-  await prisma.booking.update({ where: { id: paidGuestBooking.id }, data: { paymentStatus: "deposit_paid" } });
-  await prisma.booking.update({ where: { id: zeroDepositGuestBooking.id }, data: { depositAmountToman: 0 } });
+  const paidGuestBooking = await booking(`payment-booking-reissue-paid-${suffix}`, null, "Reissue paid", "+10000000020", "pending", "deposit_paid");
+  const zeroDepositGuestBooking = await booking(`payment-booking-reissue-zero-${suffix}`, null, "Reissue zero", "+10000000021", "pending", "unpaid", 0);
 
   const publicCard = await app.inject({ method: "GET", url: "/api/payment-card" });
   assert.equal(publicCard.statusCode, 200);
