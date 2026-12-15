@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+const read = (path: string) => readFile(new URL(path, import.meta.url), "utf8");
+
+test("customer payment UI is authenticated, displays server-owned deposit values and keeps receipt viewing private", async () => {
+  const [dashboard, client, backend] = await Promise.all([
+    read("../src/components/customer/CustomerDashboard.tsx"),
+    read("../src/lib/customerAuthApi.ts"),
+    read("../backend/src/app.ts"),
+  ]);
+  assert.match(dashboard, /\/api\/customer\/payment-submissions/);
+  assert.match(dashboard, /formatToman\(booking\.depositAmountToman\)/);
+  assert.match(dashboard, /image\/jpeg,image\/png,image\/webp/);
+  assert.match(dashboard, /ارسال رسید فقط درخواست بررسی است/);
+  assert.match(dashboard, /\/api\/customer\/payment-submissions\/\$\{encodeURIComponent\(attempt\.id\)\}\/receipt/);
+  assert.match(client, /X-CSRF-Token/);
+  assert.match(backend, /preHandler: requireCustomerCsrf/);
+  assert.match(backend, /receiptForCustomer\(request\.params\.id, request\.customer!\.id\)/);
+});
+
+test("admin payment UI requires explicit activation and records manager review decisions without mixing booking status", async () => {
+  const [admin, service, backend, schema, migration] = await Promise.all([
+    read("../src/components/admin/AdminPanel.tsx"),
+    read("../backend/src/services/manualCardPaymentService.ts"),
+    read("../backend/src/app.ts"),
+    read("../backend/prisma/schema.prisma"),
+    read("../backend/prisma/migrations/20261219000000_manual_card_payments/migration.sql"),
+  ]);
+  assert.match(admin, /فعال‌سازی نمایش به مشتری/);
+  assert.match(admin, /تأیید بیعانه/);
+  assert.match(admin, /رد با ذکر دلیل/);
+  assert.match(admin, /\/api\/admin\/payment-submissions\/\$\{encodeURIComponent\(id\)\}\/review/);
+  assert.match(backend, /preHandler: requireAdminCsrf/);
+  assert.match(service, /paymentStatus: "deposit_paid"/);
+  assert.doesNotMatch(service, /status: "confirmed"/);
+  assert.match(service, /actorAdminId: adminId/);
+  assert.match(schema, /model PaymentCardSettings/);
+  assert.match(schema, /model PaymentSubmission/);
+  assert.match(migration, /ON DELETE RESTRICT/);
+  assert.doesNotMatch(migration, /INSERT INTO "PaymentCardSettings"/);
+});

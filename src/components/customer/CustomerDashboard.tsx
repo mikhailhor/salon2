@@ -9,6 +9,10 @@ import { getCustomerDossier } from "@/lib/customerDossier";
 import { listAdminCustomerBookings, listAdminCustomerHistory, listAdminCategories, listAdminSpecialists } from "@/lib/adminManagementApi";
 import type { Booking, ServiceCategory, Specialist } from "@/types";
 import { cn } from "@/utils/cn";
+import { customerAuthRequest } from "@/lib/customerAuthApi";
+
+type PaymentAttempt = { id: string; bookingId: string; depositAmountToman: number; status: "pending" | "approved" | "rejected"; reviewReason: string | null; submittedAt: string; receiptMimeType: string; };
+type CustomerPaymentData = { card: { accountName: string; cardNumber: string; bankName: string } | null; attempts: PaymentAttempt[]; eligibleBookings: { id: string; jalaliDate: string; timeSlot: string; depositAmountToman: number }[] };
 
 type DashboardTab = "overview" | "bookings" | "history" | "profile" | "payments";
 type ManagerDashboardData = { customerId: string; bookings: Booking[]; history: import("@/types").BeautyHistory[]; categories: ServiceCategory[]; specialists: Specialist[]; loading: boolean; error: string | null };
@@ -25,6 +29,13 @@ export default function CustomerDashboard({ onClose, managerCustomerId }: { onCl
   const [avatar, setAvatar] = useState("");
   const [managerData, setManagerData] = useState<ManagerDashboardData | null>(null);
   const [managerReloadKey, setManagerReloadKey] = useState(0);
+  const [paymentData, setPaymentData] = useState<CustomerPaymentData | null>(null);
+  const [paymentLoading, setPaymentLoading] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [paymentBusy, setPaymentBusy] = useState(false);
+  const [paymentFile, setPaymentFile] = useState<File | null>(null);
+  const [paymentBookingId, setPaymentBookingId] = useState("");
+  const [paymentReloadKey, setPaymentReloadKey] = useState(0);
 
   useEffect(() => {
     if (!managerMode || !managerCustomerId) {
@@ -47,6 +58,17 @@ export default function CustomerDashboard({ onClose, managerCustomerId }: { onCl
       });
     return () => { active = false; };
   }, [managerMode, managerCustomerId, isAdmin, selectedCustomer?.id, managerReloadKey]);
+
+  useEffect(() => {
+    if (managerMode || !canAccessCustomerDashboard(authUser)) { setPaymentData(null); return; }
+    let active = true;
+    setPaymentLoading(true); setPaymentError(null);
+    void customerAuthRequest<CustomerPaymentData>("/api/customer/payment-submissions")
+      .then((result) => { if (active) setPaymentData(result); })
+      .catch((error) => { if (active) setPaymentError(error instanceof Error ? error.message : "دریافت وضعیت پرداخت‌ها انجام نشد."); })
+      .finally(() => { if (active) setPaymentLoading(false); });
+    return () => { active = false; };
+  }, [managerMode, authUser?.id, paymentReloadKey]);
 
   const managerDataMatches = managerMode && managerData?.customerId === managerCustomerId;
   const managerLoading = managerMode && (!managerDataMatches || managerData?.loading === true);
@@ -83,6 +105,23 @@ export default function CustomerDashboard({ onClose, managerCustomerId }: { onCl
     : getCategoryById(booking.subCategoryId || booking.categoryId)?.nameFa || getCategoryById(booking.categoryId)?.nameFa || "—";
   const specialistNameOf = (booking: Booking) => (managerMode ? managerSpecialists : localSpecialists).find((specialist) => specialist.id === booking.specialistId)?.name || "";
   const retryManagerData = () => setManagerReloadKey((key) => key + 1);
+  const submitPaymentReceipt = async () => {
+    if (!paymentFile || !paymentBookingId || paymentBusy) return;
+    if (!(["image/jpeg", "image/png", "image/webp"].includes(paymentFile.type)) || paymentFile.size > 8 * 1024 * 1024) { setPaymentError("فقط تصویر JPEG، PNG یا WebP تا ۸ مگابایت پذیرفته می‌شود."); return; }
+    setPaymentBusy(true); setPaymentError(null);
+    try {
+      const encoded = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("خواندن فایل انجام نشد."));
+        reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
+        reader.readAsDataURL(paymentFile);
+      });
+      await customerAuthRequest("/api/customer/payment-submissions", { method: "POST", body: JSON.stringify({ bookingId: paymentBookingId, mimeType: paymentFile.type, contentBase64: encoded }) });
+      setPaymentFile(null); setPaymentBookingId("");
+      setPaymentReloadKey((key) => key + 1);
+    } catch (error) { setPaymentError(error instanceof Error ? error.message : "ارسال رسید انجام نشد."); }
+    finally { setPaymentBusy(false); }
+  };
 
   if (managerMode && !isAdmin) return <div role="alert" className="p-8 text-center text-ivory">دسترسی پنل مشتری در حالت مدیریت فقط برای مدیر مجاز است.</div>;
   if (!customer) return <div className="p-8 text-center text-ivory">{managerMode ? "مشتری انتخاب‌شده در دسترس نیست." : "لطفاً با حساب مشتری وارد شوید."}</div>;
@@ -255,6 +294,23 @@ export default function CustomerDashboard({ onClose, managerCustomerId }: { onCl
 
         {tab === "payments" && (
           <div className="mt-6 grid gap-3 sm:mt-8">
+            {!managerMode && <section className="rounded-2xl border border-champagne/20 bg-ink-2 p-4 sm:p-5">
+              <h4 className="font-bold text-ivory">کارت‌به‌کارت بیعانه</h4>
+              <p className="mt-1 text-xs leading-6 text-mist">ارسال رسید فقط درخواست بررسی است و پرداخت را تأیید نمی‌کند. تأیید نهایی با مدیر انجام می‌شود.</p>
+              {paymentLoading && <p role="status" className="mt-3 text-sm text-mist">در حال دریافت اطلاعات پرداخت…</p>}
+              {paymentError && <p role="alert" className="mt-3 rounded-xl bg-red-300/10 p-3 text-xs text-red-200">{paymentError} <button type="button" onClick={() => setPaymentReloadKey((key) => key + 1)} className="mr-2 underline">تلاش دوباره</button></p>}
+              {paymentData?.card && <div className="mt-3 rounded-xl bg-ink-3 p-4 text-sm"><p className="text-xs text-mist">مقصد انتقال ثبت‌شده توسط مدیریت</p><p className="mt-2 font-bold text-ivory">{paymentData.card.accountName} · {paymentData.card.bankName}</p><p dir="ltr" className="mt-1 select-all text-lg tracking-wider text-champagne">{paymentData.card.cardNumber}</p></div>}
+              {paymentData && !paymentData.card && <p className="mt-3 rounded-xl bg-ink-3 p-3 text-xs text-mist">اطلاعات کارت‌به‌کارت در حال حاضر توسط مدیریت فعال نشده است.</p>}
+              {paymentData?.eligibleBookings.map((booking) => <div key={booking.id} className="mt-3 flex flex-col gap-3 rounded-xl border border-white/10 bg-ink-3 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div><p className="text-sm font-bold text-ivory">رزرو {booking.jalaliDate} · {booking.timeSlot}</p><p className="mt-1 text-xs text-mist">بیعانهٔ محاسبه‌شده: <span className="font-bold text-champagne">{formatToman(booking.depositAmountToman)}</span></p></div>
+                <div className="flex flex-wrap items-center gap-2"><input aria-label="انتخاب تصویر رسید" type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => { setPaymentFile(event.target.files?.[0] || null); setPaymentBookingId(booking.id); }} className="max-w-[230px] text-xs text-mist file:ml-2 file:rounded-full file:border-0 file:bg-white/10 file:px-3 file:py-2 file:text-xs file:text-ivory" />
+                {paymentBookingId === booking.id && paymentFile && <button type="button" disabled={paymentBusy || !paymentData.card} onClick={() => void submitPaymentReceipt()} className="rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink disabled:opacity-50">{paymentBusy ? "در حال ارسال…" : "ارسال رسید"}</button>}</div>
+              </div>)}
+              {paymentData?.attempts.length ? <div className="mt-5"><h5 className="text-sm font-bold text-ivory">درخواست‌ها و سوابق رسید</h5><div className="mt-2 grid gap-2">{paymentData.attempts.map((attempt) => <div key={attempt.id} className="flex flex-col gap-2 rounded-xl border border-white/5 bg-ink-3 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div><p className="text-xs text-ivory">{attempt.status === "pending" ? "در انتظار بررسی" : attempt.status === "approved" ? "بیعانه تأیید شد" : "رد شده"} · {new Date(attempt.submittedAt).toLocaleDateString("fa-IR")}</p>{attempt.reviewReason && <p className="mt-1 text-xs text-mist">دلیل مدیر: {attempt.reviewReason}</p>}</div>
+                <a href={`/api/customer/payment-submissions/${encodeURIComponent(attempt.id)}/receipt`} target="_blank" rel="noreferrer" className="text-xs text-champagne underline">مشاهده رسید خصوصی</a>
+              </div>)}</div></div> : paymentData && <p className="mt-4 text-xs text-mist">هنوز رسیدی ارسال نشده است.</p>}
+            </section>}
             {managerMode && managerLoading ? <p role="status" className="py-12 text-center text-sm text-mist">در حال دریافت وضعیت پرداخت‌ها…</p> : managerMode && managerError ? <div role="alert" className="rounded-2xl border border-red-300/20 bg-red-300/5 p-5 text-center text-sm text-red-200"><p>اطلاعات پرداخت از سامانه مدیریت دریافت نشد.</p><button type="button" onClick={retryManagerData} className="mt-3 rounded-full border border-red-200/20 px-4 py-2 text-xs font-bold">تلاش دوباره</button></div> : <>
               {myBookings.map((b) => (
                 <div key={b.id} className="flex flex-col justify-between gap-3 rounded-2xl border border-white/10 bg-ink-2 p-4 sm:flex-row sm:items-center">

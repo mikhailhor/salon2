@@ -26,6 +26,8 @@ export interface PrismaClientLike {
   specialistDayOff: PrismaDelegate;
   holiday: PrismaDelegate;
   salonSettings: PrismaDelegate;
+  paymentCardSettings: PrismaDelegate;
+  paymentSubmission: PrismaDelegate;
   booking: PrismaDelegate;
   adminAccount: PrismaDelegate;
   adminSession: PrismaDelegate;
