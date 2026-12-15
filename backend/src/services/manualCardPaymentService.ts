@@ -167,7 +167,7 @@ export class ManualCardPaymentService {
         const row = await tx.paymentSubmission.create({ data: { bookingId, customerProfileId: customerId, depositAmountToman: booking.depositAmountToman, receiptStorageKey: stored.storageKey, receiptMimeType: mimeType, receiptByteSize: stored.byteSize, receiptSha256: stored.sha256 } });
         await tx.activityLog.create({ data: { actorType: "customer", actorCustomerId: customerId, action: "submit", entity: "paymentSubmission", entityId: row.id } });
         return dto(row);
-      }, { isolationLevel: "Serializable" });
+      });
     } catch (error) {
       await this.storage.remove(stored.storageKey).catch(() => undefined);
       if (isSerializationConflict(error)) throw new ApiError(409, "PAYMENT_REVIEW_PENDING", "A conflicting payment submission was processed; refresh and try again");
@@ -214,7 +214,7 @@ export class ManualCardPaymentService {
       if (changed.count !== 1) throw new ApiError(409, "PAYMENT_ALREADY_REVIEWED", "This payment submission has already been reviewed");
       await tx.activityLog.create({ data: { actorType: "admin", actorAdminId: adminId, action: decision, entity: "paymentSubmission", entityId: submissionId, detail: note || null } });
       return { id: submissionId, status: decision, reviewReason: note || null, reviewedAt: new Date().toISOString() };
-      }, { isolationLevel: "Serializable" });
+      });
     } catch (error) {
       if (isSerializationConflict(error)) throw new ApiError(409, "PAYMENT_ALREADY_REVIEWED", "This payment submission was reviewed concurrently");
       throw error;
