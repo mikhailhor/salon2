@@ -235,6 +235,12 @@ export default function NewBookingModal() {
                     ? " — همکاران ما به زودی تماس می‌گیرند."
                     : ""}
               </p>
+              {createdBooking?.guestPaymentLinkStatus === "unavailable" && createdBooking.depositAmountToman > 0 && (
+                <div role="alert" className="mt-5 rounded-xl border border-amber-300/30 bg-amber-300/10 p-4 text-right">
+                  <p className="text-sm font-bold text-amber-100">رزرو ثبت شده، اما لینک پرداخت صادر نشد.</p>
+                  <p className="mt-1 text-xs leading-6 text-ivory-2/80">رزرو شما حفظ شده است و مبلغی از آن حذف یا تغییر نکرده. برای دریافت لینک امن جایگزین، با سالن تماس بگیرید و تاریخ و ساعت رزرو را اعلام کنید.</p>
+                </div>
+              )}
               {createdBooking?.guestPaymentUrl && createdBooking.depositAmountToman > 0 && (
                 <div className="mt-5 rounded-xl border border-champagne/20 bg-ink/40 p-4 text-right">
                   <p className="text-sm font-bold text-champagne">لینک امن پرداخت مهمان</p>

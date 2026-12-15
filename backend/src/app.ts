@@ -473,6 +473,14 @@ export function buildApp(service: SalonService, options: {
     app.get("/api/admin/payment-card", { preHandler: [noStoreBefore, requireAdmin] }, async (_request, reply) => { noStore(reply); return { data: await data.manualPayments.getCardSettings() }; });
     app.put("/api/admin/payment-card", { schema: { body: paymentCardSchema }, preHandler: [noStoreBefore, requireAdminCsrf] }, async (request, reply) => { const result = await data.manualPayments.saveCardSettings(request.body, request.admin!.id); noStore(reply); return { data: result }; });
     app.get("/api/admin/payment-submissions", { schema: { querystring: paymentStatusQuerySchema }, preHandler: [noStoreBefore, requireAdmin] }, async (request, reply) => { noStore(reply); return { data: await data.manualPayments.listAdmin((request.query as any).status) }; });
+    app.post<{ Params: { id: string } }>("/api/admin/bookings/:id/guest-payment-link/reissue", { schema: { params: idParamsSchema }, preHandler: [noStoreBefore, requireAdminCsrf] }, async (request, reply) => {
+      const trustedOrigin = [...normalizeAllowedOrigins(options.allowedCustomerOrigins ?? [])][0];
+      if (!trustedOrigin) throw new ApiError(503, "GUEST_PAYMENT_ORIGIN_UNAVAILABLE", "Guest payment links are not configured");
+      const access = await data.manualPayments.reissueGuestAccess(request.params.id, request.admin!.id);
+      const guestPaymentUrl = `${trustedOrigin}/#guest-payment/${access.token}`;
+      noStore(reply);
+      return { data: { bookingId: request.params.id, guestPaymentUrl, expiresAt: access.expiresAt } };
+    });
     app.post<{ Params: { id: string }; Body: { decision: "approved" | "rejected"; reason: string } }>("/api/admin/payment-submissions/:id/review", { schema: { params: idParamsSchema, body: paymentReviewSchema }, preHandler: [noStoreBefore, requireAdminCsrf] }, async (request, reply) => { const result = await data.manualPayments.review(request.params.id, request.admin!.id, request.body.decision, request.body.reason); noStore(reply); return { data: result }; });
     app.get<{ Params: { id: string } }>("/api/admin/payment-submissions/:id/receipt", { schema: { params: idParamsSchema }, preHandler: [noStoreBefore, requireAdmin] }, async (request, reply) => { const file = await data.manualPayments.receiptForAdmin(request.params.id); noStore(reply); reply.type(file.receiptMimeType).header("X-Content-Type-Options", "nosniff").header("Content-Security-Policy", "default-src 'none'; sandbox").header("Content-Length", Number(file.receiptByteSize)); return reply.send(file.bytes); });
     app.get("/api/admin/site-configuration", { preHandler: requireAdmin }, async (_request, reply) => { noStore(reply); return { data: await data.getPublicCms() }; });
@@ -645,13 +653,19 @@ export function buildApp(service: SalonService, options: {
     } : undefined);
     if (options.customerAuth) reply.header("Cache-Control", "no-store");
     if (!request.customer && options.persistentData && booking.depositAmountToman > 0) {
-      const access = await options.persistentData.manualPayments.createGuestAccess(booking.id);
-      const requestOrigin = request.headers.origin;
-      const allowedPaymentOrigins = normalizeAllowedOrigins(options.allowedCustomerOrigins ?? []);
-      const trustedOrigin = requestOrigin && allowedPaymentOrigins.has(requestOrigin) ? requestOrigin : null;
-      const guestPaymentUrl = `${trustedOrigin ? `${trustedOrigin}/` : ""}#guest-payment/${access.token}`;
-      reply.header("Cache-Control", "no-store");
-      return reply.status(201).send({ data: { ...booking, guestPaymentUrl, guestPaymentExpiresAt: access.expiresAt } });
+      try {
+        const access = await options.persistentData.manualPayments.createGuestAccess(booking.id);
+        const requestOrigin = request.headers.origin;
+        const allowedPaymentOrigins = normalizeAllowedOrigins(options.allowedCustomerOrigins ?? []);
+        const trustedOrigin = requestOrigin && allowedPaymentOrigins.has(requestOrigin) ? requestOrigin : null;
+        const guestPaymentUrl = `${trustedOrigin ? `${trustedOrigin}/` : ""}#guest-payment/${access.token}`;
+        reply.header("Cache-Control", "no-store");
+        return reply.status(201).send({ data: { ...booking, guestPaymentUrl, guestPaymentExpiresAt: access.expiresAt, guestPaymentLinkStatus: "issued" } });
+      } catch {
+        // Booking creation has already committed; expose a recoverable state without leaking internals.
+        reply.header("Cache-Control", "no-store");
+        return reply.status(201).send({ data: { ...booking, guestPaymentLinkStatus: "unavailable" } });
+      }
     }
     return reply.status(201).send({ data: booking });
   });

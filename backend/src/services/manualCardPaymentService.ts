@@ -183,13 +183,39 @@ export class ManualCardPaymentService {
   }
 
   async createGuestAccess(bookingId: string) {
-    const booking = await this.prisma.booking.findUnique({ where: { id: bookingId }, select: { id: true, customerProfileId: true, status: true, paymentStatus: true, depositAmountToman: true } });
-    if (!booking || booking.customerProfileId || booking.depositAmountToman <= 0 || booking.paymentStatus !== "unpaid" || !DEPOSIT_ELIGIBLE_BOOKING_STATUSES.includes(booking.status)) {
-      throw new ApiError(409, "GUEST_PAYMENT_NOT_AVAILABLE", "Guest payment access cannot be created for this reservation");
-    }
     const token = randomBytes(32).toString("base64url");
     const expiresAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
-    await this.prisma.guestPaymentAccess.create({ data: { bookingId, tokenHash: this.guestTokenHash(token), expiresAt } });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Booking" WHERE "id" = ${bookingId} FOR UPDATE`;
+      const booking = await tx.booking.findUnique({ where: { id: bookingId }, select: { id: true, customerProfileId: true, status: true, paymentStatus: true, depositAmountToman: true } });
+      if (!booking || booking.customerProfileId || booking.depositAmountToman <= 0 || booking.paymentStatus !== "unpaid" || !DEPOSIT_ELIGIBLE_BOOKING_STATUSES.includes(booking.status)) {
+        throw new ApiError(409, "GUEST_PAYMENT_NOT_AVAILABLE", "Guest payment access cannot be created for this reservation");
+      }
+      await tx.guestPaymentAccess.create({ data: { bookingId, tokenHash: this.guestTokenHash(token), expiresAt } });
+    });
+    return { token, expiresAt: expiresAt.toISOString() };
+  }
+
+  async reissueGuestAccess(bookingId: string, adminId: string) {
+    if (!idPattern.test(bookingId)) throw new ApiError(400, "INVALID_BOOKING_ID", "Booking id is invalid");
+    const token = randomBytes(32).toString("base64url");
+    const tokenHash = this.guestTokenHash(token);
+    const expiresAt = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Booking" WHERE "id" = ${bookingId} FOR UPDATE`;
+      const booking = await tx.booking.findUnique({ where: { id: bookingId }, select: { id: true, customerProfileId: true, status: true, paymentStatus: true, depositAmountToman: true } });
+      if (!booking) throw new ApiError(404, "BOOKING_NOT_FOUND", "Booking not found");
+      if (booking.customerProfileId !== null || booking.depositAmountToman <= 0 || booking.paymentStatus !== "unpaid" || !DEPOSIT_ELIGIBLE_BOOKING_STATUSES.includes(booking.status)) {
+        throw new ApiError(409, "GUEST_PAYMENT_NOT_AVAILABLE", "Guest payment access cannot be issued for this reservation");
+      }
+      const issuedAt = new Date();
+      const expiry = new Date(issuedAt.getTime() + 90 * 24 * 60 * 60 * 1000);
+      const existing = await tx.guestPaymentAccess.findUnique({ where: { bookingId }, select: { id: true } });
+      const access = existing
+        ? await tx.guestPaymentAccess.update({ where: { id: existing.id }, data: { tokenHash, expiresAt: expiry, revokedAt: null, attemptWindowStartedAt: null, attemptCount: 0 } })
+        : await tx.guestPaymentAccess.create({ data: { bookingId, tokenHash, expiresAt: expiry, revokedAt: null, attemptWindowStartedAt: null, attemptCount: 0 } });
+      await tx.activityLog.create({ data: { actorType: "admin", actorAdminId: adminId, action: "reissue", entity: "guestPaymentAccess", entityId: access.id, detail: null } });
+      return expiry;
+    });
     return { token, expiresAt: expiresAt.toISOString() };
   }
 

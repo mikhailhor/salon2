@@ -1,7 +1,14 @@
 import { useEffect, useState } from "react";
+import { GUEST_DEPOSIT_ELIGIBLE_BOOKING_STATUSES, guestCanUploadReceipt } from "@/lib/guestPaymentRules";
 
 const MAX_RECEIPT_BYTES = 8 * 1024 * 1024;
 const RECEIPT_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const PAYMENT_UNAVAILABLE_MESSAGES: Record<string, string> = {
+  cancelled: "این رزرو لغو شده است؛ ارسال رسید یا پرداخت بیعانه برای آن امکان‌پذیر نیست.",
+  rejected: "این رزرو رد شده است؛ پرداخت بیعانه برای آن امکان‌پذیر نیست.",
+  completed: "این رزرو تکمیل شده است؛ پرداخت بیعانه دیگر امکان‌پذیر نیست.",
+  no_show: "این رزرو به‌عنوان عدم مراجعه ثبت شده است؛ پرداخت بیعانه امکان‌پذیر نیست.",
+};
 type GuestPaymentData = {
   card: { accountName: string; bankName: string; cardNumber: string } | null;
   booking: { id: string; jalaliDate: string; timeSlot: string; status: string; paymentStatus: string; depositAmountToman: number };
@@ -69,6 +76,16 @@ export default function GuestPaymentPage({ token, onClose }: { token: string | n
       setReceiptUrl((previous) => { if (previous) URL.revokeObjectURL(previous); return nextUrl; });
     } catch (reason) { setError(reason instanceof Error ? reason.message : "دریافت رسید انجام نشد."); }
   };
+  const uploadUnavailableMessage = data
+    ? !GUEST_DEPOSIT_ELIGIBLE_BOOKING_STATUSES.includes(data.booking.status as (typeof GUEST_DEPOSIT_ELIGIBLE_BOOKING_STATUSES)[number])
+      ? PAYMENT_UNAVAILABLE_MESSAGES[data.booking.status] || "وضعیت این رزرو برای پرداخت بیعانه مجاز نیست."
+      : data.booking.paymentStatus !== "unpaid"
+        ? "وضعیت پرداخت این رزرو تغییر کرده است؛ ارسال رسید جدید امکان‌پذیر نیست."
+        : data.attempts.some((attempt) => attempt.status === "pending")
+          ? "رسید شما در انتظار بررسی مدیر است؛ تا پایان بررسی رسید دیگری ارسال نکنید."
+          : !data.card
+            ? "روش پرداخت کارت‌به‌کارت فعال نیست؛ در حال حاضر نمی‌توان رسید فرستاد."
+            : "" : "";
 
   return <main dir="rtl" className="min-h-screen bg-ink px-4 py-10 text-ivory sm:px-8">
     <div className="mx-auto max-w-2xl rounded-2xl border border-white/10 bg-ink-2 p-5 shadow-2xl sm:p-8">
@@ -86,11 +103,12 @@ export default function GuestPaymentPage({ token, onClose }: { token: string | n
           <h2 className="font-bold">کارت مقصد</h2>
           {data.card ? <div className="mt-2 space-y-1 text-sm"><p>{data.card.accountName} · {data.card.bankName}</p><p dir="ltr" className="text-lg tracking-widest text-champagne">{data.card.cardNumber.replace(/(.{4})/g, "$1 ").trim()}</p></div> : <p className="mt-2 text-sm text-mist">روش پرداخت کارت‌به‌کارت در حال حاضر فعال نیست.</p>}
         </section>
-        {data.booking.paymentStatus === "unpaid" && data.booking.status !== "cancelled" && data.card && !data.attempts.some((attempt) => attempt.status === "pending") && <label className="mt-5 flex cursor-pointer flex-col items-center rounded-xl border border-dashed border-white/20 p-5 text-center hover:border-champagne/50">
+        {guestCanUploadReceipt({ bookingStatus: data.booking.status, paymentStatus: data.booking.paymentStatus, cardAvailable: Boolean(data.card), hasPendingReceipt: data.attempts.some((attempt) => attempt.status === "pending") }) && <label className="mt-5 flex cursor-pointer flex-col items-center rounded-xl border border-dashed border-white/20 p-5 text-center hover:border-champagne/50">
           <span className="font-bold">ارسال تصویر رسید</span><span className="mt-1 text-xs text-mist">JPEG، PNG یا WebP · حداکثر ۸ مگابایت</span>
           <input className="mt-4 block max-w-full text-sm" type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={(event) => { void submit(event.target.files?.[0]); event.currentTarget.value = ""; }} />
           {busy && <span className="mt-2 text-sm text-champagne">در حال ثبت امن رسید…</span>}
         </label>}
+        {uploadUnavailableMessage && <p role="status" className="mt-4 rounded-lg bg-amber-300/10 p-3 text-sm leading-6 text-amber-100">{uploadUnavailableMessage}</p>}
         <section className="mt-6">
           <h2 className="font-bold">سوابق رسید</h2>
           {data.attempts.length === 0 ? <p className="mt-2 text-sm text-mist">هنوز رسیدی ارسال نشده است.</p> : <div className="mt-2 space-y-2">{data.attempts.map((attempt) => <article key={attempt.id} className="rounded-lg bg-ink p-3 text-sm">

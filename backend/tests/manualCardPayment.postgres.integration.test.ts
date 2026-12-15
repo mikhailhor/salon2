@@ -140,6 +140,13 @@ test("PostgreSQL manual payment attempts are owner-scoped, private, audited and 
   const guestRevokedBooking = await booking(`payment-booking-guest-revoked-${suffix}`, null, "Guest revoked", "+10000000004");
   const guestLimitBooking = await booking(`payment-booking-guest-limit-${suffix}`, null, "Guest rate limit", "+10000000005");
   const guestLinkBooking = await booking(`payment-booking-guest-link-${suffix}`, null, "Guest link delivery", "+10000000006");
+  const guestApprovalRaceBooking = await booking(`payment-booking-guest-approval-race-${suffix}`, null, "Guest approval race", "+10000000007");
+  const guestCancellationRaceBooking = await booking(`payment-booking-guest-cancel-race-${suffix}`, null, "Guest cancellation race", "+10000000008");
+  const ineligibleGuestBookings = await Promise.all((["cancelled", "rejected", "completed", "no_show"] as const).map((status, index) => booking(`payment-booking-reissue-${status}-${suffix}`, null, `Reissue ${status}`, `+1000000001${index}`, status)));
+  const paidGuestBooking = await booking(`payment-booking-reissue-paid-${suffix}`, null, "Reissue paid", "+10000000020");
+  const zeroDepositGuestBooking = await booking(`payment-booking-reissue-zero-${suffix}`, null, "Reissue zero", "+10000000021");
+  await prisma.booking.update({ where: { id: paidGuestBooking.id }, data: { paymentStatus: "deposit_paid" } });
+  await prisma.booking.update({ where: { id: zeroDepositGuestBooking.id }, data: { depositAmountToman: 0 } });
 
   const publicCard = await app.inject({ method: "GET", url: "/api/payment-card" });
   assert.equal(publicCard.statusCode, 200);
@@ -189,6 +196,20 @@ test("PostgreSQL manual payment attempts are owner-scoped, private, audited and 
   await prisma.paymentCardSettings.create({ data: { id: "primary", accountName: "CI Guest Payment", cardNumber: "1234567890123456", bankName: "CI Test Bank", isActive: true } });
 
   (persistentData as any).manualPayments = new ManualCardPaymentService(withAvailablePaymentMethod(prisma) as PrismaClientLike, storage);
+  const reissueUrl = (bookingId: string) => `/api/admin/bookings/${bookingId}/guest-payment-link/reissue`;
+  const managerReissueHeaders = { origin, cookie: adminCookie, "x-csrf-token": adminCsrf };
+  const unauthenticatedReissue = await app.inject({ method: "POST", url: reissueUrl(guestBooking.id), headers: { origin } });
+  assert.equal(unauthenticatedReissue.statusCode, 401, "guest link reissue requires an admin session");
+  const csrfDeniedReissue = await app.inject({ method: "POST", url: reissueUrl(guestBooking.id), headers: { origin, cookie: adminCookie } });
+  assert.equal(csrfDeniedReissue.statusCode, 403, "guest link reissue requires admin CSRF");
+  const originDeniedReissue = await app.inject({ method: "POST", url: reissueUrl(guestBooking.id), headers: { origin: "https://attacker.invalid", cookie: adminCookie, "x-csrf-token": adminCsrf } });
+  assert.equal(originDeniedReissue.statusCode, 403, "guest link reissue retains exact configured admin Origin enforcement");
+  const reissueLink = async (bookingId: string) => app!.inject({ method: "POST", url: reissueUrl(bookingId), headers: managerReissueHeaders });
+  assert.equal((await reissueLink(ownedBooking.id)).statusCode, 409, "manager cannot issue guest links for customer-owned bookings");
+  assert.equal((await reissueLink(paidGuestBooking.id)).statusCode, 409, "paid guest bookings cannot receive a link");
+  assert.equal((await reissueLink(zeroDepositGuestBooking.id)).statusCode, 409, "zero-deposit bookings cannot receive a link");
+  for (const ineligible of ineligibleGuestBookings) assert.equal((await reissueLink(ineligible.id)).statusCode, 409, `${ineligible.status} guest bookings cannot receive a link`);
+  assert.equal((await reissueLink(`missing-booking-${suffix}`)).statusCode, 404, "unknown booking IDs are rejected");
   const submitReceipt = async (targetBooking: typeof ownedBooking) => {
     const response = await app!.inject({ method: "POST", url: "/api/customer/payment-submissions", headers: { origin, cookie: owner.cookie, "x-csrf-token": owner.csrf }, payload: { bookingId: targetBooking.id, mimeType: "image/png", contentBase64: validPng.toString("base64") } });
     assert.equal(response.statusCode, 201, `${targetBooking.status} reservation should accept a deposit receipt`);
@@ -356,6 +377,40 @@ test("PostgreSQL manual payment attempts are owner-scoped, private, audited and 
   assert.equal((await prisma.booking.findUnique({ where: { id: guestBookingTwo.id } }))?.paymentStatus, "unpaid");
   const guestBHistory = await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(guestB.token) });
   assert.deepEqual(guestBHistory.json().data.attempts.map((item: any) => item.id), [guestAttemptB.id], "guest receipt history remains available after manager rejection");
+  const accessBeforeReissue = await prisma.guestPaymentAccess.findUnique({ where: { bookingId: guestBookingTwo.id } });
+  await prisma.guestPaymentAccess.update({ where: { bookingId: guestBookingTwo.id }, data: { expiresAt: new Date(Date.now() + 10_000), revokedAt: null, attemptWindowStartedAt: new Date(), attemptCount: 10 } });
+  const reissuedResponse = await app.inject({ method: "POST", url: reissueUrl(guestBookingTwo.id), headers: { ...managerReissueHeaders, host: "attacker.invalid" } });
+  assert.equal(reissuedResponse.statusCode, 200, "eligible guest grant can be reissued by the authenticated manager");
+  assert.equal(reissuedResponse.headers["cache-control"], "no-store");
+  const reissuedUrl = new URL(reissuedResponse.json().data.guestPaymentUrl);
+  assert.equal(reissuedUrl.origin, origin, "reissue URL uses configured trusted app origin, not Host or Origin request values");
+  assert.equal(reissuedUrl.search, "", "guest capability stays out of URL query strings");
+  assert.match(reissuedUrl.hash, /^#guest-payment\/[A-Za-z0-9_-]{43}$/);
+  const reissuedToken = reissuedUrl.hash.slice("#guest-payment/".length);
+  assert.equal(JSON.stringify(reissuedResponse.json()).includes(guestB.token), false, "replacement response never returns the old token");
+  const accessAfterReissue = await prisma.guestPaymentAccess.findUnique({ where: { bookingId: guestBookingTwo.id } });
+  assert.equal(accessAfterReissue?.id, accessBeforeReissue?.id, "reissue reuses the existing grant row");
+  assert.equal(accessAfterReissue?.tokenHash, createHash("sha256").update(reissuedToken).digest("hex"));
+  assert.notEqual(accessAfterReissue?.tokenHash, reissuedToken, "only a token hash is persisted");
+  assert.notEqual(accessAfterReissue?.tokenHash, createHash("sha256").update(guestB.token).digest("hex"), "the replaced token hash is no longer authorized");
+  assert.equal(accessAfterReissue?.revokedAt, null);
+  assert.equal(accessAfterReissue?.attemptWindowStartedAt, null);
+  assert.equal(accessAfterReissue?.attemptCount, 0);
+  assert.ok(accessAfterReissue!.expiresAt.getTime() - Date.now() > 89 * 24 * 60 * 60 * 1000);
+  assert.ok(accessAfterReissue!.expiresAt.getTime() - Date.now() <= 90 * 24 * 60 * 60 * 1000);
+  assert.equal((await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(guestB.token) })).statusCode, 404, "old guest token stops working immediately after replacement");
+  const replacementGuestHeaders = guestHeaders(reissuedToken);
+  const replacementGuestPage = await app.inject({ method: "GET", url: "/api/guest/payment", headers: replacementGuestHeaders });
+  assert.equal(replacementGuestPage.statusCode, 200);
+  assert.deepEqual(replacementGuestPage.json().data.attempts.map((item: any) => item.id), [guestAttemptB.id], "replacement link preserves the rejected receipt history");
+  const replacementReceipt = await app.inject({ method: "GET", url: `/api/guest/payment-submissions/${guestAttemptB.id}/receipt`, headers: replacementGuestHeaders });
+  assert.equal(replacementReceipt.statusCode, 200, "replacement token continues to authorize its prior private receipt");
+  assert.deepEqual(replacementReceipt.rawPayload, validPng);
+  const reissueAudit = await prisma.activityLog.findFirst({ where: { entity: "guestPaymentAccess", entityId: accessAfterReissue!.id, action: "reissue", actorAdminId: adminId } });
+  assert.ok(reissueAudit);
+  assert.equal(reissueAudit?.detail, null, "audit entry identifies admin/action without token or URL detail");
+  const unrelatedAdminBookings = await app.inject({ method: "GET", url: "/api/admin/bookings", headers: { cookie: adminCookie } });
+  assert.equal(JSON.stringify(unrelatedAdminBookings.json()).includes(reissuedToken), false, "booking list does not expose transient guest tokens");
   const guestAdminReceipt = await app.inject({ method: "GET", url: `/api/admin/payment-submissions/${guestAttemptA.id}/receipt`, headers: { cookie: adminCookie } });
   assert.equal(guestAdminReceipt.statusCode, 200, "administrator receipt access is shared with the existing review workflow");
   const guestApprovals = await Promise.all([0, 1].map(() => app!.inject({ method: "POST", url: `/api/admin/payment-submissions/${guestAttemptA.id}/review`, headers: { origin, cookie: adminCookie, "x-csrf-token": adminCsrf }, payload: { decision: "approved", reason: "" } })));
@@ -387,6 +442,76 @@ test("PostgreSQL manual payment attempts are owner-scoped, private, audited and 
   const overLimit = await app.inject({ method: "POST", url: "/api/guest/payment-submissions", headers: guestHeaders(limitedToken.token), payload: guestUploadPayload });
   assert.equal(overLimit.statusCode, 429, "an individual guest token is limited to ten submission attempts per hour");
   assert.equal((await prisma.paymentSubmission.count({ where: { guestPaymentAccessId: (await prisma.guestPaymentAccess.findUnique({ where: { bookingId: guestLimitBooking.id } }))?.id } })), 0, "rate-limited or invalid uploads never create payment rows");
+
+  const originalGuestAccessIssuer = persistentData.manualPayments.createGuestAccess.bind(persistentData.manualPayments);
+  let failInitialGuestIssue = true;
+  (persistentData.manualPayments as any).createGuestAccess = async () => {
+    if (failInitialGuestIssue) { failInitialGuestIssue = false; throw new Error("synthetic initial issuance failure"); }
+    return originalGuestAccessIssuer;
+  };
+  const recoveryService = { createBooking: async () => booking(`payment-booking-recovery-${suffix}`, null, "Guest recovery", "+10000000030") };
+  const recoveryApp = buildApp(recoveryService as never, { customerAuth, persistentData, allowedCustomerOrigins: [origin], production: true });
+  await recoveryApp.ready();
+  let recoveryBooking: any;
+  try {
+    const failedInitialIssue = await recoveryApp.inject({ method: "POST", url: "/api/bookings", headers: { origin }, payload: { serviceId: categoryId, specialistId, date: "2035-01-10", timeSlot: "10:00" } });
+    assert.equal(failedInitialIssue.statusCode, 201);
+    recoveryBooking = failedInitialIssue.json().data;
+    assert.equal(recoveryBooking.guestPaymentLinkStatus, "unavailable", "booking success explicitly distinguishes a failed payment-link issuance");
+    assert.equal(Object.hasOwn(recoveryBooking, "guestPaymentUrl"), false, "failed token creation never leaks through the booking error path");
+    assert.equal((await prisma.booking.findUnique({ where: { id: recoveryBooking.id } }))?.customerProfileId, null, "saved booking remains intact and unclaimed after token creation fails");
+    assert.equal(await prisma.guestPaymentAccess.count({ where: { bookingId: recoveryBooking.id } }), 0);
+  } finally {
+    await recoveryApp.close();
+    (persistentData.manualPayments as any).createGuestAccess = originalGuestAccessIssuer;
+  }
+  const recoverLink = await reissueLink(recoveryBooking.id);
+  assert.equal(recoverLink.statusCode, 200, "admin can recover a booking after its initial link issuance failed");
+  const recoveredUrl = new URL(recoverLink.json().data.guestPaymentUrl);
+  const recoveredToken = recoveredUrl.hash.slice("#guest-payment/".length);
+  const recoveredGrant = await prisma.guestPaymentAccess.findUnique({ where: { bookingId: recoveryBooking.id } });
+  assert.equal(recoveredGrant?.tokenHash, createHash("sha256").update(recoveredToken).digest("hex"));
+  assert.equal((await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(recoveredToken) })).statusCode, 200);
+
+  const approvalRaceToken = await issueGuestToken(guestApprovalRaceBooking);
+  const approvalRaceReceipt = await app.inject({ method: "POST", url: "/api/guest/payment-submissions", headers: guestHeaders(approvalRaceToken.token), payload: guestUploadPayload });
+  assert.equal(approvalRaceReceipt.statusCode, 201);
+  const approvalRaceSubmissionId = approvalRaceReceipt.json().data.id as string;
+  submissionIds.push(approvalRaceSubmissionId);
+  const [racingReissue, racingApproval] = await Promise.all([
+    reissueLink(guestApprovalRaceBooking.id),
+    app.inject({ method: "POST", url: `/api/admin/payment-submissions/${approvalRaceSubmissionId}/review`, headers: managerReissueHeaders, payload: { decision: "approved", reason: "" } }),
+  ]);
+  assert.equal(racingApproval.statusCode, 200, "the valid manager approval wins once in the reissue race");
+  assert.ok([200, 409].includes(racingReissue.statusCode), "reissue either wins before approval or observes the paid state after it");
+  assert.equal((await prisma.booking.findUnique({ where: { id: guestApprovalRaceBooking.id } }))?.paymentStatus, "deposit_paid");
+  const approvalRaceGrant = await prisma.guestPaymentAccess.findUnique({ where: { bookingId: guestApprovalRaceBooking.id } });
+  assert.ok(approvalRaceGrant?.revokedAt, "no grant remains usable after the concurrent approval commits");
+  assert.equal((await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(approvalRaceToken.token) })).statusCode, 404);
+  if (racingReissue.statusCode === 200) {
+    const transientToken = new URL(racingReissue.json().data.guestPaymentUrl).hash.slice("#guest-payment/".length);
+    assert.equal((await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(transientToken) })).statusCode, 404, "a token issued first in the race is revoked by approval");
+  }
+
+  const cancellationRaceToken = await issueGuestToken(guestCancellationRaceBooking);
+  const cancellationRaceReceipt = await app.inject({ method: "POST", url: "/api/guest/payment-submissions", headers: guestHeaders(cancellationRaceToken.token), payload: guestUploadPayload });
+  assert.equal(cancellationRaceReceipt.statusCode, 201);
+  const cancellationRaceSubmissionId = cancellationRaceReceipt.json().data.id as string;
+  submissionIds.push(cancellationRaceSubmissionId);
+  const [racingCancel, racingCancelReissue] = await Promise.all([
+    app.inject({ method: "PATCH", url: `/api/admin/bookings/${guestCancellationRaceBooking.id}/status`, headers: managerReissueHeaders, payload: { status: "cancelled", expectedStatus: "pending" } }),
+    reissueLink(guestCancellationRaceBooking.id),
+  ]);
+  assert.equal(racingCancel.statusCode, 200);
+  assert.ok([200, 409].includes(racingCancelReissue.statusCode), "reissue either commits before cancellation or is rejected after it");
+  assert.equal((await prisma.booking.findUnique({ where: { id: guestCancellationRaceBooking.id } }))?.status, "cancelled");
+  const cancellationRaceGrant = await prisma.guestPaymentAccess.findUnique({ where: { bookingId: guestCancellationRaceBooking.id } });
+  assert.ok(cancellationRaceGrant?.revokedAt, "a replacement grant cannot remain active after concurrent cancellation");
+  assert.equal((await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(cancellationRaceToken.token) })).statusCode, 404);
+  if (racingCancelReissue.statusCode === 200) {
+    const transientToken = new URL(racingCancelReissue.json().data.guestPaymentUrl).hash.slice("#guest-payment/".length);
+    assert.equal((await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(transientToken) })).statusCode, 404, "a token issued first in the race is revoked by cancellation");
+  }
 
   const guestAdminListing = await app.inject({ method: "GET", url: "/api/admin/payment-submissions?status=pending", headers: { cookie: adminCookie } });
   assert.ok(guestAdminListing.json().data.some((item: any) => item.id === guestCancelAttempt.id), "guest submissions appear in the existing administrator queue");

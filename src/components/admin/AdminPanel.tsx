@@ -709,6 +709,10 @@ function BookingsTab() {
   const [total, setTotal] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
+  const [reissuingGuestLink, setReissuingGuestLink] = useState<string | null>(null);
+  const [guestPaymentLink, setGuestPaymentLink] = useState<{ bookingId: string; url: string; expiresAt: string } | null>(null);
+  const [guestLinkError, setGuestLinkError] = useState<{ bookingId: string; message: string } | null>(null);
+  const [guestLinkCopied, setGuestLinkCopied] = useState(false);
   useEffect(() => {
     let active = true;
     const params = new URLSearchParams({ page: String(page), pageSize: "50" });
@@ -727,9 +731,27 @@ function BookingsTab() {
       const row = await adminAuthRequest<any>(`/api/admin/bookings/${encodeURIComponent(id)}/status`, { method: "PATCH", body: JSON.stringify({ status, expectedStatus }) });
       const saved = fromApiBooking(row);
       setBookings((prev) => prev.map((item) => item.id === id ? saved : item));
+      setGuestPaymentLink((current) => current?.bookingId === id ? null : current);
+      setGuestLinkError((current) => current?.bookingId === id ? null : current);
       return true;
     } catch (error) { alert(error instanceof Error ? error.message : "درخواست انجام نشد."); return false; }
     finally { setSaving(null); }
+  };
+  const reissueGuestPaymentLink = async (bookingId: string) => {
+    if (reissuingGuestLink) return;
+    const confirmed = window.confirm("صدور لینک جایگزین، لینک پرداخت قبلی را فوراً باطل می‌کند. لینک جدید فقط یک‌بار نمایش داده می‌شود؛ ادامه می‌دهید؟");
+    if (!confirmed) return;
+    setReissuingGuestLink(bookingId); setGuestPaymentLink(null); setGuestLinkError(null); setGuestLinkCopied(false);
+    try {
+      const result = await adminAuthRequest<{ bookingId: string; guestPaymentUrl: string; expiresAt: string }>(`/api/admin/bookings/${encodeURIComponent(bookingId)}/guest-payment-link/reissue`, { method: "POST" });
+      setGuestPaymentLink({ bookingId: result.bookingId, url: result.guestPaymentUrl, expiresAt: result.expiresAt });
+    } catch (error) { setGuestLinkError({ bookingId, message: error instanceof Error ? error.message : "صدور لینک پرداخت انجام نشد." }); }
+    finally { setReissuingGuestLink(null); }
+  };
+  const copyGuestPaymentLink = async () => {
+    if (!guestPaymentLink) return;
+    try { await navigator.clipboard.writeText(guestPaymentLink.url); setGuestLinkCopied(true); setGuestLinkError(null); }
+    catch { setGuestLinkError({ bookingId: guestPaymentLink.bookingId, message: "کپی خودکار در دسترس نیست؛ لینک نمایش‌داده‌شده را به‌صورت دستی کپی کنید." }); }
   };
   return <div className="space-y-4"><h2 className="font-serif text-xl text-ivory">مدیریت رزروها</h2>
     <div className="flex flex-wrap gap-2"><select value={filterStatus} onChange={(e) => { setPage(1); setFilterStatus(e.target.value); }} className="rounded-full border border-white/10 bg-ink-3 px-3 py-1.5 text-xs text-ivory"><option value="all">همه وضعیت‌ها</option>{Object.entries(BOOKING_STATUSES).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}</select>
@@ -744,10 +766,13 @@ function BookingsTab() {
       const isSel = selected === b.id;
       const allowedTargets = BOOKING_STATUS_TRANSITIONS[b.status];
       const duration = b.durationMinutes || selectedService?.durationMinutes;
+      const canReissueGuestLink = !b.customerProfileId && b.depositAmount > 0 && b.paymentStatus === "unpaid" && ["pending", "awaiting_payment", "confirmed"].includes(b.status);
       return <div key={b.id} className="rounded-xl border border-white/10 bg-ink-2 p-3">
         <div className="flex flex-wrap justify-between gap-2"><div><p className="text-sm font-bold text-ivory">{b.customerName} · {rowServiceName}</p><p className="text-xs text-ivory-2/80">{isoToJalaliDisplay(b.date)} ساعت {b.timeSlot} · متخصص: {assignedSpecialist?.name || "ثبت نشده"}</p><p className="text-xs text-champagne">{formatToman(b.totalPrice)} · بیعانه {formatToman(b.depositAmount)} · وضعیت پرداخت: {PAYMENT_STATUS_LABELS[b.paymentStatus]}</p></div><span className={cn("h-fit rounded-full border px-2 py-1 text-xs", BOOKING_STATUSES[b.status].color)}>وضعیت رزرو: {BOOKING_STATUSES[b.status].label}</span></div>
         {allowedTargets.length > 0 && <div className="mt-3 flex flex-wrap gap-1">{allowedTargets.filter((status) => status !== "completed").map((status) => <button key={status} disabled={saving === b.id} onClick={() => void updateStatus(b.id, status, b.status)} className="rounded-full border border-white/10 px-2 py-1 text-[11px] text-ivory">{BOOKING_STATUSES[status].label}</button>)}</div>}
-        <div className="mt-2 flex gap-2"><button onClick={() => setSelected(isSel ? null : b.id)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">جزئیات</button>{allowedTargets.includes("completed") && <button disabled={saving === b.id} onClick={() => { if (!confirm("آیا این رزرو به تاریخچه زیبایی مشتری اضافه شود؟")) return; void updateStatus(b.id, "completed", b.status).then(async (ok) => { if (!ok) return; if (!b.customerProfileId) { alert("رزرو مهمان تکمیل شد، اما بدون حساب مشتری قابل‌اتصال، سابقه‌ای ساخته نشد."); return; } const historySaved = await addHistory({ customerId: b.customerProfileId, bookingId: b.id, categoryId: b.subCategoryId || b.categoryId, date: b.date, jalaliDate: b.jalaliDate, specialistId: b.specialistId, specialistName: assignedSpecialist?.name || "", serviceName: rowServiceName, description: `انجام ${rowServiceName}`, pricePaid: b.totalPrice, status: "completed" }); if (!historySaved) alert("وضعیت رزرو تکمیل شد، اما ثبت سابقه ناموفق بود. سابقه را جداگانه بررسی کنید."); }); }} className="rounded bg-emerald-500/20 px-2 py-1 text-xs text-emerald-300">ثبت انجام‌شده</button>}<button onClick={() => alert("رزروها از سامانه حذف نمی‌شوند.")} className="rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">حذف</button></div>
+        <div className="mt-2 flex flex-wrap gap-2"><button onClick={() => setSelected(isSel ? null : b.id)} className="rounded border border-white/10 px-2 py-1 text-xs text-ivory">جزئیات</button>{canReissueGuestLink && <button type="button" disabled={reissuingGuestLink === b.id} onClick={() => void reissueGuestPaymentLink(b.id)} className="rounded border border-champagne/40 bg-champagne/10 px-3 py-1 text-xs font-bold text-champagne disabled:opacity-50">{reissuingGuestLink === b.id ? "در حال صدور لینک…" : "صدور مجدد لینک پرداخت مهمان"}</button>}{allowedTargets.includes("completed") && <button disabled={saving === b.id} onClick={() => { if (!confirm("آیا این رزرو به تاریخچه زیبایی مشتری اضافه شود؟")) return; void updateStatus(b.id, "completed", b.status).then(async (ok) => { if (!ok) return; if (!b.customerProfileId) { alert("رزرو مهمان تکمیل شد، اما بدون حساب مشتری قابل‌اتصال، سابقه‌ای ساخته نشد."); return; } const historySaved = await addHistory({ customerId: b.customerProfileId, bookingId: b.id, categoryId: b.subCategoryId || b.categoryId, date: b.date, jalaliDate: b.jalaliDate, specialistId: b.specialistId, specialistName: assignedSpecialist?.name || "", serviceName: rowServiceName, description: `انجام ${rowServiceName}`, pricePaid: b.totalPrice, status: "completed" }); if (!historySaved) alert("وضعیت رزرو تکمیل شد، اما ثبت سابقه ناموفق بود. سابقه را جداگانه بررسی کنید."); }); }} className="rounded bg-emerald-500/20 px-2 py-1 text-xs text-emerald-300">ثبت انجام‌شده</button>}<button onClick={() => alert("رزروها از سامانه حذف نمی‌شوند.")} className="rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">حذف</button></div>
+        {guestLinkError?.bookingId === b.id && <p role="alert" className="mt-2 rounded bg-red-300/10 p-2 text-xs text-red-100">{guestLinkError.message}</p>}
+        {guestPaymentLink?.bookingId === b.id && <div role="status" className="mt-3 rounded-xl border border-amber-300/30 bg-amber-300/10 p-3"><p className="text-xs font-bold text-amber-100">لینک جدید فعال است و لینک قبلی باطل شده است. این لینک فقط اکنون نمایش داده می‌شود؛ آن را امن برای صاحب رزرو ارسال کنید.</p><p className="mt-2 break-all rounded bg-ink/60 p-2 text-left text-xs text-ivory" dir="ltr">{guestPaymentLink.url}</p><div className="mt-2 flex flex-wrap items-center gap-3"><button type="button" onClick={() => void copyGuestPaymentLink()} className="rounded-full bg-champagne px-3 py-1.5 text-xs font-bold text-ink">{guestLinkCopied ? "کپی شد" : "کپی لینک"}</button><span className="text-[11px] text-mist">اعتبار تا {new Date(guestPaymentLink.expiresAt).toLocaleDateString("fa-IR")}</span></div></div>}
         {isSel && <div className="mt-3 grid gap-2 rounded-lg bg-ink-3 p-3 text-xs sm:grid-cols-2">
           <p className="text-ivory">مشتری: {b.customerName || "ثبت نشده"}</p><p className="text-ivory">شماره موبایل: {b.customerPhone || "ثبت نشده"}</p><p className="text-ivory">ایمیل: {b.customerEmail || "ثبت نشده"}</p>
           <p className="text-ivory">دسته‌بندی اصلی: {primaryName}</p><p className="text-ivory">زیردسته: {b.subCategoryId ? categories.find((category) => category.id === b.subCategoryId)?.nameFa || "ثبت نشده" : "ندارد"}</p><p className="text-ivory">خدمت: {rowServiceName}</p>
