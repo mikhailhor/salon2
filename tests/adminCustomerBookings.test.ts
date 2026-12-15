@@ -3,14 +3,14 @@ import test from "node:test";
 import { listAdminCustomerBookings } from "../src/lib/adminManagementApi.ts";
 
 const bookingRow = (index: number, customerId = "customer-42") => ({
-  id: `pg-booking-${index}`, customerId, categoryId: "root", subCategoryId: "service", serviceId: "service", specialistId: "specialist",
+  id: `pg-booking-${index}`, customerId: null, customerProfileId: customerId, categoryId: "root", subCategoryId: "service", serviceId: "service", specialistId: "specialist",
   durationMinutes: 75, date: "2035-01-02", jalaliDate: "1413/10/12", timeSlot: "09:00", status: index === 100 ? "completed" : "confirmed",
   totalPriceToman: 300_000 + index, depositAmountToman: 50_000, remainingToman: 250_000 + index,
   paymentStatus: index === 100 ? "paid" : "deposit_paid", notes: null, customerName: "Test customer", customerPhone: "5550100",
   customerEmail: null, createdAt: "2035-01-01T00:00:00.000Z", updatedAt: "2035-01-01T00:00:00.000Z",
 });
 
-test("customer dossier booking client requests every API page with customerId and preserves PostgreSQL booking fields", async (t) => {
+test("customer dossier booking client fetches account-scoped pages and preserves separate account-owner IDs", async (t) => {
   const originalFetch = globalThis.fetch;
   const requested: URL[] = [];
   const requestInit: RequestInit[] = [];
@@ -36,8 +36,8 @@ test("customer dossier booking client requests every API page with customerId an
   assert.equal(bookings[100].depositAmount, 50_000);
   assert.equal(bookings[100].remainingAmount, 250_100);
   assert.equal(requested.length, 2);
-  assert.deepEqual(requested.map((url) => url.pathname), ["/api/admin/bookings", "/api/admin/bookings"]);
-  assert.deepEqual(requested.map((url) => url.searchParams.get("customerId")), ["customer-42", "customer-42"]);
+  assert.deepEqual(requested.map((url) => url.pathname), ["/api/admin/customers/customer-42/bookings", "/api/admin/customers/customer-42/bookings"]);
+  assert.deepEqual(requested.map((url) => url.searchParams.get("customerId")), [null, null]);
   assert.deepEqual(requested.map((url) => url.searchParams.get("page")), ["1", "2"]);
   assert.deepEqual(requested.map((url) => url.searchParams.get("pageSize")), ["100", "100"]);
   assert.equal(requestInit.every((init) => init.credentials === "include" && init.cache === "no-store"), true);

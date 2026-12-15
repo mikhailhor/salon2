@@ -128,6 +128,7 @@ async function loadContext(client: DbClient, date: string, specialistId: string)
 function mapBooking(row: {
   id: string;
   customerId: string | null;
+  customerProfileId: string | null;
   categoryId: string;
   subCategoryId: string | null;
   serviceId: string;
@@ -152,6 +153,7 @@ function mapBooking(row: {
   return {
     id: row.id,
     customerId: row.customerId ?? undefined,
+    customerProfileId: row.customerProfileId ?? null,
     categoryId: row.categoryId,
     subCategoryId: row.subCategoryId,
     serviceId: row.serviceId,
@@ -258,10 +260,11 @@ export class PrismaSalonRepository implements SalonRepository {
       await tx.$queryRaw`WITH lock AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtext(${specialistId}), hashtext(${date}))) SELECT 1::integer FROM lock`;
       const transaction: BookingTransaction = {
         getContext: (requestedDate, requestedSpecialistId) => loadContext(tx, requestedDate, requestedSpecialistId),
-        createBooking: async (booking) => {
+        createBooking: async (booking, actorCustomerId = null) => {
           const row = await tx.booking.create({
             data: {
-              customerId: booking.customerId ?? null,
+              customerId: null,
+              customerProfileId: booking.customerProfileId,
               categoryId: booking.categoryId,
               subCategoryId: booking.subCategoryId,
               serviceId: booking.serviceId,
@@ -282,7 +285,7 @@ export class PrismaSalonRepository implements SalonRepository {
               customerEmail: booking.customerEmail ?? null,
             },
           });
-          await tx.activityLog.create({ data: { actorType: "guest", action: "create", entity: "booking", entityId: row.id } });
+          await tx.activityLog.create({ data: { actorType: actorCustomerId ? "customer" : "guest", actorCustomerId, action: "create", entity: "booking", entityId: row.id } });
           return mapBooking(row);
         },
       };

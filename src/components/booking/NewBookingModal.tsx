@@ -438,11 +438,11 @@ export default function NewBookingModal() {
                       <h3 className="font-serif text-lg text-ivory sm:text-xl">اطلاعات تماس</h3>
                       <p className="mt-1 text-xs text-mist">برای تأیید نوبت با شما تماس می‌گیریم</p>
                       <div className="mt-4 grid gap-4 sm:mt-6 sm:max-w-lg">
-                        <Field label="نام و نام خانوادگی *" value={booking.name} onChange={(v) => setBooking({ name: v })} />
-                        <Field label="شماره موبایل *" value={booking.phone} onChange={(v) => setBooking({ phone: v })} type="tel" />
-                        <Field label="ایمیل (اختیاری)" value={booking.email} onChange={(v) => setBooking({ email: v })} type="email" />
+                        <Field label="نام و نام خانوادگی *" value={user?.fullName || booking.name} onChange={(v) => setBooking({ name: v })} disabled={Boolean(user)} />
+                        <Field label="شماره موبایل *" value={user?.phone || booking.phone} onChange={(v) => setBooking({ phone: v })} type="tel" disabled={Boolean(user)} />
+                        <Field label="ایمیل (اختیاری)" value={user ? user.email || "" : booking.email} onChange={(v) => setBooking({ email: v })} type="email" disabled={Boolean(user)} />
                         <Field label="توضیحات / درخواست خاص" value={booking.notes} onChange={(v) => setBooking({ notes: v })} multiline />
-                        {user && <p className="rounded-xl bg-emerald-500/10 p-3 text-xs leading-5 text-emerald-300">✓ اطلاعات شما از پروفایل پر شد — قابل ویرایش است</p>}
+                        {user && <p className="rounded-xl bg-emerald-500/10 p-3 text-xs leading-5 text-emerald-300">✓ اطلاعات تماس از حساب شما ثبت می‌شود و قابل تغییر نیست</p>}
                       </div>
                     </div>
                   )}
@@ -516,14 +516,14 @@ export default function NewBookingModal() {
   );
 }
 
-function Field({ label, value, onChange, type = "text", multiline }: { label: string; value: string; onChange: (v: string) => void; type?: string; multiline?: boolean }) {
+function Field({ label, value, onChange, type = "text", multiline, disabled = false }: { label: string; value: string; onChange: (v: string) => void; type?: string; multiline?: boolean; disabled?: boolean }) {
   return (
     <label className="block">
       <span className="text-xs font-medium tracking-[0.12em] text-mist">{label}</span>
       {multiline ? (
         <textarea value={value} onChange={(e) => onChange(e.target.value)} rows={3} placeholder="در صورت نیاز توضیح دهید..." className="mt-2 w-full rounded-xl border border-white/10 bg-ink-2 p-3.5 text-sm text-ivory placeholder:text-mist/50 outline-none transition-colors focus:border-champagne focus:bg-ink-3" />
       ) : (
-        <input type={type} value={value} onChange={(e) => onChange(e.target.value)} placeholder={type === "tel" ? "0912..." : type === "email" ? "email@example.com" : ""} className="mt-2 w-full rounded-xl border border-white/10 bg-ink-2 p-3.5 text-sm text-ivory placeholder:text-mist/50 outline-none transition-colors focus:border-champagne focus:bg-ink-3" />
+        <input type={type} value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled} placeholder={type === "tel" ? "0912..." : type === "email" ? "email@example.com" : ""} className="mt-2 w-full rounded-xl border border-white/10 bg-ink-2 p-3.5 text-sm text-ivory placeholder:text-mist/50 outline-none transition-colors focus:border-champagne focus:bg-ink-3 disabled:opacity-70" />
       )}
     </label>
   );

@@ -8,7 +8,7 @@ import type {
 
 export interface BookingTransaction {
   getContext(date: string, specialistId: string): Promise<BookingContext>;
-  createBooking(booking: NewBookingRecord): Promise<BookingRecord>;
+  createBooking(booking: NewBookingRecord, actorCustomerId?: string | null): Promise<BookingRecord>;
 }
 
 export interface SalonRepository {

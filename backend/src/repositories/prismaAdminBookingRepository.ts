@@ -3,7 +3,7 @@ import type { PrismaClientLike } from "./prismaTypes.js";
 import type { AdminBooking, AdminBookingRepository } from "../services/adminBookingService.js";
 const isoDate = (date: Date) => date.toISOString().slice(0, 10);
 function map(row: any): AdminBooking {
-  return { id: row.id, customerId: row.customerId, categoryId: row.categoryId, subCategoryId: row.subCategoryId, serviceId: row.serviceId, specialistId: row.specialistId,
+  return { id: row.id, customerId: row.customerId, customerProfileId: row.customerProfileId, categoryId: row.categoryId, subCategoryId: row.subCategoryId, serviceId: row.serviceId, specialistId: row.specialistId,
     date: isoDate(row.date), jalaliDate: row.jalaliDate, timeSlot: row.timeSlot, startMinute: row.startMinute, durationMinutes: row.durationMinutes,
     status: row.status, totalPriceToman: row.totalPriceToman, depositAmountToman: row.depositAmountToman, remainingToman: row.remainingToman,
     paymentStatus: row.paymentStatus, notes: row.notes, customerName: row.customerName, customerPhone: row.customerPhone, customerEmail: row.customerEmail,

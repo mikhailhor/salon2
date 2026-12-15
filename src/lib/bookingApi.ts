@@ -1,3 +1,4 @@
+import { getCustomerCsrfToken } from "./customerCsrf.ts";
 import type { ServiceCategory, Specialist } from "../types/index.ts";
 
 export interface BookingApiCategory {
@@ -50,6 +51,7 @@ export interface BookingDepositSettings {
 export interface BookingApiRecord {
   id: string;
   customerId?: string;
+  customerProfileId?: string;
   categoryId: string;
   subCategoryId: string | null;
   serviceId: string;
@@ -109,7 +111,7 @@ async function requestJson<T>(path: string, init: RequestInit = {}, options: Fet
   const fetcher = options.fetcher ?? fetch;
   let response: Response;
   try {
-    response = await fetcher(path, { ...init, cache: "no-store", signal: options.signal });
+    response = await fetcher(path, { ...init, credentials: "include", cache: "no-store", signal: options.signal });
   } catch (error) {
     if (options.signal?.aborted) throw error;
     throw new BookingApiError(0, "NETWORK_ERROR", "Network request failed");
@@ -234,9 +236,10 @@ export async function fetchAvailableSlots(
 }
 
 export async function postBooking(payload: CreateBookingRequest, options: FetchOptions = {}): Promise<BookingApiRecord> {
+  const csrfToken = getCustomerCsrfToken();
   const response = await requestJson<ApiEnvelope<BookingApiRecord>>("/api/bookings", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}) },
     body: JSON.stringify(payload),
   }, options);
   return response.data;

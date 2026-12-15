@@ -68,7 +68,7 @@ test("admin and customer panels stay distinct while customer account records are
   assert.doesNotMatch(admin, /onNavigateView\("dashboard"\)/);
   const dossier = read("src/lib/customerDossier.ts");
   assert.match(dossier, /item\.id === customerId && item\.role === "customer"/);
-  assert.match(dossier, /booking\.customerId === customer\.id/);
+  assert.match(dossier, /booking\.customerProfileId === customer\.id/);
   assert.match(dossier, /entry\.customerId === customer\.id/);
   assert.match(dossier, /notification\.customerId === customer\.id/);
   assert.match(dossier, /delete safeCustomer\.password/);

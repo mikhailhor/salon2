@@ -71,6 +71,7 @@ class InMemorySalonRepository implements SalonRepository {
   readonly categories = [root, service];
   readonly specialists = [{ ...specialist, categoryIds: [...specialist.categoryIds] }];
   readonly createdBookings: BookingRecord[] = [];
+  readonly bookingActors: Array<string | null> = [];
   bookingSettings = { enabled: false, type: "percent" as const, value: 0 };
   ready = true;
   private lockTail: Promise<void> = Promise.resolve();
@@ -108,7 +109,7 @@ class InMemorySalonRepository implements SalonRepository {
     try {
       const transaction: BookingTransaction = {
         getContext: async (date, specialistId) => this.context(date, specialistId),
-        createBooking: async (booking) => {
+        createBooking: async (booking, actorCustomerId = null) => {
           const createdAt = new Date("2030-01-01T00:00:00.000Z").toISOString();
           const record: BookingRecord = {
             ...booking,
@@ -117,6 +118,7 @@ class InMemorySalonRepository implements SalonRepository {
             updatedAt: createdAt,
           };
           this.createdBookings.push(record);
+          this.bookingActors.push(actorCustomerId);
           return record;
         },
       };
@@ -243,6 +245,39 @@ test("server prices bookings and keeps deposits awaiting_payment/unpaid", async 
   assert.equal(booking.status, "awaiting_payment");
   assert.equal(booking.paymentStatus, "unpaid");
   assert.equal(repository.createdBookings.length, 1);
+});
+
+
+test("authenticated booking API requires allowed Origin and session CSRF, derives ownership/contact from the session, and rejects body owner IDs", async (t) => {
+  const repository = new InMemorySalonRepository();
+  const origin = "https://salon.customer.test";
+  const owner = { id: "authenticated-customer", fullName: "Account Owner", phone: "+12125550100", email: "owner@example.test", createdAt: "2030-01-01T00:00:00.000Z" };
+  const customerAuth = {
+    authenticate: async (token?: string) => token === "valid-session-token-123456" ? owner : null,
+    verifyCsrf: async (token?: string, csrf?: string) => token === "valid-session-token-123456" && csrf === "session-csrf",
+  };
+  const app = buildApp(new SalonService(repository, "Asia/Tehran", () => fixedNow), {
+    customerAuth: customerAuth as never,
+    allowedCustomerOrigins: [origin],
+  });
+  await app.ready();
+  t.after(() => app.close());
+  const payload = { serviceId: service.id, specialistId: specialist.id, date: appointmentDate, timeSlot: "09:00", customerName: "Forged", customerPhone: "+19995550000", customerEmail: "forged@example.test" };
+  const send = (headers: Record<string, string>, body: unknown = payload) => app.inject({ method: "POST", url: "/api/bookings", headers, payload: body });
+  assert.equal((await send({ origin: "https://attacker.test" })).statusCode, 403);
+  assert.equal((await send({ origin })).statusCode, 201, "guest booking remains available from an allowed Origin");
+  assert.equal(repository.createdBookings[0].customerProfileId, null);
+  assert.equal((await send({ origin, cookie: "linda_customer_session=invalid-session-token-123456", "x-csrf-token": "session-csrf" })).statusCode, 401);
+  assert.equal((await send({ origin, cookie: "linda_customer_session=valid-session-token-123456" })).statusCode, 403);
+  const rejectedOwnerBody = await send({ origin, cookie: "linda_customer_session=valid-session-token-123456", "x-csrf-token": "session-csrf" }, { ...payload, customerProfileId: "attacker-selected-owner" });
+  assert.equal(rejectedOwnerBody.statusCode, 400);
+  const saved = await send({ origin, cookie: "linda_customer_session=valid-session-token-123456", "x-csrf-token": "session-csrf" }, { serviceId: service.id, specialistId: specialist.id, date: "2030-01-14", timeSlot: "09:00" });
+  assert.equal(saved.statusCode, 201, "authenticated booking may omit contact fields because session data is authoritative");
+  assert.equal(saved.json().data.customerProfileId, owner.id);
+  assert.equal(saved.json().data.customerName, owner.fullName);
+  assert.equal(saved.json().data.customerPhone, owner.phone);
+  assert.equal(saved.json().data.customerEmail, owner.email);
+  assert.equal(repository.bookingActors.at(-1), owner.id);
 });
 
 test("rejects client-supplied price, payment, or status fields", async (t) => {

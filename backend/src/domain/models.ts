@@ -84,14 +84,17 @@ export interface CreateBookingCommand {
   specialistId: string;
   date: string;
   timeSlot: string;
-  customerId?: string;
-  customerName: string;
-  customerPhone: string;
+  customerName?: string;
+  customerPhone?: string;
   customerEmail?: string;
   notes?: string;
 }
 
 export interface NewBookingRecord extends CreateBookingCommand {
+  customerName: string;
+  customerPhone: string;
+  customerEmail?: string;
+  customerProfileId: string | null;
   categoryId: string;
   subCategoryId: string | null;
   jalaliDate: string;
@@ -105,6 +108,8 @@ export interface NewBookingRecord extends CreateBookingCommand {
 }
 
 export interface BookingRecord extends NewBookingRecord {
+  /** Legacy customer relation, intentionally independent from the authenticated account owner. */
+  customerId?: string;
   id: string;
   createdAt: string;
   updatedAt: string;
