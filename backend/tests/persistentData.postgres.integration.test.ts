@@ -151,7 +151,7 @@ test("PostgreSQL customer accounts, history privacy, CMS/Lookbook media dependen
   lookbookIds.push(videoLookbook.id);
   assert.equal((await prisma.mediaUsage.findFirst({ where: { mediaId: videoAsset.id, entityType: "lookbook", field: "video" } }))?.entityId, videoLookbook.id);
   const videoDto = (await data.listLookbook(false)).data.find((row) => row.id === videoLookbook.id);
-  assert.equal(videoDto?.videoUrl, `/api/media/${videoAsset.id}`);
+  assert.equal(videoDto?.videoUrl, `/api/media/${videoAsset.id}?variant=compat-h264-8bit-v1`);
   await assert.rejects(data.updateMedia(videoAsset.id, { isPublic: false }, adminId!), (error: any) => error?.code === "MEDIA_VISIBILITY_IN_USE");
   assert.equal((await app.inject({ method: "GET", url: `/api/media/${cmsImage}` })).statusCode, 200, "public CMS media must still be served after visibility checks");
   await data.deleteLookbook(lookbook.id, adminId!);

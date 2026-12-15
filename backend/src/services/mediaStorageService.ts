@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { ApiError } from "../domain/errors.js";
 
@@ -57,7 +57,56 @@ export class LocalMediaStorageService {
   }
 
   get(storageKey: string) { return readFile(this.objectPath(storageKey)); }
-  async remove(storageKey: string) { await rm(this.objectPath(storageKey), { force: true }); }
+
+  private playbackObjectPath(storageKey: string) {
+    this.objectPath(storageKey); // Reuse the strict UUID/path validation for the source key.
+    return join(this.root, "playback", `${storageKey}.mp4`);
+  }
+
+  async putPlayback(storageKey: string, bytes: Buffer): Promise<StoredObject> {
+    const target = this.playbackObjectPath(storageKey);
+    if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes.length > MAX_MEDIA_BYTES || !verifyMediaSignature(bytes, "video/mp4")) {
+      throw new ApiError(400, "INVALID_PLAYBACK_MEDIA", "Playback variant must be a valid MP4 within the media size limit.");
+    }
+
+    const directory = join(this.root, "playback");
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await chmod(directory, 0o700);
+    const temporary = `${target}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, bytes, { flag: "wx", mode: 0o600 });
+      // link() is an atomic create-if-absent operation; an existing variant is never overwritten.
+      await link(temporary, target);
+    } catch (error) {
+      if (typeof error === "object" && error !== null && "code" in error && error.code === "EEXIST") {
+        throw new ApiError(409, "MEDIA_PLAYBACK_ALREADY_EXISTS", "A playback variant already exists; it was not overwritten.");
+      }
+      throw error;
+    } finally {
+      await rm(temporary, { force: true });
+    }
+    return { storageKey, byteSize: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+  }
+
+  async getPlayback(storageKey: string): Promise<Buffer | null> {
+    try {
+      return await readFile(this.playbackObjectPath(storageKey));
+    } catch (error) {
+      if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return null;
+      throw error;
+    }
+  }
+
+  async removePlayback(storageKey: string) {
+    await rm(this.playbackObjectPath(storageKey), { force: true });
+  }
+
+  async remove(storageKey: string) {
+    await Promise.all([
+      rm(this.objectPath(storageKey), { force: true }),
+      this.removePlayback(storageKey),
+    ]);
+  }
 
   async restore(storageKey: string, bytes: Buffer) {
     await mkdir(this.root, { recursive: true, mode: 0o700 });

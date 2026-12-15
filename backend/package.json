@@ -14,7 +14,8 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
-    "db:seed": "prisma db seed"
+    "db:seed": "prisma db seed",
+    "media:build-playback": "node --env-file-if-exists=.env --import tsx scripts/create-video-playback-variants.ts"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.10.1",
