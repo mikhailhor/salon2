@@ -58,13 +58,12 @@ const availabilityQuerySchema = {
 const bookingBodySchema = {
   type: "object",
   additionalProperties: false,
-  required: ["serviceId", "specialistId", "date", "timeSlot", "customerName", "customerPhone"],
+  required: ["serviceId", "specialistId", "date", "timeSlot"],
   properties: {
     serviceId: { type: "string", minLength: 1, maxLength: 100 },
     specialistId: { type: "string", minLength: 1, maxLength: 100 },
     date: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
     timeSlot: { type: "string", pattern: "^\\d{2}:\\d{2}$" },
-    customerId: { type: "string", minLength: 1, maxLength: 100 },
     customerName: { type: "string", minLength: 2, maxLength: 200 },
     customerPhone: { type: "string", minLength: 5, maxLength: 40 },
     customerEmail: { type: "string", format: "email", maxLength: 254 },
@@ -557,10 +556,35 @@ export function buildApp(service: SalonService, options: {
     schema: { querystring: availabilityQuerySchema },
   }, async (request) => service.getAvailability(request.query));
 
+  const bookingPreHandler = options.customerAuth
+    ? async (request: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) => {
+      const allowedOrigins = normalizeAllowedOrigins(options.allowedCustomerOrigins ?? []);
+      if (!request.headers.origin || !allowedOrigins.has(request.headers.origin)) {
+        return reply.code(403).send({ error: { code: "ORIGIN_FORBIDDEN", message: "Request origin is not allowed" } });
+      }
+      const cookieHeader = request.headers.cookie;
+      const hasCustomerCookie = cookieHeader?.split(";").some((segment) => segment.slice(0, segment.indexOf("=")).trim() === CUSTOMER_SESSION_COOKIE) ?? false;
+      const token = parseCookie(cookieHeader, CUSTOMER_SESSION_COOKIE);
+      if (hasCustomerCookie && !token) return reply.code(401).send({ error: { code: "CUSTOMER_AUTH_REQUIRED", message: "نشست مشتری معتبر نیست." } });
+      if (token) {
+        const customer = await options.customerAuth!.authenticate(token);
+        if (!customer) return reply.code(401).send({ error: { code: "CUSTOMER_AUTH_REQUIRED", message: "نشست مشتری معتبر نیست." } });
+        const header = request.headers["x-csrf-token"];
+        const csrf = Array.isArray(header) ? header[0] : header;
+        if (!await options.customerAuth!.verifyCsrf(token, csrf)) return reply.code(403).send({ error: { code: "CSRF_INVALID", message: "Request verification failed" } });
+        request.customer = customer;
+        request.customerSessionToken = token;
+      }
+    }
+    : undefined;
   app.post<{ Body: CreateBookingCommand }>("/api/bookings", {
     schema: { body: bookingBodySchema },
+    ...(bookingPreHandler ? { preHandler: bookingPreHandler } : {}),
   }, async (request, reply) => {
-    const booking = await service.createBooking(request.body);
+    const booking = await service.createBooking(request.body, request.customer ? {
+      id: request.customer.id, fullName: request.customer.fullName, phone: request.customer.phone, email: request.customer.email,
+    } : undefined);
+    if (options.customerAuth) reply.header("Cache-Control", "no-store");
     return reply.status(201).send({ data: booking });
   });
 

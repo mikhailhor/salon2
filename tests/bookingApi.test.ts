@@ -17,6 +17,7 @@ import {
   type CreateBookingRequest,
 } from "../src/lib/bookingApi.ts";
 import { jalaliToIso } from "../src/lib/jalali.ts";
+import { setCustomerCsrfToken } from "../src/lib/customerCsrf.ts";
 
 const rootCategory: BookingApiCategory = {
   id: "root-beauty",
@@ -183,7 +184,9 @@ test("availability request includes ISO date, specialist and bookable service ID
   assert.deepEqual(slots, ["09:00", "10:00"]);
 });
 
-test("booking POST sends only user-entered booking fields and returns the server record", async () => {
+test("booking POST carries the authenticated customer's CSRF token but never a body owner ID", async (t) => {
+  setCustomerCsrfToken("csrf-from-current-customer-session");
+  t.after(() => setCustomerCsrfToken(null));
   const payload: CreateBookingRequest = {
     serviceId: "service-lash",
     specialistId: "specialist-1",
@@ -201,6 +204,8 @@ test("booking POST sends only user-entered booking fields and returns the server
     return response({ data: bookingResponse }, 201);
   }) });
   assert.equal(captured?.method, "POST");
+  assert.equal(new Headers(captured?.headers).get("X-CSRF-Token"), "csrf-from-current-customer-session");
+  assert.equal(captured?.credentials, "include");
   assert.deepEqual(JSON.parse(String(captured?.body)), payload);
   assert.equal("customerId" in JSON.parse(String(captured?.body)), false);
   assert.equal("totalPriceToman" in JSON.parse(String(captured?.body)), false);

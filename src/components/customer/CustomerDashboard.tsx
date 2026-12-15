@@ -72,7 +72,7 @@ export default function CustomerDashboard({ onClose, managerCustomerId }: { onCl
 
   const myBookings = useMemo(() => {
     if (!customerId) return [];
-    const rows = managerMode ? managerDossier?.bookings || [] : localBookings.filter((booking) => booking.customerId === customerId);
+    const rows = managerMode ? managerDossier?.bookings || [] : localBookings.filter((booking) => booking.customerProfileId === customerId);
     return [...rows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }, [customerId, managerMode, managerDossier, localBookings]);
   const upcoming = myBookings.filter((booking) => ["pending", "awaiting_payment", "confirmed"].includes(booking.status));

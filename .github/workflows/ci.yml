@@ -122,11 +122,15 @@ jobs:
               /^  failureType:/ { print "::error title=Backend test failure type::" $0 }
             ' "$RUNNER_TEMP/backend-test-output.log"
             awk '
-              /^  error: \|-$/ { remaining = 10; next }
+              /^  error:/ {
+                detail = $0; sub(/^  error:[[:space:]]*/, "", detail);
+                if (detail == "|-" || detail == "|2-") { remaining = 12; next }
+                print detail; remaining = 12; next
+              }
               remaining > 0 && /^    / { print substr($0, 5); remaining--; next }
               remaining > 0 { remaining = 0 }
             ' "$RUNNER_TEMP/backend-test-output.log" \
-              | sed -E -e 's#postgres(ql)?://[^ ]+# [DATABASE_URL_REDACTED]#g' -e 's/[A-Za-z0-9_-]{32,}/[REDACTED]/g' \
+              | sed -E -e 's#postgres(ql)?://[^ ]+# [DATABASE_URL_REDACTED]#g' -e 's/[A-Za-z0-9_-]{32,}/[REDACTED]/g' -e 's/[[:alnum:]._%+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}/[EMAIL_REDACTED]/g' -e 's/\+?[0-9][0-9 .()_-]{7,}[0-9]/[PHONE_REDACTED]/g' \
               | while IFS= read -r line; do echo "::error title=Backend test diagnostic::$line"; done
             exit "$result"
           fi

@@ -42,7 +42,8 @@ export type BookingStatus =
 
 export interface Booking {
   id: string;
-  customerId: string;
+  customerId: string; // legacy relation; not the customer account owner
+  customerProfileId?: string; // independently linked account owner
   categoryId: string;
   subCategoryId?: string | null;
   specialistId: string;

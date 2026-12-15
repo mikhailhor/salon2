@@ -24,7 +24,7 @@ export function getCustomerDossier(
   delete safeCustomer.password;
   return {
     customer: safeCustomer,
-    bookings: bookings.filter((booking) => booking.customerId === customer.id),
+    bookings: bookings.filter((booking) => booking.customerProfileId === customer.id),
     history: history.filter((entry) => entry.customerId === customer.id),
     notifications: notifications.filter((notification) => notification.customerId === customer.id),
   };

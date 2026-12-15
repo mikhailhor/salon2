@@ -70,15 +70,15 @@ export class SalonService {
     return categoryIds;
   }
 
-  async createBooking(command: CreateBookingCommand): Promise<BookingRecord> {
+  async createBooking(command: CreateBookingCommand, owner?: { id: string; fullName: string; phone: string; email: string | null }): Promise<BookingRecord> {
     if (!parseIsoDate(command.date)) throw new ApiError(400, "INVALID_DATE", "date must be a valid YYYY-MM-DD date");
     const startMinute = parseTimeSlot(command.timeSlot);
     if (startMinute === null) throw new ApiError(400, "INVALID_TIME", "timeSlot must use HH:mm format");
     const normalized = {
       ...command,
-      customerName: command.customerName.trim(),
-      customerPhone: command.customerPhone.trim(),
-      customerEmail: command.customerEmail?.trim() || undefined,
+      customerName: (owner?.fullName ?? command.customerName ?? "").trim(),
+      customerPhone: (owner?.phone ?? command.customerPhone ?? "").trim(),
+      customerEmail: (owner ? owner.email ?? undefined : command.customerEmail)?.trim() || undefined,
       notes: command.notes?.trim() || undefined,
     };
     if (normalized.customerName.length < 2 || normalized.customerPhone.length < 5) {
@@ -119,6 +119,7 @@ export class SalonService {
 
       const record: NewBookingRecord = {
         ...normalized,
+        customerProfileId: owner?.id ?? null,
         ...categoryIds,
         jalaliDate: formatJalaliDate(command.date, this.timeZone),
         startMinute,
@@ -129,7 +130,7 @@ export class SalonService {
         remainingToman: service.priceToman - depositAmountToman,
         paymentStatus: "unpaid",
       };
-      return transaction.createBooking(record);
+      return transaction.createBooking(record, owner?.id ?? null);
     });
   }
 }

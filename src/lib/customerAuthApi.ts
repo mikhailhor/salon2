@@ -1,4 +1,6 @@
 import type { Customer } from "@/types";
+import { getCustomerCsrfToken, setCustomerCsrfToken } from "./customerCsrf.ts";
+export { getCustomerCsrfToken, setCustomerCsrfToken } from "./customerCsrf.ts";
 
 type Envelope<T> = { data: T };
 export type CustomerSessionData = {
@@ -6,14 +8,12 @@ export type CustomerSessionData = {
   csrfToken: string;
   sessionExpiresAt: string;
 };
-let csrfToken: string | null = null;
-export function setCustomerCsrfToken(token: string | null) { csrfToken = token; }
 
 async function customerRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method || "GET").toUpperCase();
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  if (!["GET", "HEAD", "OPTIONS"].includes(method) && csrfToken) headers.set("X-CSRF-Token", csrfToken);
+  if (!["GET", "HEAD", "OPTIONS"].includes(method) && getCustomerCsrfToken()) headers.set("X-CSRF-Token", getCustomerCsrfToken()!);
   const response = await fetch(path, { ...init, method, headers, credentials: "include", cache: "no-store" });
   let body: unknown;
   try { body = await response.json(); } catch { body = null; }

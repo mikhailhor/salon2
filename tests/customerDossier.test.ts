@@ -18,7 +18,7 @@ const administrator: Customer = {
 };
 
 const booking = (id: string, customerId: string): Booking => ({
-  id, customerId, categoryId: "root-service", subCategoryId: "service", serviceId: "service", specialistId: "specialist",
+  id, customerId: "legacy-id", customerProfileId: customerId, categoryId: "root-service", subCategoryId: "service", serviceId: "service", specialistId: "specialist",
   date: "2025-06-01", jalaliDate: "۱۴۰۴/۰۳/۱۱", timeSlot: "10:00", status: "confirmed", totalPrice: 200_000,
   depositAmount: 50_000, remainingAmount: 150_000, paymentStatus: "deposit_paid", customerName: "مشتری",
   customerPhone: "09120000000", createdAt: "2025-05-01T10:00:00.000Z", updatedAt: "2025-05-01T10:00:00.000Z",

@@ -1,7 +1,7 @@
 import { ApiError } from "../domain/errors.js";
 import type { BookingStatus, PaymentStatus } from "../domain/models.js";
 export type AdminBooking = {
-  id: string; customerId: string | null; categoryId: string; subCategoryId: string | null; serviceId: string; specialistId: string;
+  id: string; customerId: string | null; customerProfileId: string | null; categoryId: string; subCategoryId: string | null; serviceId: string; specialistId: string;
   date: string; jalaliDate: string; timeSlot: string; startMinute: number; durationMinutes: number; status: BookingStatus;
   totalPriceToman: number; depositAmountToman: number; remainingToman: number; paymentStatus: PaymentStatus;
   notes: string | null; customerName: string; customerPhone: string; customerEmail: string | null; createdAt: string; updatedAt: string;
