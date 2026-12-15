@@ -919,7 +919,18 @@ function MediaTab() {
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {media.map((m) => (
           <div key={m.id} className="rounded-xl border border-white/10 bg-ink-2 p-2">
-            <img src={m.url} alt={m.altText} className="aspect-square w-full rounded-lg object-cover" loading="lazy" />
+            {m.mimeType?.startsWith("video/") ? (
+              <video
+                src={m.url}
+                controls
+                playsInline
+                preload="metadata"
+                aria-label={`پیش‌نمایش ویدیو: ${m.filename}`}
+                className="aspect-square w-full rounded-lg bg-ink object-contain"
+              />
+            ) : (
+              <img src={m.url} alt={m.altText} className="aspect-square w-full rounded-lg object-cover" loading="lazy" />
+            )}
             <p className="mt-2 truncate text-xs text-ivory">{m.filename}</p>
             <p className="text-[11px] text-mist">{m.altText}</p>
             <div className="mt-2 flex gap-1">
