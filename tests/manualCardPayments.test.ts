@@ -33,8 +33,11 @@ test("admin payment UI requires explicit activation and records manager review d
   assert.match(admin, /رد با ذکر دلیل/);
   assert.match(admin, /\/api\/admin\/payment-submissions\/\$\{encodeURIComponent\(id\)\}\/review/);
   assert.match(backend, /preHandler: requireAdminCsrf/);
+  assert.match(service, /status: \{ in: \[\.\.\.DEPOSIT_ELIGIBLE_BOOKING_STATUSES\] \}/);
+  assert.match(service, /DEPOSIT_ELIGIBLE_BOOKING_STATUSES\.includes\(booking\.status\)/);
   assert.match(service, /paymentStatus: "deposit_paid"/);
   assert.doesNotMatch(service, /status: "confirmed"/);
+  assert.match(admin, /attempt\.booking\?\.status/);
   assert.match(service, /actorAdminId: adminId/);
   assert.match(schema, /model PaymentCardSettings/);
   assert.match(schema, /model PaymentSubmission/);

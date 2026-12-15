@@ -5,6 +5,7 @@ import { LocalMediaStorageService, verifyMediaSignature } from "./mediaStorageSe
 
 const MAX_RECEIPT_BYTES = 8 * 1024 * 1024;
 const RECEIPT_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const DEPOSIT_ELIGIBLE_BOOKING_STATUSES = ["pending", "awaiting_payment", "confirmed"] as const;
 const idPattern = /^[a-zA-Z0-9_-]{1,100}$/;
 const keyPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const crcTable = Array.from({ length: 256 }, (_, index) => {
@@ -107,7 +108,7 @@ function dto(row: any) {
     status: row.status, reviewReason: row.reviewReason, submittedAt: row.submittedAt,
     reviewedAt: row.reviewedAt, receiptMimeType: row.receiptMimeType,
     receiptByteSize: Number(row.receiptByteSize),
-    ...(row.booking ? { booking: { customerName: row.booking.customerName, customerPhone: row.booking.customerPhone, jalaliDate: row.booking.jalaliDate, timeSlot: row.booking.timeSlot, paymentStatus: row.booking.paymentStatus } } : {}),
+    ...(row.booking ? { booking: { customerName: row.booking.customerName, customerPhone: row.booking.customerPhone, jalaliDate: row.booking.jalaliDate, timeSlot: row.booking.timeSlot, status: row.booking.status, paymentStatus: row.booking.paymentStatus } } : {}),
   };
 }
 
@@ -143,8 +144,8 @@ export class ManualCardPaymentService {
   async customerAttempts(customerId: string) {
     const [card, rows, bookings] = await Promise.all([
       this.publicCard(),
-      this.prisma.paymentSubmission.findMany({ where: { customerProfileId: customerId }, include: { booking: { select: { customerName: true, customerPhone: true, jalaliDate: true, timeSlot: true, paymentStatus: true } } }, orderBy: [{ submittedAt: "desc" }, { id: "desc" }], take: 100 }),
-      this.prisma.booking.findMany({ where: { customerProfileId: customerId, depositAmountToman: { gt: 0 }, paymentStatus: "unpaid" }, select: { id: true, jalaliDate: true, timeSlot: true, depositAmountToman: true, paymentStatus: true }, orderBy: { createdAt: "desc" }, take: 100 }),
+      this.prisma.paymentSubmission.findMany({ where: { customerProfileId: customerId }, include: { booking: { select: { customerName: true, customerPhone: true, jalaliDate: true, timeSlot: true, status: true, paymentStatus: true } } }, orderBy: [{ submittedAt: "desc" }, { id: "desc" }], take: 100 }),
+      this.prisma.booking.findMany({ where: { customerProfileId: customerId, depositAmountToman: { gt: 0 }, paymentStatus: "unpaid", status: { in: [...DEPOSIT_ELIGIBLE_BOOKING_STATUSES] } }, select: { id: true, jalaliDate: true, timeSlot: true, depositAmountToman: true, paymentStatus: true, status: true }, orderBy: { createdAt: "desc" }, take: 100 }),
     ]);
     const pendingBookingIds = new Set(rows.filter((row: any) => row.status === "pending").map((row: any) => row.bookingId));
     return { card, attempts: rows.map(dto), eligibleBookings: bookings.filter((booking: any) => !pendingBookingIds.has(booking.id)) };
@@ -157,9 +158,9 @@ export class ManualCardPaymentService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "Booking" WHERE "id" = ${bookingId} FOR UPDATE`;
-        const booking = await tx.booking.findFirst({ where: { id: bookingId, customerProfileId: customerId }, select: { id: true, customerProfileId: true, depositAmountToman: true, paymentStatus: true } });
+        const booking = await tx.booking.findFirst({ where: { id: bookingId, customerProfileId: customerId }, select: { id: true, customerProfileId: true, depositAmountToman: true, paymentStatus: true, status: true } });
         if (!booking || !booking.customerProfileId) throw new ApiError(404, "BOOKING_NOT_FOUND", "Booking not found");
-        if (booking.depositAmountToman <= 0 || booking.paymentStatus !== "unpaid") throw new ApiError(409, "PAYMENT_NOT_AVAILABLE", "This booking is not awaiting a deposit");
+        if (booking.depositAmountToman <= 0 || booking.paymentStatus !== "unpaid" || !DEPOSIT_ELIGIBLE_BOOKING_STATUSES.includes(booking.status)) throw new ApiError(409, "PAYMENT_NOT_AVAILABLE", "This booking is not awaiting a deposit");
         const activeCard = await tx.paymentCardSettings.findUnique({ where: { id: "primary" }, select: { isActive: true } });
         if (!activeCard?.isActive) throw new ApiError(409, "PAYMENT_METHOD_UNAVAILABLE", "Manual card payment is not currently available");
         const pending = await tx.paymentSubmission.findFirst({ where: { bookingId, status: "pending" }, select: { id: true } });
@@ -177,7 +178,7 @@ export class ManualCardPaymentService {
 
   async listAdmin(status?: string) {
     if (status && !["pending", "approved", "rejected"].includes(status)) throw new ApiError(400, "INVALID_PAYMENT_STATUS", "Payment status is invalid");
-    const rows = await this.prisma.paymentSubmission.findMany({ where: status ? { status } : {}, include: { booking: { select: { customerName: true, customerPhone: true, jalaliDate: true, timeSlot: true, paymentStatus: true } } }, orderBy: [{ submittedAt: "desc" }, { id: "desc" }], take: 200 });
+    const rows = await this.prisma.paymentSubmission.findMany({ where: status ? { status } : {}, include: { booking: { select: { customerName: true, customerPhone: true, jalaliDate: true, timeSlot: true, status: true, paymentStatus: true } } }, orderBy: [{ submittedAt: "desc" }, { id: "desc" }], take: 200 });
     return rows.map(dto);
   }
 
@@ -206,8 +207,8 @@ export class ManualCardPaymentService {
       const submission = await tx.paymentSubmission.findUnique({ where: { id: submissionId } });
       if (!submission || submission.status !== "pending") throw new ApiError(409, "PAYMENT_ALREADY_REVIEWED", "This payment submission has already been reviewed");
       if (decision === "approved") {
-        const booking = await tx.booking.findUnique({ where: { id: submission.bookingId }, select: { paymentStatus: true, depositAmountToman: true } });
-        if (!booking || booking.paymentStatus !== "unpaid" || booking.depositAmountToman !== submission.depositAmountToman || booking.depositAmountToman <= 0) throw new ApiError(409, "PAYMENT_STATE_CHANGED", "Booking payment state no longer matches this submission");
+        const booking = await tx.booking.findUnique({ where: { id: submission.bookingId }, select: { paymentStatus: true, depositAmountToman: true, status: true } });
+        if (!booking || !DEPOSIT_ELIGIBLE_BOOKING_STATUSES.includes(booking.status) || booking.paymentStatus !== "unpaid" || booking.depositAmountToman !== submission.depositAmountToman || booking.depositAmountToman <= 0) throw new ApiError(409, "PAYMENT_STATE_CHANGED", "Booking payment state no longer matches this submission");
         await tx.booking.update({ where: { id: submission.bookingId }, data: { paymentStatus: "deposit_paid" } });
       }
       const changed = await tx.paymentSubmission.updateMany({ where: { id: submissionId, status: "pending" }, data: { status: decision, reviewReason: note || null, reviewedAt: new Date(), reviewedByAdminId: adminId } });
