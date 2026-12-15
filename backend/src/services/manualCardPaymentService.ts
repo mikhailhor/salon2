@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { inflateSync } from "node:zlib";
 import { ApiError } from "../domain/errors.js";
 import type { PrismaClientLike } from "../repositories/prismaTypes.js";
@@ -176,6 +177,96 @@ export class ManualCardPaymentService {
     }
   }
 
+  private guestTokenHash(token: string) {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new ApiError(404, "GUEST_PAYMENT_ACCESS_INVALID", "Guest payment access is invalid or expired");
+    return createHash("sha256").update(token, "utf8").digest("hex");
+  }
+
+  async createGuestAccess(bookingId: string) {
+    const booking = await this.prisma.booking.findUnique({ where: { id: bookingId }, select: { id: true, customerProfileId: true, status: true, paymentStatus: true, depositAmountToman: true } });
+    if (!booking || booking.customerProfileId || booking.depositAmountToman <= 0 || booking.paymentStatus !== "unpaid" || !DEPOSIT_ELIGIBLE_BOOKING_STATUSES.includes(booking.status)) {
+      throw new ApiError(409, "GUEST_PAYMENT_NOT_AVAILABLE", "Guest payment access cannot be created for this reservation");
+    }
+    const token = randomBytes(32).toString("base64url");
+    const expiresAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
+    await this.prisma.guestPaymentAccess.create({ data: { bookingId, tokenHash: this.guestTokenHash(token), expiresAt } });
+    return { token, expiresAt: expiresAt.toISOString() };
+  }
+
+  private async guestAccess(token: string, consumeAttempt = false) {
+    const tokenHash = this.guestTokenHash(token);
+    const access = await this.prisma.guestPaymentAccess.findUnique({ where: { tokenHash }, include: { booking: { select: { id: true, customerProfileId: true, jalaliDate: true, timeSlot: true, status: true, paymentStatus: true, depositAmountToman: true } } } });
+    if (!access) throw new ApiError(404, "GUEST_PAYMENT_ACCESS_INVALID", "Guest payment access is invalid or expired");
+    const now = new Date();
+    if (access.revokedAt || access.expiresAt <= now || access.booking.customerProfileId || !DEPOSIT_ELIGIBLE_BOOKING_STATUSES.includes(access.booking.status) || access.booking.paymentStatus !== "unpaid" || access.booking.depositAmountToman <= 0) {
+      if (!access.revokedAt && (access.expiresAt <= now || !DEPOSIT_ELIGIBLE_BOOKING_STATUSES.includes(access.booking.status) || access.booking.paymentStatus !== "unpaid")) {
+        await this.prisma.guestPaymentAccess.updateMany({ where: { id: access.id, revokedAt: null }, data: { revokedAt: now } });
+      }
+      throw new ApiError(404, "GUEST_PAYMENT_ACCESS_INVALID", "Guest payment access is invalid or expired");
+    }
+    if (consumeAttempt) {
+      return this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "GuestPaymentAccess" WHERE "id" = ${access.id} FOR UPDATE`;
+        const current = await tx.guestPaymentAccess.findUnique({ where: { id: access.id }, include: { booking: { select: { id: true, customerProfileId: true, jalaliDate: true, timeSlot: true, status: true, paymentStatus: true, depositAmountToman: true } } } });
+        if (!current || current.revokedAt || current.expiresAt <= now || current.booking.customerProfileId || !DEPOSIT_ELIGIBLE_BOOKING_STATUSES.includes(current.booking.status) || current.booking.paymentStatus !== "unpaid") throw new ApiError(404, "GUEST_PAYMENT_ACCESS_INVALID", "Guest payment access is invalid or expired");
+        const windowStarted = current.attemptWindowStartedAt as Date | null;
+        const inWindow = windowStarted && now.getTime() - windowStarted.getTime() < 60 * 60 * 1000;
+        if (inWindow && current.attemptCount >= 10) throw new ApiError(429, "GUEST_PAYMENT_RATE_LIMITED", "Too many receipt submission attempts; try again later");
+        await tx.guestPaymentAccess.update({ where: { id: current.id }, data: inWindow ? { attemptCount: { increment: 1 } } : { attemptWindowStartedAt: now, attemptCount: 1 } });
+        return current;
+      });
+    }
+    return access;
+  }
+
+  async guestPayment(token: string) {
+    const access = await this.guestAccess(token);
+    const [card, submissions] = await Promise.all([
+      this.publicCard(),
+      this.prisma.paymentSubmission.findMany({ where: { guestPaymentAccessId: access.id }, include: { booking: { select: { customerName: true, customerPhone: true, jalaliDate: true, timeSlot: true, status: true, paymentStatus: true } } }, orderBy: [{ submittedAt: "desc" }, { id: "desc" }], take: 100 }),
+    ]);
+    return {
+      card,
+      booking: { id: access.booking.id, jalaliDate: access.booking.jalaliDate, timeSlot: access.booking.timeSlot, status: access.booking.status, paymentStatus: access.booking.paymentStatus, depositAmountToman: access.booking.depositAmountToman },
+      attempts: submissions.map(dto),
+      expiresAt: access.expiresAt.toISOString(),
+    };
+  }
+
+  async submitGuest(token: string, mimeType: string, encoded: string) {
+    const access = await this.guestAccess(token, true);
+    if (encoded.length % 4 !== 0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) throw new ApiError(400, "INVALID_RECEIPT", "Receipt encoding is invalid");
+    const bytes = Buffer.from(encoded, "base64");
+    if (bytes.toString("base64") !== encoded) throw new ApiError(400, "INVALID_RECEIPT", "Receipt encoding is invalid");
+    if (!verifyReceiptContent(bytes, mimeType)) throw new ApiError(400, "INVALID_RECEIPT", "Upload a valid JPEG, PNG, or WebP image up to 8 MB");
+    const stored = await this.storage.put(bytes);
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Booking" WHERE "id" = ${access.booking.id} FOR UPDATE`;
+        const currentAccess = await tx.guestPaymentAccess.findUnique({ where: { id: access.id }, include: { booking: { select: { id: true, customerProfileId: true, status: true, paymentStatus: true, depositAmountToman: true } } } });
+        if (!currentAccess || currentAccess.revokedAt || currentAccess.expiresAt <= new Date() || currentAccess.booking.customerProfileId || !DEPOSIT_ELIGIBLE_BOOKING_STATUSES.includes(currentAccess.booking.status) || currentAccess.booking.paymentStatus !== "unpaid" || currentAccess.booking.depositAmountToman <= 0) throw new ApiError(404, "GUEST_PAYMENT_ACCESS_INVALID", "Guest payment access is invalid or expired");
+        const activeCard = await tx.paymentCardSettings.findUnique({ where: { id: "primary" }, select: { isActive: true } });
+        if (!activeCard?.isActive) throw new ApiError(409, "PAYMENT_METHOD_UNAVAILABLE", "Manual card payment is not currently available");
+        const pending = await tx.paymentSubmission.findFirst({ where: { bookingId: access.booking.id, status: "pending" }, select: { id: true } });
+        if (pending) throw new ApiError(409, "PAYMENT_REVIEW_PENDING", "A receipt is already awaiting review");
+        const row = await tx.paymentSubmission.create({ data: { bookingId: access.booking.id, customerProfileId: null, guestPaymentAccessId: access.id, depositAmountToman: currentAccess.booking.depositAmountToman, receiptStorageKey: stored.storageKey, receiptMimeType: mimeType, receiptByteSize: stored.byteSize, receiptSha256: stored.sha256 } });
+        await tx.activityLog.create({ data: { actorType: "guest", action: "submit", entity: "paymentSubmission", entityId: row.id } });
+        return dto(row);
+      });
+    } catch (error) {
+      await this.storage.remove(stored.storageKey).catch(() => undefined);
+      if (isSerializationConflict(error)) throw new ApiError(409, "PAYMENT_REVIEW_PENDING", "A conflicting payment submission was processed; refresh and try again");
+      throw error;
+    }
+  }
+
+  async guestReceiptForToken(token: string, submissionId: string) {
+    const access = await this.guestAccess(token);
+    const row = await this.prisma.paymentSubmission.findFirst({ where: { id: submissionId, guestPaymentAccessId: access.id }, select: { receiptStorageKey: true, receiptMimeType: true, receiptByteSize: true } });
+    if (!row || !keyPattern.test(row.receiptStorageKey)) throw new ApiError(404, "RECEIPT_NOT_FOUND", "Receipt not found");
+    return { ...row, bytes: await this.storage.get(row.receiptStorageKey) };
+  }
+
   async listAdmin(status?: string) {
     if (status && !["pending", "approved", "rejected"].includes(status)) throw new ApiError(400, "INVALID_PAYMENT_STATUS", "Payment status is invalid");
     const rows = await this.prisma.paymentSubmission.findMany({ where: status ? { status } : {}, include: { booking: { select: { customerName: true, customerPhone: true, jalaliDate: true, timeSlot: true, status: true, paymentStatus: true } } }, orderBy: [{ submittedAt: "desc" }, { id: "desc" }], take: 200 });
@@ -210,6 +301,7 @@ export class ManualCardPaymentService {
         const booking = await tx.booking.findUnique({ where: { id: submission.bookingId }, select: { paymentStatus: true, depositAmountToman: true, status: true } });
         if (!booking || !DEPOSIT_ELIGIBLE_BOOKING_STATUSES.includes(booking.status) || booking.paymentStatus !== "unpaid" || booking.depositAmountToman !== submission.depositAmountToman || booking.depositAmountToman <= 0) throw new ApiError(409, "PAYMENT_STATE_CHANGED", "Booking payment state no longer matches this submission");
         await tx.booking.update({ where: { id: submission.bookingId }, data: { paymentStatus: "deposit_paid" } });
+        await tx.guestPaymentAccess.updateMany({ where: { bookingId: submission.bookingId, revokedAt: null }, data: { revokedAt: new Date() } });
       }
       const changed = await tx.paymentSubmission.updateMany({ where: { id: submissionId, status: "pending" }, data: { status: decision, reviewReason: note || null, reviewedAt: new Date(), reviewedByAdminId: adminId } });
       if (changed.count !== 1) throw new ApiError(409, "PAYMENT_ALREADY_REVIEWED", "This payment submission has already been reviewed");

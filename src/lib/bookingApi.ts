@@ -72,6 +72,8 @@ export interface BookingApiRecord {
   customerEmail?: string;
   createdAt: string;
   updatedAt: string;
+  guestPaymentUrl?: string;
+  guestPaymentExpiresAt?: string;
 }
 
 export interface CreateBookingRequest {

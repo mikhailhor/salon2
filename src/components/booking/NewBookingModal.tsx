@@ -235,6 +235,13 @@ export default function NewBookingModal() {
                     ? " — همکاران ما به زودی تماس می‌گیرند."
                     : ""}
               </p>
+              {createdBooking?.guestPaymentUrl && createdBooking.depositAmountToman > 0 && (
+                <div className="mt-5 rounded-xl border border-champagne/20 bg-ink/40 p-4 text-right">
+                  <p className="text-sm font-bold text-champagne">لینک امن پرداخت مهمان</p>
+                  <p className="mt-1 text-xs leading-6 text-ivory-2/80">این لینک فقط برای همین رزرو است؛ آن را خصوصی نگه دارید. اعتبار لینک تا {new Date(createdBooking.guestPaymentExpiresAt || "").toLocaleDateString("fa-IR")} است.</p>
+                  <a href={createdBooking.guestPaymentUrl} className="mt-3 inline-flex rounded-full bg-champagne px-5 py-2.5 text-sm font-bold text-ink">مشاهده کارت مقصد و ارسال رسید</a>
+                </div>
+              )}
               <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
                 <GoldButton onClick={() => { setSuccess(false); setCreatedBooking(null); resetBooking(); closeBooking(); }} className="w-full sm:w-auto">بستن</GoldButton>
                 <GhostButton onClick={() => { setSuccess(false); setCreatedBooking(null); setStep(0); }}>رزرو دیگر</GhostButton>

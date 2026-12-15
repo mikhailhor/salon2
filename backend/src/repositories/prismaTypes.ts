@@ -28,6 +28,7 @@ export interface PrismaClientLike {
   salonSettings: PrismaDelegate;
   paymentCardSettings: PrismaDelegate;
   paymentSubmission: PrismaDelegate;
+  guestPaymentAccess: PrismaDelegate;
   booking: PrismaDelegate;
   adminAccount: PrismaDelegate;
   adminSession: PrismaDelegate;

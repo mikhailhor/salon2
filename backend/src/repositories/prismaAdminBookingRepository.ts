@@ -26,8 +26,12 @@ export class PrismaAdminBookingRepository implements AdminBookingRepository {
   async findBooking(id: string) { const row = await this.prisma.booking.findUnique({ where: { id } }); return row ? map(row) : null; }
   async updateStatus(id: string, from: BookingStatus, status: BookingStatus, actorAdminId?: string) {
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Booking" WHERE "id" = ${id} FOR UPDATE`;
       const result = await tx.booking.updateMany({ where: { id, status: from }, data: { status } });
       if (result.count !== 1) return null;
+      if (["completed", "cancelled", "rejected", "no_show"].includes(status)) {
+        await tx.guestPaymentAccess.updateMany({ where: { bookingId: id, revokedAt: null }, data: { revokedAt: new Date() } });
+      }
       const row = await tx.booking.findUnique({ where: { id } });
       if (!row) return null;
       await tx.activityLog.create({ data: { actorType: actorAdminId ? "admin" : "system", actorAdminId: actorAdminId ?? null, action: "status_change", entity: "booking", entityId: id, detail: `${from}->${status}` } });

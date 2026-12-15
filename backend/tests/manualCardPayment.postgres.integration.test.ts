@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readdir } from "node:fs/promises";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -10,7 +10,9 @@ import { buildApp } from "../src/app.js";
 import { createPrismaClient } from "../src/db.js";
 import type { PrismaClientLike } from "../src/repositories/prismaTypes.js";
 import { PrismaAdminAuthRepository } from "../src/repositories/prismaAdminAuthRepository.js";
+import { PrismaAdminBookingRepository } from "../src/repositories/prismaAdminBookingRepository.js";
 import { AdminAuthService } from "../src/services/adminAuthService.js";
+import { AdminBookingService } from "../src/services/adminBookingService.js";
 import { CustomerAuthService } from "../src/services/customerAuthService.js";
 import { LocalMediaStorageService } from "../src/services/mediaStorageService.js";
 import { PersistentDataService } from "../src/services/persistentDataService.js";
@@ -99,7 +101,7 @@ test("PostgreSQL manual payment attempts are owner-scoped, private, audited and 
   assert.equal(await adminAuth.bootstrap(adminUsername, adminPassword), true);
   adminId = (await prisma.adminAccount.findUnique({ where: { username: adminUsername }, select: { id: true } }))?.id;
   assert.ok(adminId);
-  app = buildApp(new SalonService({} as never), { adminAuth, customerAuth, persistentData, allowedAdminOrigins: [origin], allowedCustomerOrigins: [origin], production: true });
+  app = buildApp(new SalonService({} as never), { adminAuth, customerAuth, adminBookings: new AdminBookingService(new PrismaAdminBookingRepository(prisma)), persistentData, allowedAdminOrigins: [origin], allowedCustomerOrigins: [origin], production: true });
   await app.ready();
 
   const register = async (index: number) => {
@@ -132,6 +134,12 @@ test("PostgreSQL manual payment attempts are owner-scoped, private, audited and 
   const noShowBooking = await booking(`payment-booking-no-show-${suffix}`, owner.user.id, owner.user.fullName, owner.user.phone, "no_show");
   const otherBooking = await booking(`payment-booking-other-${suffix}`, other.user.id, other.user.fullName, other.user.phone);
   const guestBooking = await booking(`payment-booking-guest-${suffix}`, null, "Guest", "+10000000000");
+  const guestBookingTwo = await booking(`payment-booking-guest-two-${suffix}`, null, "Guest two", "+10000000001");
+  const guestCancelBooking = await booking(`payment-booking-guest-cancel-${suffix}`, null, "Guest cancellation", "+10000000002");
+  const guestExpiredBooking = await booking(`payment-booking-guest-expired-${suffix}`, null, "Guest expired", "+10000000003");
+  const guestRevokedBooking = await booking(`payment-booking-guest-revoked-${suffix}`, null, "Guest revoked", "+10000000004");
+  const guestLimitBooking = await booking(`payment-booking-guest-limit-${suffix}`, null, "Guest rate limit", "+10000000005");
+  const guestLinkBooking = await booking(`payment-booking-guest-link-${suffix}`, null, "Guest link delivery", "+10000000006");
 
   const publicCard = await app.inject({ method: "GET", url: "/api/payment-card" });
   assert.equal(publicCard.statusCode, 200);
@@ -178,6 +186,7 @@ test("PostgreSQL manual payment attempts are owner-scoped, private, audited and 
   const invalidConfigCsrf = await app.inject({ method: "PUT", url: "/api/admin/payment-card", headers: { origin, cookie: adminCookie }, payload: { accountName: "", cardNumber: "", bankName: "", isActive: false } });
   assert.equal(invalidConfigCsrf.statusCode, 403);
   assert.equal((await prisma.paymentCardSettings.findUnique({ where: { id: "primary" } })), null, "invalid config must not be persisted");
+  await prisma.paymentCardSettings.create({ data: { id: "primary", accountName: "CI Guest Payment", cardNumber: "1234567890123456", bankName: "CI Test Bank", isActive: true } });
 
   (persistentData as any).manualPayments = new ManualCardPaymentService(withAvailablePaymentMethod(prisma) as PrismaClientLike, storage);
   const submitReceipt = async (targetBooking: typeof ownedBooking) => {
@@ -258,4 +267,128 @@ test("PostgreSQL manual payment attempts are owner-scoped, private, audited and 
   assert.ok(rejectedAudit?.createdAt);
   const emptyReason = await app.inject({ method: "POST", url: `/api/admin/payment-submissions/${rejected.id}/review`, headers: { origin, cookie: adminCookie, "x-csrf-token": adminCsrf }, payload: { decision: "rejected", reason: "" } });
   assert.equal(emptyReason.statusCode, 400);
+
+  const guestService = (persistentData as any).manualPayments as ManualCardPaymentService;
+  const linkApp = buildApp({ createBooking: async () => guestLinkBooking } as never, { customerAuth, persistentData, allowedCustomerOrigins: [origin], production: true });
+  await linkApp.ready();
+  try {
+    const linkResponse = await linkApp.inject({ method: "POST", url: "/api/bookings", headers: { origin }, payload: { serviceId: categoryId, specialistId, date: "2035-01-10", timeSlot: "10:00" } });
+    assert.equal(linkResponse.statusCode, 201);
+    assert.equal(linkResponse.headers["cache-control"], "no-store");
+    const guestPaymentUrl = linkResponse.json().data.guestPaymentUrl as string;
+    const guestLink = new URL(guestPaymentUrl);
+    assert.equal(guestLink.origin, origin, "the returned absolute URL is built only from the configured request origin");
+    assert.match(guestLink.hash, /^#guest-payment\/[A-Za-z0-9_-]{43}$/);
+    const deliveredToken = guestLink.hash.slice("#guest-payment/".length);
+    const deliveredGrant = await prisma.guestPaymentAccess.findUnique({ where: { bookingId: guestLinkBooking.id } });
+    assert.equal(deliveredGrant?.tokenHash, createHash("sha256").update(deliveredToken).digest("hex"));
+    assert.notEqual(deliveredGrant?.tokenHash, deliveredToken);
+    assert.equal(linkResponse.json().data.customerProfileId, null, "guest link delivery does not claim or attach the reservation");
+  } finally {
+    await linkApp.close();
+  }
+  const issueGuestToken = (target: typeof guestBooking) => guestService.createGuestAccess(target.id);
+  const guestA = await issueGuestToken(guestBooking);
+  const guestB = await issueGuestToken(guestBookingTwo);
+  const guestCancel = await issueGuestToken(guestCancelBooking);
+  const expiredToken = await issueGuestToken(guestExpiredBooking);
+  const revokedToken = await issueGuestToken(guestRevokedBooking);
+  const limitedToken = await issueGuestToken(guestLimitBooking);
+  const guestHeaders = (token: string) => ({ origin, authorization: `Bearer ${token}` });
+  assert.match(guestA.token, /^[A-Za-z0-9_-]{43}$/, "guest access uses a high-entropy URL-safe bearer token");
+  const storedGuestGrant = await prisma.guestPaymentAccess.findUnique({ where: { bookingId: guestBooking.id } });
+  assert.equal(storedGuestGrant?.tokenHash, createHash("sha256").update(guestA.token).digest("hex"));
+  assert.notEqual(storedGuestGrant?.tokenHash, guestA.token, "only a one-way token hash is stored in PostgreSQL");
+  assert.equal(storedGuestGrant?.attemptCount, 0);
+
+  const guestPage = await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(guestA.token) });
+  assert.equal(guestPage.statusCode, 200);
+  assert.equal(guestPage.headers["cache-control"], "no-store");
+  assert.equal(guestPage.json().data.booking.id, guestBooking.id);
+  assert.equal(guestPage.json().data.booking.depositAmountToman, guestBooking.depositAmountToman);
+  assert.equal(guestPage.json().data.card.cardNumber, "1234567890123456");
+  assert.equal(JSON.stringify(guestPage.json()).includes(guestA.token), false, "guest token is never echoed by payment APIs");
+  const invalidGuestToken = await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders("x".repeat(43)) });
+  assert.equal(invalidGuestToken.statusCode, 404);
+  const otherGuestPage = await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(guestB.token) });
+  assert.equal(otherGuestPage.statusCode, 200);
+  assert.equal(otherGuestPage.json().data.booking.id, guestBookingTwo.id, "a guest token resolves only the specific reservation bound to its hash");
+
+  await prisma.guestPaymentAccess.update({ where: { bookingId: guestExpiredBooking.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+  const expiredGuestRequest = await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(expiredToken.token) });
+  assert.equal(expiredGuestRequest.statusCode, 404, "expired guest grants are rejected");
+  await prisma.guestPaymentAccess.update({ where: { bookingId: guestRevokedBooking.id }, data: { revokedAt: new Date() } });
+  const revokedGuestRequest = await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(revokedToken.token) });
+  assert.equal(revokedGuestRequest.statusCode, 404, "revoked guest grants are rejected");
+
+  const guestUploadPayload = { mimeType: "image/png", contentBase64: validPng.toString("base64") };
+  const guestWithForbiddenBookingId = await app.inject({ method: "POST", url: "/api/guest/payment-submissions", headers: guestHeaders(guestA.token), payload: { ...guestUploadPayload, bookingId: guestBookingTwo.id, paymentStatus: "paid", depositAmountToman: 1 } });
+  assert.equal(guestWithForbiddenBookingId.statusCode, 400, "guest cannot choose another booking or forge server-owned amount/payment state");
+  const noOriginGuestUpload = await app.inject({ method: "POST", url: "/api/guest/payment-submissions", headers: { authorization: `Bearer ${guestA.token}` }, payload: guestUploadPayload });
+  assert.equal(noOriginGuestUpload.statusCode, 403, "guest upload requires the configured application Origin");
+  const guestAUploads = await Promise.all([0, 1].map(() => app!.inject({ method: "POST", url: "/api/guest/payment-submissions", headers: guestHeaders(guestA.token), payload: guestUploadPayload })));
+  assert.equal(guestAUploads.filter((response) => response.statusCode === 201).length, 1, "parallel guest uploads create one pending submission");
+  assert.equal(guestAUploads.filter((response) => response.statusCode === 409).length, 1, "duplicate guest upload is rejected");
+  const guestAttemptA = guestAUploads.find((response) => response.statusCode === 201)!.json().data;
+  submissionIds.push(guestAttemptA.id);
+  const guestSubmissionA = await prisma.paymentSubmission.findUnique({ where: { id: guestAttemptA.id } });
+  assert.equal(guestSubmissionA?.customerProfileId, null, "guest payment records remain unlinked to CustomerProfile");
+  assert.equal(guestSubmissionA?.guestPaymentAccessId, storedGuestGrant?.id);
+  assert.equal(guestSubmissionA?.depositAmountToman, guestBooking.depositAmountToman, "deposit amount comes from the locked PostgreSQL booking");
+  assert.equal((await prisma.booking.findUnique({ where: { id: guestBooking.id } }))?.paymentStatus, "unpaid", "guest cannot set payment state");
+  const guestPageAfterUpload = await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(guestA.token) });
+  assert.equal(guestPageAfterUpload.json().data.attempts[0].id, guestAttemptA.id);
+  const privateGuestReceipt = await app.inject({ method: "GET", url: `/api/guest/payment-submissions/${guestAttemptA.id}/receipt`, headers: guestHeaders(guestA.token) });
+  assert.equal(privateGuestReceipt.statusCode, 200);
+  assert.equal(privateGuestReceipt.headers["cache-control"], "no-store");
+  assert.deepEqual(privateGuestReceipt.rawPayload, validPng);
+  assert.equal((await app.inject({ method: "GET", url: `/api/media/${guestAttemptA.id}` })).statusCode, 404, "guest receipts are not public MediaAsset objects");
+  assert.equal((await app.inject({ method: "GET", url: `/api/guest/payment-submissions/${guestAttemptA.id}/receipt`, headers: guestHeaders(guestB.token) })).statusCode, 404, "token B cannot access token A receipt");
+
+  const guestBUpload = await app.inject({ method: "POST", url: "/api/guest/payment-submissions", headers: guestHeaders(guestB.token), payload: guestUploadPayload });
+  assert.equal(guestBUpload.statusCode, 201);
+  const guestAttemptB = guestBUpload.json().data;
+  submissionIds.push(guestAttemptB.id);
+  assert.equal((await app.inject({ method: "GET", url: `/api/guest/payment-submissions/${guestAttemptB.id}/receipt`, headers: guestHeaders(guestA.token) })).statusCode, 404, "token A cannot access a receipt belonging to reservation B");
+  const guestBRejection = await app.inject({ method: "POST", url: `/api/admin/payment-submissions/${guestAttemptB.id}/review`, headers: { origin, cookie: adminCookie, "x-csrf-token": adminCsrf }, payload: { decision: "rejected", reason: "Guest receipt requires a clearer image" } });
+  assert.equal(guestBRejection.statusCode, 200, "manager rejects guest receipt through the established review route");
+  assert.equal((await prisma.paymentSubmission.findUnique({ where: { id: guestAttemptB.id } }))?.status, "rejected");
+  assert.equal((await prisma.booking.findUnique({ where: { id: guestBookingTwo.id } }))?.paymentStatus, "unpaid");
+  const guestBHistory = await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(guestB.token) });
+  assert.deepEqual(guestBHistory.json().data.attempts.map((item: any) => item.id), [guestAttemptB.id], "guest receipt history remains available after manager rejection");
+  const guestAdminReceipt = await app.inject({ method: "GET", url: `/api/admin/payment-submissions/${guestAttemptA.id}/receipt`, headers: { cookie: adminCookie } });
+  assert.equal(guestAdminReceipt.statusCode, 200, "administrator receipt access is shared with the existing review workflow");
+  const guestApprovals = await Promise.all([0, 1].map(() => app!.inject({ method: "POST", url: `/api/admin/payment-submissions/${guestAttemptA.id}/review`, headers: { origin, cookie: adminCookie, "x-csrf-token": adminCsrf }, payload: { decision: "approved", reason: "" } })));
+  assert.equal(guestApprovals.filter((response) => response.statusCode === 200).length, 1, "guest receipt approval commits once under concurrency");
+  assert.equal(guestApprovals.filter((response) => response.statusCode === 409).length, 1);
+  assert.equal((await prisma.paymentSubmission.findUnique({ where: { id: guestAttemptA.id } }))?.status, "approved");
+  assert.equal((await prisma.booking.findUnique({ where: { id: guestBooking.id } }))?.paymentStatus, "deposit_paid");
+  assert.ok((await prisma.guestPaymentAccess.findUnique({ where: { bookingId: guestBooking.id } }))?.revokedAt, "approval revokes the guest bearer grant");
+  assert.equal((await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(guestA.token) })).statusCode, 404, "a revoked post-approval link no longer exposes payment data");
+
+  const guestCancelUpload = await app.inject({ method: "POST", url: "/api/guest/payment-submissions", headers: guestHeaders(guestCancel.token), payload: guestUploadPayload });
+  assert.equal(guestCancelUpload.statusCode, 201);
+  const guestCancelAttempt = guestCancelUpload.json().data;
+  submissionIds.push(guestCancelAttempt.id);
+  const guestCancelStatus = await app.inject({ method: "PATCH", url: `/api/admin/bookings/${guestCancelBooking.id}/status`, headers: { origin, cookie: adminCookie, "x-csrf-token": adminCsrf }, payload: { status: "cancelled", expectedStatus: "pending" } });
+  assert.equal(guestCancelStatus.statusCode, 200, "admin cancellation uses the normal locked booking transition");
+  const guestCancelledApproval = await app.inject({ method: "POST", url: `/api/admin/payment-submissions/${guestCancelAttempt.id}/review`, headers: { origin, cookie: adminCookie, "x-csrf-token": adminCsrf }, payload: { decision: "approved", reason: "" } });
+  assert.equal(guestCancelledApproval.statusCode, 409, "cancelled guest reservation cannot be approved");
+  assert.equal(guestCancelledApproval.json().error.code, "PAYMENT_STATE_CHANGED");
+  assert.equal((await prisma.booking.findUnique({ where: { id: guestCancelBooking.id } }))?.paymentStatus, "unpaid");
+  assert.equal((await app.inject({ method: "GET", url: "/api/guest/payment", headers: guestHeaders(guestCancel.token) })).statusCode, 404, "cancelled reservation invalidates guest access");
+  assert.ok((await prisma.guestPaymentAccess.findUnique({ where: { bookingId: guestCancelBooking.id } }))?.revokedAt);
+
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const contentBase64 = attempt < 5 ? "malformed!!!" : Buffer.from("not an image").toString("base64");
+    const limited = await app.inject({ method: "POST", url: "/api/guest/payment-submissions", headers: guestHeaders(limitedToken.token), payload: { mimeType: "image/png", contentBase64 } });
+    assert.equal(limited.statusCode, 400, "malformed encoding and bad image payloads count toward the token's one-hour submission attempt limit");
+  }
+  const overLimit = await app.inject({ method: "POST", url: "/api/guest/payment-submissions", headers: guestHeaders(limitedToken.token), payload: guestUploadPayload });
+  assert.equal(overLimit.statusCode, 429, "an individual guest token is limited to ten submission attempts per hour");
+  assert.equal((await prisma.paymentSubmission.count({ where: { guestPaymentAccessId: (await prisma.guestPaymentAccess.findUnique({ where: { bookingId: guestLimitBooking.id } }))?.id } })), 0, "rate-limited or invalid uploads never create payment rows");
+
+  const guestAdminListing = await app.inject({ method: "GET", url: "/api/admin/payment-submissions?status=pending", headers: { cookie: adminCookie } });
+  assert.ok(guestAdminListing.json().data.some((item: any) => item.id === guestCancelAttempt.id), "guest submissions appear in the existing administrator queue");
+  assert.equal((await prisma.booking.findUnique({ where: { id: guestBookingTwo.id } }))?.customerProfileId, null, "guest reservations remain unclaimed and unlinked");
 });

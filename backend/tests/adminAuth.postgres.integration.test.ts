@@ -265,6 +265,12 @@ test("PostgreSQL additive migrations preserve existing business fixtures and add
   assert.match(paymentSql, /REFERENCES \"Booking\"\(\"id\"\) ON DELETE RESTRICT/);
   assert.match(paymentSql, /REFERENCES \"CustomerProfile\"\(\"id\"\) ON DELETE RESTRICT/);
   assert.doesNotMatch(paymentSql, /^\s*(?:DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
+  const guestPaymentSql = await readFile(new URL("../prisma/migrations/20261220000000_guest_manual_card_payment_access/migration.sql", import.meta.url), "utf8");
+  assert.match(guestPaymentSql, /CREATE TABLE "GuestPaymentAccess"/);
+  assert.match(guestPaymentSql, /ALTER COLUMN "customerProfileId" DROP NOT NULL/);
+  assert.match(guestPaymentSql, /CHECK \(\("customerProfileId" IS NOT NULL\) <> \("guestPaymentAccessId" IS NOT NULL\)\)/);
+  assert.match(guestPaymentSql, /REFERENCES "GuestPaymentAccess"\("id"\) ON DELETE RESTRICT/);
+  assert.doesNotMatch(guestPaymentSql, /^\s*(?:DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
 
   const initialTables = await prisma.$queryRaw`
     SELECT table_name::text AS table_name FROM information_schema.tables
@@ -273,7 +279,7 @@ test("PostgreSQL additive migrations preserve existing business fixtures and add
   ` as Array<{ table_name: string }>;
   assert.deepEqual(initialTables.map((row) => row.table_name), [
     "ActivityLog", "AdminAccount", "AdminSession", "Booking", "BrowserDataImport", "CmsHero", "CmsSection", "CustomerCredential",
-    "CustomerNotification", "CustomerPreference", "CustomerProfile", "CustomerServiceHistory", "CustomerSession",
+    "CustomerNotification", "CustomerPreference", "CustomerProfile", "CustomerServiceHistory", "CustomerSession", "GuestPaymentAccess",
     "Holiday", "LegacyService", "LookbookEntry", "MediaAsset", "MediaRecoveryImport", "MediaUsage", "PaymentCardSettings", "PaymentSubmission", "QuarantinedMediaAsset", "SalonSettings", "ServiceCategory",
     "SiteConfiguration", "SitePhone", "SiteSocialLink", "Specialist", "SpecialistCategory", "SpecialistDayOff",
     "WorkingBreak", "WorkingHour",
