@@ -13,12 +13,36 @@ import { CustomerAuthService, CUSTOMER_SESSION_COOKIE } from "./services/custome
 import { createCustomerGuard } from "./services/customerAuthGuard.js";
 import { PersistentDataService } from "./services/persistentDataService.js";
 import { MAX_MEDIA_BYTES } from "./services/mediaStorageService.js";
+import { parseByteRangeHeader } from "./services/mediaByteRange.js";
 import { BROWSER_BACKUP_MAX_BYTES, BrowserBackupPreviewService, PreviewInputError } from "./services/browserBackupPreviewService.js";
 import { BrowserBackupImportService } from "./services/browserBackupImportService.js";
 import { BrowserBackupMediaRecoveryService } from "./services/browserBackupMediaRecoveryService.js";
 
 export const MAX_MEDIA_BASE64_BYTES = Math.ceil(MAX_MEDIA_BYTES / 3) * 4;
 export const MEDIA_UPLOAD_BODY_LIMIT = MAX_MEDIA_BASE64_BYTES + 16_384;
+
+function sendMediaResponse(
+  request: { headers: { range?: string } },
+  reply: import("fastify").FastifyReply,
+  file: { bytes: Buffer; mimeType: string },
+) {
+  const { bytes, mimeType } = file;
+  reply.type(mimeType).header("X-Content-Type-Options", "nosniff");
+  if (mimeType.startsWith("video/")) reply.header("Accept-Ranges", "bytes");
+
+  const range = mimeType.startsWith("video/") ? parseByteRangeHeader(request.headers.range, bytes.length) : null;
+  if (range && "unsatisfiable" in range) {
+    return reply.code(416).header("Content-Range", `bytes */${bytes.length}`).header("Content-Length", 0).send();
+  }
+  if (range) {
+    const chunk = bytes.subarray(range.start, range.end + 1);
+    return reply.code(206)
+      .header("Content-Range", `bytes ${range.start}-${range.end}/${bytes.length}`)
+      .header("Content-Length", chunk.length)
+      .send(chunk);
+  }
+  return reply.header("Content-Length", bytes.length).send(bytes);
+}
 
 const availabilityQuerySchema = {
   type: "object",
@@ -464,7 +488,7 @@ export function buildApp(service: SalonService, options: {
     });
     app.patch<{ Params: { id: string } }>("/api/admin/media/:id", { schema: { params: idParamsSchema, body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return { data: await data.updateMedia(request.params.id, request.body, request.admin!.id) }; });
     app.delete<{ Params: { id: string } }>("/api/admin/media/:id", { schema: { params: idParamsSchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return { data: await data.deleteMedia(request.params.id, request.admin!.id) }; });
-    app.get<{ Params: { id: string } }>("/api/admin/media/:id/content", { schema: { params: idParamsSchema }, preHandler: requireAdmin }, async (request, reply) => { const file = await data.mediaForAdmin(request.params.id); noStore(reply); reply.type(file.mimeType).header("X-Content-Type-Options", "nosniff").header("Content-Length", Number(file.byteSize)); return reply.send(file.bytes); });
+    app.get<{ Params: { id: string } }>("/api/admin/media/:id/content", { schema: { params: idParamsSchema }, preHandler: requireAdmin }, async (request, reply) => { const file = await data.mediaForAdmin(request.params.id); noStore(reply); return sendMediaResponse(request, reply, file); });
   }
 
   if (options.customerAuth && options.persistentData) {
@@ -521,7 +545,7 @@ export function buildApp(service: SalonService, options: {
     app.get("/api/cms/sections", { schema: { querystring: pageQuerySchema } }, async (request, reply) => { const q = request.query as any; reply.header("Cache-Control", "public, max-age=60"); return await data.listSections(true, q.page ?? 1, q.pageSize ?? 50); });
     app.get("/api/cms/hero", async (_request, reply) => { reply.header("Cache-Control", "public, max-age=60"); return { data: await data.getHero() }; });
     app.get("/api/lookbook", { schema: { querystring: pageQuerySchema } }, async (request, reply) => { const q = request.query as any; reply.header("Cache-Control", "public, max-age=60"); return await data.listLookbook(true, q.page ?? 1, q.pageSize ?? 24, q.categoryId); });
-    app.get<{ Params: { id: string } }>("/api/media/:id", { schema: { params: idParamsSchema } }, async (request, reply) => { const file = await data.mediaForPublic(request.params.id); reply.header("Cache-Control", "public, max-age=31536000, immutable").header("X-Content-Type-Options", "nosniff").header("Content-Length", Number(file.byteSize)).type(file.mimeType); return reply.send(file.bytes); });
+    app.get<{ Params: { id: string } }>("/api/media/:id", { schema: { params: idParamsSchema } }, async (request, reply) => { const file = await data.mediaForPublic(request.params.id); reply.header("Cache-Control", "public, max-age=31536000, immutable"); return sendMediaResponse(request, reply, file); });
   }
 
   app.get("/api/categories", async () => ({ data: await service.listCategories() }));

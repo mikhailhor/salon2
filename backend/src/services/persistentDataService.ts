@@ -49,9 +49,14 @@ function cleanOrder(value: unknown, fallback?: number) {
 }
 function isUniqueError(error: unknown) { return typeof error === "object" && error !== null && "code" in error && error.code === "P2002"; }
 function pageResult<T>(data: T[], total: number, page: number, pageSize: number): Page<T> { return { data, page, pageSize, total }; }
+function versionVideoPlaybackUrl(url: string, mimeType?: string | null) {
+  // Use a new URL for the compatible representation so browsers cannot reuse a cached 10-bit response.
+  return mimeType?.startsWith("video/") ? `${url}?variant=compat-h264-8bit-v1` : url;
+}
 function mediaDto(row: any) {
   const id = encodeURIComponent(row.id);
-  return { id: row.id, url: row.isPublic ? `/api/media/${id}` : `/api/admin/media/${id}/content`, filename: row.originalName, originalName: row.originalName, altText: row.altText, mimeType: row.mimeType, sizeBytes: Number(row.byteSize), sha256: row.sha256, isPublic: row.isPublic, uploadedAt: row.createdAt.toISOString() };
+  const url = row.isPublic ? `/api/media/${id}` : `/api/admin/media/${id}/content`;
+  return { id: row.id, url: versionVideoPlaybackUrl(url, row.mimeType), filename: row.originalName, originalName: row.originalName, altText: row.altText, mimeType: row.mimeType, sizeBytes: Number(row.byteSize), sha256: row.sha256, isPublic: row.isPublic, uploadedAt: row.createdAt.toISOString() };
 }
 function assertOnlyKeys(input: unknown, allowed: string[], required: string[] = []) {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new ApiError(400, "INVALID_BODY", "Request body must be an object");
@@ -105,14 +110,14 @@ export class PersistentDataService {
       id: row.id, key: row.key, titleFa: row.titleFa, titleEn: row.titleEn ?? undefined,
       subtitle: row.subtitle ?? undefined, description: row.description ?? undefined,
       image: row.imageMedia?.isPublic ? `/api/media/${row.imageMedia.id}` : row.imageUrl ?? undefined,
-      video: row.videoMedia?.isPublic ? `/api/media/${row.videoMedia.id}` : row.videoUrl ?? undefined,
+      video: row.videoMedia?.isPublic ? versionVideoPlaybackUrl(`/api/media/${row.videoMedia.id}`, row.videoMedia.mimeType) : row.videoUrl ?? undefined,
       buttonText: row.buttonText ?? undefined, buttonLink: row.buttonLink ?? undefined,
       order: row.sortOrder, isActive: row.isActive, mode: row.mode, bgColor: row.bgColor ?? undefined,
     }));
     const heroDto = hero ? {
       titleFa: hero.titleFa, titleEn: hero.titleEn ?? undefined, subtitle: hero.subtitle, description: hero.description,
       image: hero.imageMedia?.isPublic ? `/api/media/${hero.imageMedia.id}` : hero.imageUrl,
-      video: hero.videoMedia?.isPublic ? `/api/media/${hero.videoMedia.id}` : hero.videoUrl,
+      video: hero.videoMedia?.isPublic ? versionVideoPlaybackUrl(`/api/media/${hero.videoMedia.id}`, hero.videoMedia.mimeType) : hero.videoUrl,
       ctaPrimary: hero.ctaPrimary, ctaSecondary: hero.ctaSecondary,
     } : null;
     return { sections: sectionDtos, settings, hero: heroDto };
@@ -205,7 +210,7 @@ export class PersistentDataService {
     ]);
     return pageResult(rows.map((row: any) => ({ ...row, imageMedia: undefined, videoMedia: undefined,
       image: row.imageMedia?.isPublic ? `/api/media/${row.imageMedia.id}` : row.imageUrl,
-      video: row.videoMedia?.isPublic ? `/api/media/${row.videoMedia.id}` : row.videoUrl })), total, page, pageSize);
+      video: row.videoMedia?.isPublic ? versionVideoPlaybackUrl(`/api/media/${row.videoMedia.id}`, row.videoMedia.mimeType) : row.videoUrl })), total, page, pageSize);
   }
   async createSection(input: unknown, adminId: AdminId) {
     const data = await this.validateSection(input, true);
@@ -255,7 +260,7 @@ export class PersistentDataService {
   async getHero() {
     const row = await this.prisma.cmsHero.findUnique({ where: { id: "hero" }, include: { imageMedia: true, videoMedia: true } });
     if (!row) return null;
-    return { ...row, image: row.imageMedia?.isPublic ? `/api/media/${row.imageMedia.id}` : row.imageUrl, video: row.videoMedia?.isPublic ? `/api/media/${row.videoMedia.id}` : row.videoUrl, imageMedia: undefined, videoMedia: undefined };
+    return { ...row, image: row.imageMedia?.isPublic ? `/api/media/${row.imageMedia.id}` : row.imageUrl, video: row.videoMedia?.isPublic ? versionVideoPlaybackUrl(`/api/media/${row.videoMedia.id}`, row.videoMedia.mimeType) : row.videoUrl, imageMedia: undefined, videoMedia: undefined };
   }
   async updateHero(input: unknown, adminId: AdminId) {
     const allowed = ["titleFa", "titleEn", "subtitle", "description", "imageUrl", "videoUrl", "imageMediaId", "videoMediaId", "ctaPrimary", "ctaSecondary"];
@@ -288,7 +293,7 @@ export class PersistentDataService {
       beforeImage: row.beforeMedia?.isPublic ? `/api/media/${row.beforeMedia.id}` : row.beforeImageUrl,
       afterImage: row.afterMedia?.isPublic ? `/api/media/${row.afterMedia.id}` : row.afterImageUrl,
       videoThumbnail: row.thumbnailMedia?.isPublic ? `/api/media/${row.thumbnailMedia.id}` : row.videoThumbnailUrl,
-      videoUrl: row.videoMedia?.isPublic ? `/api/media/${row.videoMedia.id}` : row.videoUrl,
+      videoUrl: row.videoMedia?.isPublic ? versionVideoPlaybackUrl(`/api/media/${row.videoMedia.id}`, row.videoMedia.mimeType) : row.videoUrl,
       imageMedia: undefined, beforeMedia: undefined, afterMedia: undefined, thumbnailMedia: undefined, videoMedia: undefined,
     })), total, page, pageSize);
   }
@@ -582,12 +587,14 @@ export class PersistentDataService {
       return linkedToPrivateHistory ? null : asset;
     });
     if (!row) throw new ApiError(404, "MEDIA_NOT_FOUND", "Media was not found");
-    return { ...row, bytes: await this.mediaStorage.get(row.storageKey) };
+    const playback = row.mimeType.startsWith("video/") ? await this.mediaStorage.getPlayback(row.storageKey) : null;
+    return { ...row, bytes: playback && verifyMediaSignature(playback, row.mimeType) ? playback : await this.mediaStorage.get(row.storageKey) };
   }
   async mediaForAdmin(id: string) {
     const row = await this.prisma.mediaAsset.findUnique({ where: { id }, select: { id: true, storageKey: true, mimeType: true, byteSize: true } });
     if (!row) throw new ApiError(404, "MEDIA_NOT_FOUND", "Media was not found");
-    return { ...row, bytes: await this.mediaStorage.get(row.storageKey) };
+    const playback = row.mimeType.startsWith("video/") ? await this.mediaStorage.getPlayback(row.storageKey) : null;
+    return { ...row, bytes: playback && verifyMediaSignature(playback, row.mimeType) ? playback : await this.mediaStorage.get(row.storageKey) };
   }
   async mediaForCustomer(id: string, customerId: string) {
     const [row, used] = await Promise.all([
@@ -603,6 +610,7 @@ export class PersistentDataService {
     const usage = await this.prisma.mediaUsage.count({ where: { mediaId: id } });
     if (usage) throw new ApiError(409, "MEDIA_IN_USE", "Media is linked to content and cannot be deleted");
     const bytes = await this.mediaStorage.get(row.storageKey);
+    const playbackBytes = await this.mediaStorage.getPlayback(row.storageKey);
     await this.mediaStorage.remove(row.storageKey);
     try {
       await this.prisma.$transaction(async (tx) => {
@@ -611,6 +619,7 @@ export class PersistentDataService {
       });
     } catch (error) {
       await this.mediaStorage.restore(row.storageKey, bytes).catch(() => undefined);
+      if (playbackBytes) await this.mediaStorage.putPlayback(row.storageKey, playbackBytes).catch(() => undefined);
       if (typeof error === "object" && error !== null && "code" in error && ["P2025", "P2003"].includes(String(error.code))) throw new ApiError(409, "MEDIA_IN_USE", "Media is missing or still referenced by content");
       throw error;
     }
