@@ -121,6 +121,15 @@ test("booking detail uses the booking's exact service ID and separately labels r
   assert.match(admin, /وضعیت رزرو:/);
 });
 
+test("admin media library uses native video controls for video assets and keeps image previews unchanged", () => {
+  const admin = read("src/components/admin/AdminPanel.tsx");
+  const mediaTab = admin.slice(admin.indexOf("function MediaTab()"), admin.indexOf("function CmsTab()"));
+
+  assert.match(mediaTab, /m\.mimeType\?\.startsWith\("video\/"\)/);
+  assert.match(mediaTab, /<video\s+src=\{m\.url\}\s+controls\s+playsInline\s+preload="metadata"/s);
+  assert.match(mediaTab, /<img src=\{m\.url\} alt=\{m\.altText\}/);
+});
+
 test("footer ending contains only the exact attribution sentence and its safe aipik link", () => {
   const footer = read("src/components/Footer.tsx");
   const footerEnding = footer.slice(footer.indexOf('<div className="border-t border-white/8">'));
