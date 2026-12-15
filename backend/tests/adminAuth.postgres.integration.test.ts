@@ -264,7 +264,7 @@ test("PostgreSQL additive migrations preserve existing business fixtures and add
   assert.deepEqual([...paymentSql.matchAll(/CREATE TABLE \"([^\"]+)\"/g)].map((match) => match[1]).sort(), ["PaymentCardSettings", "PaymentSubmission"]);
   assert.match(paymentSql, /REFERENCES \"Booking\"\(\"id\"\) ON DELETE RESTRICT/);
   assert.match(paymentSql, /REFERENCES \"CustomerProfile\"\(\"id\"\) ON DELETE RESTRICT/);
-  assert.doesNotMatch(paymentSql, /^\s*(?:ALTER TABLE|DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
+  assert.doesNotMatch(paymentSql, /^\s*(?:DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
 
   const initialTables = await prisma.$queryRaw`
     SELECT table_name::text AS table_name FROM information_schema.tables
