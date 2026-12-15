@@ -119,22 +119,22 @@ test("PostgreSQL booking creation binds authenticated owners from the session, k
   const ownerBookings = await app.inject({ method: "GET", url: "/api/customer/bookings", headers: { cookie: owner.cookie } });
   const otherBookings = await app.inject({ method: "GET", url: "/api/customer/bookings", headers: { cookie: other.cookie } });
   assert.equal(ownerBookings.statusCode, 200);
-  assert.deepEqual(ownerBookings.json().data.data.map((row: any) => row.id), [booking.id]);
-  assert.equal(ownerBookings.json().data.data[0].customerProfileId, owner.customer.id);
+  assert.deepEqual(ownerBookings.json().data.map((row: any) => row.id), [booking.id]);
+  assert.equal(ownerBookings.json().data[0].customerProfileId, owner.customer.id);
   assert.equal(otherBookings.statusCode, 200);
-  assert.equal(otherBookings.json().data.total, 0, "other customer receives no bookings");
+  assert.equal(otherBookings.json().total, 0, "other customer receives no bookings");
 
   const relogin = await app.inject({ method: "POST", url: "/api/customer/auth/login", headers: { origin }, payload: { identifier: owner.customer.phone, password: owner.password } });
   assert.equal(relogin.statusCode, 200, "customer must regain access to the booking after logging back in");
   const reloginCookie = (relogin.headers["set-cookie"] as string).split(";")[0];
   const reloginBookings = await app.inject({ method: "GET", url: "/api/customer/bookings", headers: { cookie: reloginCookie } });
-  assert.deepEqual(reloginBookings.json().data.data.map((row: any) => row.id), [booking.id]);
+  assert.deepEqual(reloginBookings.json().data.map((row: any) => row.id), [booking.id]);
 
   const adminLogin = await app.inject({ method: "POST", url: "/api/admin/auth/login", headers: { origin }, payload: { username: adminUsername, password: adminPassword } });
   assert.equal(adminLogin.statusCode, 200);
   const adminCookie = (adminLogin.headers["set-cookie"] as string).split(";")[0];
   const adminBookings = await app.inject({ method: "GET", url: `/api/admin/customers/${owner.customer.id}/bookings`, headers: { cookie: adminCookie } });
   assert.equal(adminBookings.statusCode, 200);
-  assert.deepEqual(adminBookings.json().data.data.map((row: any) => row.id), [booking.id], "customer dossier must query by account ownership and exclude guests");
-  assert.equal(adminBookings.json().data.data[0].customerProfileId, owner.customer.id);
+  assert.deepEqual(adminBookings.json().data.map((row: any) => row.id), [booking.id], "customer dossier must query by account ownership and exclude guests");
+  assert.equal(adminBookings.json().data[0].customerProfileId, owner.customer.id);
 });
