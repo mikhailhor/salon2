@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { BACKUP_KEYS, SUPPORTED_BACKUP_KEYS, parseBrowserBackupForImport } from "../src/services/browserBackupPreviewService.ts";
 import { BrowserBackupMediaRecoveryService } from "../src/services/browserBackupMediaRecoveryService.ts";
+import { PHASE1_PLAN_FINGERPRINT_VERSION } from "../src/services/browserBackupImportService.ts";
 import { LocalMediaStorageService, MAX_MEDIA_BYTES } from "../src/services/mediaStorageService.ts";
 import { MEDIA_UPLOAD_BODY_LIMIT, MAX_MEDIA_BASE64_BYTES } from "../src/app.ts";
 import { PublicStaticAssetResolver } from "../src/services/publicStaticAssetResolver.ts";
@@ -63,6 +64,24 @@ function videoBytes(size: number, brand: string) {
   bytes.writeUInt32BE(24, 0); bytes.write("ftyp", 4); bytes.write(brand, 8);
   return bytes;
 }
+const phase1Entities = ["categories", "services", "customers", "specialists", "bookings", "history", "lookbook", "media", "sections", "settings", "hero", "notifications", "audit"];
+function zeroNoopPhase1Result(backupSha256: string, attestedBy = "admin-noop") {
+  const counts = Object.fromEntries(phase1Entities.map((entity) => [entity, { importable: 0, imported: 0, skipped: 0, conflicting: 0, unsupported: 0 }]));
+  const phase1PlanFingerprint = "b".repeat(64);
+  const payload = {
+    status: "no-op-attested", backupSha256, planFingerprint: phase1PlanFingerprint, policyVersion: PHASE1_PLAN_FINGERPRINT_VERSION,
+    attestedBy, attestedAt: new Date(Date.now() - 1000).toISOString(), expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+    counts, acceptance: { conflicts: true, unsupported: true, skipped: false },
+  };
+  const canonical = (value: any): string => Array.isArray(value) ? `[${value.map(canonical).join(",")}]` : value && typeof value === "object" ? `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}` : JSON.stringify(value);
+  return {
+    backupSha256, imported: 0, skipped: 0, conflicting: 0, unsupported: 0, byEntity: counts,
+    phase1PlanFingerprint,
+    verification: { status: "not-applicable", checksPassed: 0, checksTotal: 0, failedCheckGroups: [], verifiedAt: null },
+    phase1NoopAttestation: { ...payload, attestationHash: digest(Buffer.from(canonical(payload))) },
+  };
+}
+
 function testBackup() {
   const videos = [videoBytes(25 * 1024 * 1024 + 11, "isom"), videoBytes(25 * 1024 * 1024 + 19, "mp42")];
   const quarantineJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x22, 0x33, 0x44, 0x55]);
@@ -266,4 +285,62 @@ test("Phase 2 requires fully verified Phase 1 checks at both Plan and Commit", a
   db.phase1[0].result.verification.checksPassed = 12;
   await assert.rejects(() => service.commit(backupValue, "admin-1", plan.planToken!, plan.confirmationPhrase), { code: "PHASE1_IMPORT_NOT_VERIFIED" });
   assert.equal(db.lookbook.length + db.media.length + db.quarantine.length + db.recovery.length, 0);
+});
+
+test("Phase 2 accepts a digest-bound, unexpired no-op attestation but rejects not-applicable without one", async () => {
+  const backupValue = backup({});
+  const parsed = parseBrowserBackupForImport(backupValue);
+  const { prisma, db } = memoryPrisma(parsed.backupSha256, undefined, "not-applicable");
+  const { storage } = fakeStorage();
+  const service = new BrowserBackupMediaRecoveryService(prisma, storage, { read: async () => null });
+  await assert.rejects(() => service.createPlan(backupValue, "admin-phase2"), { code: "PHASE1_IMPORT_NOT_VERIFIED" });
+  db.phase1[0].result = zeroNoopPhase1Result(parsed.backupSha256);
+  const plan = await service.createPlan(backupValue, "admin-phase2");
+  assert.equal(plan.noRecoveryItems, true);
+  assert.equal(plan.recoveryStatus, "not-applicable", "Phase 2 still has its own independent no-op state");
+});
+
+test("Phase 2 rechecks no-op attestation inside its transaction and rolls back if it changes", async () => {
+  const bytes = videoBytes(25 * 1024 * 1024 + 1, "isom");
+  const backupValue = backup({
+    [BACKUP_KEYS.categories]: [{ id: "root-a", slug: "root-a", nameFa: "دسته", nameEn: "Category", parentId: null }],
+    [BACKUP_KEYS.lookbook]: [{ id: "noop-lookbook", titleFa: "نمونه", categoryId: "root-a", mediaType: "video", videoUrl: "/videos/noop.mp4" }],
+  });
+  const parsed = parseBrowserBackupForImport(backupValue);
+  const { prisma, db } = memoryPrisma(parsed.backupSha256, undefined, "not-applicable");
+  db.phase1[0].result = zeroNoopPhase1Result(parsed.backupSha256);
+  const { storage, objects } = fakeStorage();
+  const assets = new Map([["/videos/noop.mp4", { bytes, mimeType: "video/mp4", byteSize: bytes.length, sha256: digest(bytes), filename: "noop.mp4" }]]);
+  const service = new BrowserBackupMediaRecoveryService(prisma, storage, { read: async (path: unknown) => assets.get(String(path)) ?? null });
+  const plan = await service.createPlan(backupValue, "admin-phase2");
+  assert.equal(plan.eligibleLookbookVideoCount, 1);
+  const transaction = prisma.$transaction;
+  prisma.$transaction = async (callback: (tx: any) => Promise<unknown>) => {
+    db.phase1[0].result.phase1NoopAttestation.attestationHash = "0".repeat(64);
+    return transaction(callback);
+  };
+  await assert.rejects(() => service.commit(backupValue, "admin-phase2", plan.planToken!, plan.confirmationPhrase), { code: "PHASE1_IMPORT_NOT_VERIFIED" });
+  assert.equal(db.lookbook.length + db.media.length + db.recovery.length + db.quarantine.length + db.usage.length, 0);
+  assert.equal(objects.size, 0);
+});
+
+test("Phase 2 successfully commits media under an attested no-op while preserving Phase 1 not-applicable", async () => {
+  const bytes = videoBytes(25 * 1024 * 1024 + 7, "isom");
+  const backupValue = backup({
+    [BACKUP_KEYS.categories]: [{ id: "root-a", slug: "root-a", nameFa: "دسته", nameEn: "Category", parentId: null }],
+    [BACKUP_KEYS.lookbook]: [{ id: "attested-lookbook", titleFa: "نمونه", categoryId: "root-a", mediaType: "video", videoUrl: "/videos/attested.mp4" }],
+  });
+  const parsed = parseBrowserBackupForImport(backupValue);
+  const { prisma, db } = memoryPrisma(parsed.backupSha256, undefined, "not-applicable");
+  db.phase1[0].result = zeroNoopPhase1Result(parsed.backupSha256);
+  const { storage } = fakeStorage();
+  const assets = new Map([["/videos/attested.mp4", { bytes, mimeType: "video/mp4", byteSize: bytes.length, sha256: digest(bytes), filename: "attested.mp4" }]]);
+  const service = new BrowserBackupMediaRecoveryService(prisma, storage, { read: async (path: unknown) => assets.get(String(path)) ?? null });
+  const plan = await service.createPlan(backupValue, "admin-phase2");
+  const result = await service.commit(backupValue, "admin-phase2", plan.planToken!, plan.confirmationPhrase);
+  assert.equal(result.verification.status, "verified");
+  assert.equal(db.media.length, 1);
+  assert.equal(db.lookbook.length, 1);
+  assert.equal(db.phase1[0].result.verification.status, "not-applicable");
+  assert.ok(db.phase1[0].result.phase1NoopAttestation);
 });

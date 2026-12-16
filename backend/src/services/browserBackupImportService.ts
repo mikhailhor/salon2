@@ -9,14 +9,18 @@ import { hashLegacyCustomerPassword, verifyCustomerPasswordHash } from "./custom
 import { settingsPhoneKey, settingsSocialKey, strictSettingsDate, validSettingsSalonDeposit, validSettingsPhone, validSettingsSocialLink } from "./browserBackupSettingsPolicy.js";
 
 const PLAN_TTL_MS = 10 * 60 * 1000;
+export const NOOP_ATTESTATION_TTL_MS = 24 * 60 * 60 * 1000;
+export const PHASE1_PLAN_FINGERPRINT_VERSION = "phase1-noop-plan-v1";
 export const MAX_PLAN_STATIC_BYTES = 128 * 1024 * 1024;
 const entityKeys = ["categories", "services", "customers", "specialists", "bookings", "history", "lookbook", "media", "sections", "settings", "hero", "notifications", "audit"] as const;
 type Entity = typeof entityKeys[number];
 type Row = Record<string, any> & { id: string };
 type Counts = { importable: number; imported: number; skipped: number; conflicting: number; unsupported: number };
-type PlanInternal = { backupSha256: string; adminId: string; expiresAt: number; token: string; candidates: Record<string, Row[]>; byEntity: Record<Entity, Counts>; exportedAt: string };
+type NoopAcceptance = { conflicts: true; unsupported: true; skipped: boolean };
+type NoopAttestation = { status: "no-op-attested"; backupSha256: string; planFingerprint: string; policyVersion: string; attestationHash: string; attestedBy: string; attestedAt: string; expiresAt: string; counts: Record<Entity, Counts>; acceptance: NoopAcceptance };
+type PlanInternal = { backupSha256: string; adminId: string; expiresAt: number; token: string; fingerprint: string; candidates: Record<string, Row[]>; byEntity: Record<Entity, Counts>; exportedAt: string; noOpAccountingComplete: boolean; reviewRecordOmitted: number };
 export type ImportVerification = { status: "verified" | "pending" | "not-applicable"; checksPassed: number; checksTotal: number; failedCheckGroups: string[]; verifiedAt: string | null };
-export type ImportResult = { backupSha256: string; imported: number; skipped: number; conflicting: number; unsupported: number; byEntity: Record<Entity, Counts>; committedAt: string; verification?: ImportVerification; alreadyImported?: boolean };
+export type ImportResult = { backupSha256: string; imported: number; skipped: number; conflicting: number; unsupported: number; byEntity: Record<Entity, Counts>; committedAt: string; verification?: ImportVerification; alreadyImported?: boolean; phase1PlanFingerprint?: string; phase1NoopAttestation?: NoopAttestation };
 
 function count(): Counts { return { importable: 0, imported: 0, skipped: 0, conflicting: 0, unsupported: 0 }; }
 function validId(value: unknown): value is string { return typeof value === "string" && value.length >= 1 && value.length <= 200 && /^[A-Za-z0-9_-]+$/.test(value); }
@@ -110,6 +114,57 @@ function sourceArrays(data: Record<string, unknown>) {
   };
 }
 function safeTotals(byEntity: Record<Entity, Counts>) { return entityKeys.reduce((sum, key) => ({ importable: sum.importable + byEntity[key].importable, imported: sum.imported + byEntity[key].imported, skipped: sum.skipped + byEntity[key].skipped, conflicting: sum.conflicting + byEntity[key].conflicting, unsupported: sum.unsupported + byEntity[key].unsupported }), { importable: 0, imported: 0, skipped: 0, conflicting: 0, unsupported: 0 }); }
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (isObject(value)) return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
+  return JSON.stringify(value) ?? "undefined";
+}
+function attestationHash(attestation: Omit<NoopAttestation, "attestationHash">): string {
+  return createHash("sha256").update(canonicalJson(attestation)).digest("hex");
+}
+function validNoopCounts(value: unknown): value is Record<Entity, Counts> {
+  if (!isObject(value)) return false;
+  return entityKeys.every((entity) => isObject(value[entity]) && ["importable", "imported", "skipped", "conflicting", "unsupported"].every((key) => Number.isSafeInteger(value[entity][key]) && value[entity][key] >= 0));
+}
+export function findValidPhase1NoopAttestation(ledger: unknown, backupSha256: string, now: Date, expectedFingerprint?: string): NoopAttestation | null {
+  if (!isObject(ledger) || ledger.backupSha256 !== backupSha256 || !isObject(ledger.result)) return null;
+  const result = ledger.result;
+  if (result.backupSha256 !== backupSha256 || !isObject(result.verification) || result.verification.status !== "not-applicable"
+    || result.verification.checksPassed !== 0 || result.verification.checksTotal !== 0 || !Array.isArray(result.verification.failedCheckGroups) || result.verification.failedCheckGroups.length !== 0 || result.verification.verifiedAt !== null
+    || result.imported !== 0 || !validNoopCounts(result.byEntity)) return null;
+  const resultCounts = result.byEntity;
+  if (entityKeys.some((entity) => resultCounts[entity].importable !== 0 || resultCounts[entity].imported !== 0)) return null;
+  const raw = result.phase1NoopAttestation;
+  if (!isObject(raw) || raw.status !== "no-op-attested" || raw.backupSha256 !== backupSha256 || raw.policyVersion !== PHASE1_PLAN_FINGERPRINT_VERSION
+    || typeof raw.planFingerprint !== "string" || !/^[a-f0-9]{64}$/.test(raw.planFingerprint)
+    || expectedFingerprint !== undefined && raw.planFingerprint !== expectedFingerprint
+    || typeof raw.attestedBy !== "string" || !raw.attestedBy
+    || typeof raw.attestedAt !== "string" || !Number.isFinite(Date.parse(raw.attestedAt)) || Date.parse(raw.attestedAt) > now.getTime()
+    || typeof raw.expiresAt !== "string" || !Number.isFinite(Date.parse(raw.expiresAt)) || Date.parse(raw.expiresAt) <= now.getTime() || Date.parse(raw.expiresAt) <= Date.parse(raw.attestedAt) || Date.parse(raw.expiresAt) > Date.parse(raw.attestedAt) + NOOP_ATTESTATION_TTL_MS
+    || !isObject(raw.acceptance) || raw.acceptance.conflicts !== true || raw.acceptance.unsupported !== true
+    || typeof raw.acceptance.skipped !== "boolean" || !validNoopCounts(raw.counts)) return null;
+  if (canonicalJson(raw.counts) !== canonicalJson(resultCounts)) return null;
+  if (typeof ledger.result.phase1PlanFingerprint !== "string" || raw.planFingerprint !== ledger.result.phase1PlanFingerprint || raw.acceptance.skipped !== false) return null;
+  const totals = safeTotals(raw.counts);
+  if (totals.importable !== 0 || totals.imported !== 0 || totals.skipped !== 0
+    || result.skipped !== totals.skipped || result.conflicting !== totals.conflicting || result.unsupported !== totals.unsupported) return null;
+  const { attestationHash: suppliedHash, ...payload } = raw;
+  if (typeof suppliedHash !== "string" || suppliedHash !== attestationHash(payload as Omit<NoopAttestation, "attestationHash">)) return null;
+  return raw as unknown as NoopAttestation;
+}
+function noOpReviewAccountingComplete(byEntity: Record<Entity, Counts>, records: Array<{ sourceRef: string; entity: Entity; status: string; reasonCode: string; fields: string[] }>, settings: Record<string, { source: number; importable: number; conflicting: number; unsupported: number; skipped: number; reasonCodes: string[] }>) {
+  const statuses = ["importable", "conflicting", "unsupported", "skipped"] as const;
+  for (const entity of entityKeys) {
+    if (entity === "settings") continue;
+    const entityRecords = records.filter((record) => record.entity === entity);
+    for (const status of statuses) if (entityRecords.filter((record) => record.status === status).length !== byEntity[entity][status]) return false;
+  }
+  for (const status of statuses) {
+    const components = Object.values(settings).reduce((sum, component) => sum + component[status], 0);
+    if (components !== byEntity.settings[status]) return false;
+  }
+  return true;
+}
 function allowedKeys(entity: Entity): Set<string> {
   const values: Record<Entity, string> = {
     categories: "id slug nameFa nameEn descriptionFa descriptionEn image icon parentId order isActive color price priceMax durationMinutes depositEnabled depositType depositValue",
@@ -165,7 +220,10 @@ export class BrowserBackupImportService {
     const reviewSourceRows = Object.fromEntries(entityKeys.map((entity) => [entity, [...arrays[entity]]])) as Record<Entity, Row[]>;
     const prior = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 } });
     const byEntity = Object.fromEntries(entityKeys.map((entity) => [entity, count()])) as Record<Entity, Counts>;
-    if (prior) return { backupSha256: parsed.backupSha256, exportedAt: parsed.backup.metadata.exportedAt, byEntity, counts: byEntity, totals: safeTotals(byEntity), planToken: "", expiresAt: this.now().toISOString(), alreadyImported: true, existingResult: { ...(prior.result as ImportResult), alreadyImported: true } };
+    const priorResult = prior && isObject(prior.result) ? prior.result as ImportResult : null;
+    const priorNoopCanBeReattested = Boolean(priorResult && priorResult.verification?.status === "not-applicable" && priorResult.imported === 0 && priorResult.skipped === 0);
+    const priorNoopIsValid = prior && findValidPhase1NoopAttestation(prior, parsed.backupSha256, this.now());
+    if (prior && (!priorNoopCanBeReattested || priorNoopIsValid)) return { backupSha256: parsed.backupSha256, exportedAt: parsed.backup.metadata.exportedAt, byEntity, counts: byEntity, totals: safeTotals(byEntity), planToken: "", expiresAt: this.now().toISOString(), alreadyImported: true, existingResult: { ...(priorResult as ImportResult), alreadyImported: true } };
 
     const sourceFieldFilter = (entity: Entity, rows: Row[]) => {
       const accepted: Row[] = [];
@@ -820,12 +878,19 @@ export class BrowserBackupImportService {
     for (const [key, existingPlan] of this.plans) if (existingPlan.expiresAt <= plannedAt) this.plans.delete(key);
     while (this.plans.size >= 20) this.plans.delete(this.plans.keys().next().value as string);
     const expiry = plannedAt + PLAN_TTL_MS;
-    const fingerprint = createHash("sha256").update(JSON.stringify({ byEntity, candidateIds: Object.fromEntries(Object.entries(candidates).map(([key, rows]) => [key, rows.map((row) => row.id).sort()])) })).digest("hex");
+    const fingerprintRecords = reviewRecords.map(({ sourceRef, entity, status, reasonCode, fields }) => ({
+      sourceRef, entity, status, reasonCode,
+      fields: [...new Set(fields.map((field) => allowedKeys(entity).has(field) ? field : "unknown-field"))].sort(),
+    })).sort((a, b) => `${a.entity}:${a.sourceRef}`.localeCompare(`${b.entity}:${b.sourceRef}`));
+    const candidateReferences = Object.fromEntries(Object.entries(candidates).map(([entity, rows]) => [entity, rows.map((row) => createHash("sha256").update(String(row.id)).digest("hex")).sort()]));
+    const fingerprint = createHash("sha256").update(canonicalJson({ policyVersion: PHASE1_PLAN_FINGERPRINT_VERSION, byEntity, totals, candidateReferences, records: fingerprintRecords, settings: settingsBreakdown })).digest("hex");
+    const noOpAccountingComplete = noOpReviewAccountingComplete(byEntity, reviewRecords, settingsBreakdown);
     const token = this.issueToken(parsed.backupSha256, adminId, expiry, fingerprint);
-    const internal: PlanInternal = { backupSha256: parsed.backupSha256, adminId, expiresAt: expiry, token, candidates, byEntity, exportedAt: parsed.backup.metadata.exportedAt };
+    const internal: PlanInternal = { backupSha256: parsed.backupSha256, adminId, expiresAt: expiry, token, fingerprint, candidates, byEntity, exportedAt: parsed.backup.metadata.exportedAt, noOpAccountingComplete, reviewRecordOmitted: Math.max(0, reviewRecords.length - recordLimit) };
     this.plans.set(token, internal);
     const plan: any = { backupSha256: parsed.backupSha256, exportedAt: internal.exportedAt, byEntity, counts: byEntity, totals, planToken: token, expiresAt: new Date(expiry).toISOString(), alreadyImported: false,
-      review };
+      phase1AlreadyCommitted: Boolean(prior), noOpEligible: totals.importable === 0 && totals.skipped === 0 && internal.noOpAccountingComplete && internal.reviewRecordOmitted === 0,
+      existingResult: priorNoopCanBeReattested ? { ...priorResult, phase1NoopAttestation: undefined } : undefined, review };
     return plan;
   }
 
@@ -1080,6 +1145,48 @@ export class BrowserBackupImportService {
     return { status: checksTotal > 0 && checksPassed === checksTotal ? "verified" : "pending", checksPassed, checksTotal, failedCheckGroups, verifiedAt: checksTotal > 0 && checksPassed === checksTotal ? this.now().toISOString() : null };
   }
 
+  async attestNoop(input: unknown, adminId: string, planToken: string, confirmation: string, acceptance: { conflicts: boolean; unsupported: boolean }): Promise<ImportResult> {
+    let parsed: ReturnType<typeof parseBrowserBackupForImport>;
+    try { parsed = parseBrowserBackupForImport(input); }
+    catch (error) { if (error instanceof PreviewInputError) throw error; throw new PreviewInputError("INVALID_BACKUP"); }
+    const plan = this.plans.get(planToken);
+    if (!plan || plan.adminId !== adminId || plan.backupSha256 !== parsed.backupSha256 || plan.expiresAt <= this.now().getTime() || !this.checkToken(planToken, parsed.backupSha256, adminId, plan.fingerprint)) throw apiError("IMPORT_PLAN_INVALID", "طرح واردسازی معتبر نیست یا منقضی شده است.", 409);
+    const totals = safeTotals(plan.byEntity);
+    if (totals.importable !== 0 || totals.skipped !== 0 || !plan.noOpAccountingComplete || plan.reviewRecordOmitted !== 0) throw apiError("NOOP_ATTESTATION_INELIGIBLE", "فقط طرح صفر-درجِ کامل و بدون مورد ردشده قابل تأیید است.", 409);
+    if (acceptance.conflicts !== true || acceptance.unsupported !== true) throw apiError("NOOP_ACCEPTANCE_REQUIRED", "پذیرش صریح تعارض‌ها و موارد پشتیبانی‌نشده الزامی است.", 400);
+    if (confirmation !== `ATTEST NO-OP ${parsed.backupSha256.slice(0, 12)}`) throw apiError("NOOP_CONFIRMATION_REQUIRED", "عبارت تأیید no-op درست نیست.", 400);
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`WITH lock AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended(${parsed.backupSha256}, 0))) SELECT 1::integer FROM lock`;
+      const ledger = await tx.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 } });
+      if (!ledger || !isObject(ledger.result)) throw apiError("PHASE1_IMPORT_NOT_RECORDED", "ابتدا Phase 1 را با وضعیت not-applicable ثبت کنید.", 409);
+      const current = ledger.result as ImportResult;
+      const verification = current.verification;
+      const planTotals = safeTotals(plan.byEntity);
+      if (current.backupSha256 !== parsed.backupSha256 || !verification || verification.status !== "not-applicable" || verification.checksPassed !== 0 || verification.checksTotal !== 0 || !Array.isArray(verification.failedCheckGroups) || verification.failedCheckGroups.length !== 0 || verification.verifiedAt !== null || current.imported !== 0 || current.skipped !== planTotals.skipped || current.conflicting !== planTotals.conflicting || current.unsupported !== planTotals.unsupported || !validNoopCounts(current.byEntity)
+        || canonicalJson(current.byEntity) !== canonicalJson(plan.byEntity) || current.phase1PlanFingerprint !== undefined && current.phase1PlanFingerprint !== plan.fingerprint
+        || (current.phase1NoopAttestation && findValidPhase1NoopAttestation(ledger, parsed.backupSha256, this.now(), plan.fingerprint))) {
+        throw apiError("PHASE1_NOOP_STATE_MISMATCH", "وضعیت Phase 1 با طرح صفر-درج جاری منطبق نیست یا قبلاً تأیید شده است.", 409);
+      }
+      if (entityKeys.some((entity) => current.byEntity[entity].importable !== 0 || current.byEntity[entity].imported !== 0 || current.byEntity[entity].skipped !== 0)) throw apiError("NOOP_ATTESTATION_INELIGIBLE", "طرح شامل درج یا ردیف ردشده است.", 409);
+      const attestedAt = this.now();
+      const payload: Omit<NoopAttestation, "attestationHash"> = {
+        status: "no-op-attested", backupSha256: parsed.backupSha256, planFingerprint: plan.fingerprint,
+        policyVersion: PHASE1_PLAN_FINGERPRINT_VERSION, attestedBy: adminId, attestedAt: attestedAt.toISOString(),
+        expiresAt: new Date(attestedAt.getTime() + NOOP_ATTESTATION_TTL_MS).toISOString(),
+        counts: structuredClone(plan.byEntity), acceptance: { conflicts: true, unsupported: true, skipped: false },
+      };
+      const attestation: NoopAttestation = { ...payload, attestationHash: attestationHash(payload) };
+      const result: ImportResult = { ...current, phase1PlanFingerprint: plan.fingerprint, phase1NoopAttestation: attestation };
+      await tx.browserDataImport.update({ where: { backupSha256: parsed.backupSha256 }, data: { result } });
+      await tx.activityLog.create({ data: {
+        actorType: "admin", actorAdminId: adminId, action: "browserBackupNoopAttestation", entity: "browserBackup", entityId: parsed.backupSha256,
+        detail: JSON.stringify({ status: attestation.status, backupSha256: parsed.backupSha256, planFingerprint: plan.fingerprint, attestedAt: attestation.attestedAt, expiresAt: attestation.expiresAt, policyVersion: PHASE1_PLAN_FINGERPRINT_VERSION, counts: attestation.counts, acceptance: attestation.acceptance }),
+      } });
+      return result;
+    }, { maxWait: 5000, timeout: 10_000, isolationLevel: "Serializable" });
+  }
+
   async commit(input: unknown, adminId: string, planToken: string, confirmation: string): Promise<ImportResult> {
     let parsed: ReturnType<typeof parseBrowserBackupForImport>;
     try { parsed = parseBrowserBackupForImport(input); }
@@ -1087,7 +1194,7 @@ export class BrowserBackupImportService {
     const prior = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 } });
     if (prior) return { ...(prior.result as ImportResult), alreadyImported: true };
     const plan = this.plans.get(planToken);
-    if (!plan || plan.adminId !== adminId || plan.backupSha256 !== parsed.backupSha256 || plan.expiresAt <= this.now().getTime() || !this.checkToken(planToken, parsed.backupSha256, adminId, createHash("sha256").update(JSON.stringify({ byEntity: plan.byEntity, candidateIds: Object.fromEntries(Object.entries(plan.candidates).map(([key, rows]) => [key, rows.map((row) => row.id).sort()])) })).digest("hex"))) throw apiError("IMPORT_PLAN_INVALID", "طرح واردسازی معتبر نیست یا منقضی شده است.", 409);
+    if (!plan || plan.adminId !== adminId || plan.backupSha256 !== parsed.backupSha256 || plan.expiresAt <= this.now().getTime() || !this.checkToken(planToken, parsed.backupSha256, adminId, plan.fingerprint)) throw apiError("IMPORT_PLAN_INVALID", "طرح واردسازی معتبر نیست یا منقضی شده است.", 409);
     if (confirmation !== `IMPORT ${parsed.backupSha256.slice(0, 12)}`) throw apiError("IMPORT_CONFIRMATION_REQUIRED", "عبارت تأیید واردسازی درست نیست.", 400);
     const storedObjects: StoredObject[] = [];
     let committedResult: ImportResult;
@@ -1150,7 +1257,7 @@ export class BrowserBackupImportService {
         if (mediaUsages.length) await tx.mediaUsage.createMany({ data: mediaUsages });
         for (const row of rows.notifications ?? []) await tx.customerNotification.create({ data: mapNotification(row) });
         for (const row of rows.audit ?? []) await tx.activityLog.create({ data: mapLegacyActivity(row) });
-        const result: ImportResult = { backupSha256: parsed.backupSha256, imported: safeTotals(plan.byEntity).importable, skipped: safeTotals(plan.byEntity).skipped, conflicting: safeTotals(plan.byEntity).conflicting, unsupported: safeTotals(plan.byEntity).unsupported, byEntity: structuredClone(plan.byEntity), committedAt: this.now().toISOString(), verification: { status: "pending", checksPassed: 0, checksTotal: 0, failedCheckGroups: [], verifiedAt: null } };
+        const result: ImportResult = { backupSha256: parsed.backupSha256, imported: safeTotals(plan.byEntity).importable, skipped: safeTotals(plan.byEntity).skipped, conflicting: safeTotals(plan.byEntity).conflicting, unsupported: safeTotals(plan.byEntity).unsupported, byEntity: structuredClone(plan.byEntity), committedAt: this.now().toISOString(), phase1PlanFingerprint: plan.fingerprint, verification: { status: "pending", checksPassed: 0, checksTotal: 0, failedCheckGroups: [], verifiedAt: null } };
         for (const entity of entityKeys) result.byEntity[entity].imported = result.byEntity[entity].importable;
         await tx.browserDataImport.create({ data: { backupSha256: result.backupSha256, schemaVersion: 1, exportedAt: new Date(plan.exportedAt), adminId, result } });
         await tx.activityLog.create({ data: { actorType: "admin", actorAdminId: adminId, action: "browserDataImport", entity: "browserBackup", entityId: result.backupSha256, detail: JSON.stringify({ imported: result.imported, skipped: result.skipped, conflicting: result.conflicting, unsupported: result.unsupported }) } });

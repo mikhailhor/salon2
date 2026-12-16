@@ -3,7 +3,7 @@ import { ApiError } from "../domain/errors.js";
 import type { PrismaClientLike } from "../repositories/prismaTypes.js";
 import { BACKUP_KEYS, parseBrowserBackupForImport, PreviewInputError } from "./browserBackupPreviewService.js";
 import { MAX_MEDIA_BYTES, safeOriginalFilename, verifyMediaSignature, type LocalMediaStorageService, type StoredObject } from "./mediaStorageService.js";
-import { MAX_PLAN_STATIC_BYTES, staticMediaId, staticReferenceKey } from "./browserBackupImportService.js";
+import { findValidPhase1NoopAttestation, MAX_PLAN_STATIC_BYTES, staticMediaId, staticReferenceKey } from "./browserBackupImportService.js";
 import { mapLookbook } from "./browserBackupImportMappings.js";
 import { PublicStaticAssetResolver, type ResolvedPublicAsset } from "./publicStaticAssetResolver.js";
 
@@ -27,9 +27,10 @@ function canonicalJson(value: unknown): string {
   if (isRecord(value)) return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
   return JSON.stringify(value) ?? "undefined";
 }
-function phase1LedgerVerified(ledger: Row | null) {
+function phase1LedgerEligible(ledger: Row | null, digest: string, now: Date) {
   const verification = ledger && isRecord(ledger.result) ? ledger.result.verification : null;
-  return isRecord(verification) && verification.status === "verified" && Number.isInteger(verification.checksTotal) && verification.checksTotal > 0 && verification.checksPassed === verification.checksTotal && Array.isArray(verification.failedCheckGroups) && verification.failedCheckGroups.length === 0 && typeof verification.verifiedAt === "string" && Number.isFinite(Date.parse(verification.verifiedAt));
+  const verified = isRecord(verification) && verification.status === "verified" && Number.isInteger(verification.checksTotal) && verification.checksTotal > 0 && verification.checksPassed === verification.checksTotal && Array.isArray(verification.failedCheckGroups) && verification.failedCheckGroups.length === 0 && typeof verification.verifiedAt === "string" && Number.isFinite(Date.parse(verification.verifiedAt));
+  return verified || Boolean(ledger && findValidPhase1NoopAttestation(ledger, digest, now));
 }
 const isLocalPath = (value: unknown): value is string => typeof value === "string" && (value.startsWith("/") || value.startsWith("./")) && !value.startsWith("//") && !value.startsWith("/api/");
 const parseDataUrl = (value: unknown) => {
@@ -128,8 +129,8 @@ export class BrowserBackupMediaRecoveryService {
 
   async createPlan(backupInput: unknown, adminId: string) {
     const parsed = parseBrowserBackupForImport(backupInput);
-    const phase1 = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { result: true } });
-    if (!phase1LedgerVerified(phase1)) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "Phase 2 متوقف شد: وضعیت Phase 1 باید verified باشد و همهٔ بررسی‌های آن موفق شده باشند.");
+    const phase1 = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { backupSha256: true, result: true } });
+    if (!phase1LedgerEligible(phase1, parsed.backupSha256, this.now())) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "Phase 2 نیازمند Phase 1 با verified کامل یا attestation معتبر و منقضی‌نشدهٔ no-op است.");
     const existingLedger = await this.prisma.mediaRecoveryImport.findUnique({ where: { sourceBackupSha256_recoveryStage: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE } } });
     if (existingLedger) {
       if (existingLedger.status === "verified") return await this.persistedPlanResponse(parsed, existingLedger, adminId, null);
@@ -281,8 +282,8 @@ export class BrowserBackupMediaRecoveryService {
   }
 
   private async resumePendingVerification(parsed: ReturnType<typeof parseBrowserBackupForImport>, prior: Row): Promise<MediaRecoveryResult> {
-    const phase1 = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { result: true } });
-    if (!phase1LedgerVerified(phase1)) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "Phase 1 no longer has a fully verified result; Phase 2 verification is blocked.");
+    const phase1 = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { backupSha256: true, result: true } });
+    if (!phase1LedgerEligible(phase1, parsed.backupSha256, this.now())) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "Phase 1 must remain fully verified or have a valid, unexpired no-op attestation for Phase 2.");
     const { videoItems, quarantineItems } = await this.verificationInputs(parsed);
     const expectedVideos = Number(prior.result?.preservedLookbookVideos);
     const expectedQuarantine = Number(prior.result?.quarantinedRecords);
@@ -360,8 +361,8 @@ export class BrowserBackupMediaRecoveryService {
 
   async commit(backupInput: unknown, adminId: string, planToken: string, confirmation: string): Promise<MediaRecoveryResult> {
     const parsed = parseBrowserBackupForImport(backupInput);
-    const phase1 = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { result: true } });
-    if (!phase1LedgerVerified(phase1)) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "Phase 2 متوقف شد: وضعیت Phase 1 باید verified باشد و همهٔ بررسی‌های آن موفق شده باشند.");
+    const phase1 = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { backupSha256: true, result: true } });
+    if (!phase1LedgerEligible(phase1, parsed.backupSha256, this.now())) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "Phase 2 نیازمند Phase 1 با verified کامل یا attestation معتبر و منقضی‌نشدهٔ no-op است.");
     const prior = await this.prisma.mediaRecoveryImport.findUnique({ where: { sourceBackupSha256_recoveryStage: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE } } });
     if (prior) {
       if (prior.status === "verified") return { ...(prior.result as MediaRecoveryResult), alreadyCommitted: true };
@@ -419,8 +420,8 @@ export class BrowserBackupMediaRecoveryService {
         verification: { status: "pending", checksPassed: 0, checksTotal: 10, failedCheckGroups: [], verifiedAt: null },
       };
       await this.prisma.$transaction(async (tx) => {
-        const phase1 = await tx.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { result: true } });
-        if (!phase1LedgerVerified(phase1)) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "The Phase 1 ledger must remain fully verified for Phase 2 recovery.");
+        const phase1 = await tx.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { backupSha256: true, result: true } });
+        if (!phase1LedgerEligible(phase1, parsed.backupSha256, this.now())) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "The Phase 1 ledger must remain fully verified or have a valid, unexpired no-op attestation for Phase 2 recovery.");
         const existingRecovery = await tx.mediaRecoveryImport.findUnique({ where: { sourceBackupSha256_recoveryStage: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE } } });
         if (existingRecovery) throw new ApiError(409, "MEDIA_RECOVERY_ALREADY_COMMITTED", "This recovery stage already has a result.");
 

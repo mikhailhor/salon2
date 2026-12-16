@@ -35,10 +35,10 @@ function backup(values: Record<string, unknown>) {
   };
 }
 
-function fakePrisma(seed: { categories?: any[]; customers?: any[]; specialists?: any[]; bookings?: any[]; failCreate?: boolean } = {}) {
+function fakePrisma(seed: { categories?: any[]; customers?: any[]; specialists?: any[]; bookings?: any[]; media?: any[]; lookbook?: any[]; failCreate?: boolean } = {}) {
   const names = ["categories", "services", "customers", "specialists", "bookings", "history", "lookbook", "media", "sections", "notifications", "audit", "imports", "logs", "siteConfig", "salonSettings", "hero", "holidays"] as const;
   const db: Record<string, any> = Object.fromEntries(names.map((name) => [name, []]));
-  db.categories.push(...(seed.categories || [])); db.customers.push(...(seed.customers || [])); db.specialists.push(...(seed.specialists || [])); db.bookings.push(...(seed.bookings || []));
+  db.categories.push(...(seed.categories || [])); db.customers.push(...(seed.customers || [])); db.specialists.push(...(seed.specialists || [])); db.bookings.push(...(seed.bookings || [])); db.media.push(...(seed.media || [])); db.lookbook.push(...(seed.lookbook || []));
   db.creates = 0;
   const delegate = (name: string) => ({
     findUnique: async ({ where }: any) => db[name].find((row: any) => Object.entries(where).every(([key, value]) => row[key] === value)) || null,
@@ -53,7 +53,7 @@ function fakePrisma(seed: { categories?: any[]; customers?: any[]; specialists?:
     },
     create: async ({ data }: any) => {
       if (seed.failCreate) throw new Error("synthetic create failure");
-      if (db[name].some((row: any) => row.id === data.id || (name === "imports" && row.backupSha256 === data.backupSha256) || (name === "sections" && row.key === data.key))) throw Object.assign(new Error("duplicate"), { code: "P2002" });
+      if (db[name].some((row: any) => data.id !== undefined && row.id === data.id || name === "imports" && row.backupSha256 === data.backupSha256 || name === "sections" && data.key !== undefined && row.key === data.key)) throw Object.assign(new Error("duplicate"), { code: "P2002" });
       db.creates++;
       const row = { ...data };
       db[name].push(row);
@@ -300,4 +300,74 @@ test("commit revalidates changed relations and rolls back dependent rows", async
     assert.equal(db.history.length, 0);
     assert.equal(db.imports.length, 0);
   });
+});
+
+test("zero-import Phase 1 records a separate no-op attestation without changing not-applicable or creating business rows", async () => {
+  const { prisma, db } = fakePrisma({
+    media: [{ id: "existing-media-preserved", storageKey: "opaque-key", byteSize: 12, sha256: "a".repeat(64), mimeType: "image/jpeg", isPublic: true, everPublic: true }],
+    lookbook: [{ id: "existing-lookbook-preserved", titleFa: "Existing", categoryId: "cat-existing", videoMediaId: "existing-media-preserved" }],
+  });
+  const mediaBefore = structuredClone(db.media), lookbookBefore = structuredClone(db.lookbook);
+  let now = new Date("2036-01-03T00:00:00.000Z");
+  const service = new BrowserBackupImportService(prisma, () => new Date(now));
+  const source = backup({});
+  const adminId = "admin-noop-fixture";
+  const plan = await service.createPlan(source, adminId);
+  assert.equal(plan.totals.importable, 0);
+  assert.equal(plan.totals.skipped, 0);
+  assert.equal(plan.noOpEligible, true);
+  assert.equal(db.creates, 0, "planning must remain read-only");
+
+  const phase1 = await service.commit(source, adminId, plan.planToken, `IMPORT ${plan.backupSha256.slice(0, 12)}`);
+  assert.equal(phase1.verification?.status, "not-applicable");
+  assert.equal(phase1.imported, 0);
+  assert.ok(phase1.phase1PlanFingerprint);
+  const unattested = db.imports[0];
+  const { findValidPhase1NoopAttestation } = await import("../src/services/browserBackupImportService.js");
+  assert.equal(findValidPhase1NoopAttestation(unattested, plan.backupSha256, now), null);
+
+  const attested = await service.attestNoop(source, adminId, plan.planToken, `ATTEST NO-OP ${plan.backupSha256.slice(0, 12)}`, { conflicts: true, unsupported: true });
+  assert.equal(attested.verification?.status, "not-applicable", "attestation must never mutate the verification state");
+  assert.equal(attested.phase1NoopAttestation?.status, "no-op-attested");
+  assert.equal(attested.phase1NoopAttestation?.attestedBy, adminId);
+  assert.equal(attested.phase1NoopAttestation?.backupSha256, plan.backupSha256);
+  assert.equal(attested.phase1NoopAttestation?.planFingerprint, phase1.phase1PlanFingerprint);
+  assert.equal(attested.phase1NoopAttestation?.acceptance.skipped, false);
+  assert.equal(db.logs.length, 2, "Phase 1 commit and no-op attestation both have audit entries");
+  assert.equal(db.logs[1].action, "browserBackupNoopAttestation");
+  assert.equal(db.categories.length + db.services.length + db.customers.length + db.specialists.length + db.bookings.length + db.history.length + db.sections.length + db.notifications.length + db.audit.length, 0, "the no-op path must not create business rows");
+  assert.deepEqual(db.media, mediaBefore, "attestation must not alter existing MediaAsset rows");
+  assert.deepEqual(db.lookbook, lookbookBefore, "attestation must not alter existing Lookbook rows");
+
+  const ledger = db.imports[0];
+  assert.ok(findValidPhase1NoopAttestation(ledger, plan.backupSha256, now));
+  assert.equal(findValidPhase1NoopAttestation(ledger, "a".repeat(64), now), null, "a different backup digest cannot reuse the attestation");
+  assert.equal(findValidPhase1NoopAttestation(ledger, plan.backupSha256, now, "c".repeat(64)), null, "a different Plan fingerprint cannot reuse the attestation");
+  now = new Date("2036-01-04T00:00:00.001Z");
+  assert.equal(findValidPhase1NoopAttestation(ledger, plan.backupSha256, now), null, "expired attestations fail closed");
+  now = new Date("2036-01-03T00:00:00.000Z");
+  await assert.rejects(() => service.attestNoop(source, "another-admin", plan.planToken, `ATTEST NO-OP ${plan.backupSha256.slice(0, 12)}`, { conflicts: true, unsupported: true }), { code: "IMPORT_PLAN_INVALID" });
+});
+
+test("no-op attestation refuses importable and skipped rows, requires both explicit acceptances, and adopts legacy zero-import ledgers", async () => {
+  const { prisma, db } = fakePrisma();
+  const service = new BrowserBackupImportService(prisma, () => new Date("2036-01-03T00:00:00.000Z"));
+  const importableSource = backup({ [BACKUP_KEYS.categories]: [category("must-not-import", "must-not-import")] });
+  const importablePlan = await service.createPlan(importableSource, "admin-noop-fixture");
+  assert.ok(importablePlan.totals.importable > 0);
+  await assert.rejects(() => service.attestNoop(importableSource, "admin-noop-fixture", importablePlan.planToken, `ATTEST NO-OP ${importablePlan.backupSha256.slice(0, 12)}`, { conflicts: true, unsupported: true }), { code: "NOOP_ATTESTATION_INELIGIBLE" });
+
+  const skippedSource = backup({ [BACKUP_KEYS.lookbook]: [{ id: "bad-lookbook", categoryId: "missing-root", mediaType: "single" }] });
+  const skippedPlan = await service.createPlan(skippedSource, "admin-noop-fixture");
+  assert.ok(skippedPlan.totals.skipped > 0);
+  await assert.rejects(() => service.attestNoop(skippedSource, "admin-noop-fixture", skippedPlan.planToken, `ATTEST NO-OP ${skippedPlan.backupSha256.slice(0, 12)}`, { conflicts: true, unsupported: true }), { code: "NOOP_ATTESTATION_INELIGIBLE" });
+
+  const emptySource = backup({});
+  const emptyPlan = await service.createPlan(emptySource, "admin-noop-fixture");
+  await service.commit(emptySource, "admin-noop-fixture", emptyPlan.planToken, `IMPORT ${emptyPlan.backupSha256.slice(0, 12)}`);
+  await assert.rejects(() => service.attestNoop(emptySource, "admin-noop-fixture", emptyPlan.planToken, `ATTEST NO-OP ${emptyPlan.backupSha256.slice(0, 12)}`, { conflicts: false, unsupported: true }), { code: "NOOP_ACCEPTANCE_REQUIRED" });
+  delete db.imports[0].result.phase1PlanFingerprint;
+  const legacyLedgerAttestation = await service.attestNoop(emptySource, "admin-noop-fixture", emptyPlan.planToken, `ATTEST NO-OP ${emptyPlan.backupSha256.slice(0, 12)}`, { conflicts: true, unsupported: true });
+  assert.equal(legacyLedgerAttestation.verification?.status, "not-applicable");
+  assert.ok(legacyLedgerAttestation.phase1PlanFingerprint, "the server persists the recomputed Plan fingerprint when adopting a legacy zero-import ledger");
 });

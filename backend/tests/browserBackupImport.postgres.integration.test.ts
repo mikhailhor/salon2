@@ -9,6 +9,8 @@ import { createPrismaClient } from "../src/db.js";
 import type { PrismaClientLike } from "../src/repositories/prismaTypes.js";
 import { SalonService } from "../src/services/salonService.js";
 import { BrowserBackupImportService } from "../src/services/browserBackupImportService.js";
+import { findValidPhase1NoopAttestation } from "../src/services/browserBackupImportService.js";
+import { BrowserBackupMediaRecoveryService } from "../src/services/browserBackupMediaRecoveryService.js";
 import { CustomerAuthService } from "../src/services/customerAuthService.js";
 import { LocalMediaStorageService } from "../src/services/mediaStorageService.js";
 import { PublicStaticAssetResolver } from "../src/services/publicStaticAssetResolver.js";
@@ -62,6 +64,51 @@ const persistedHistory = (id: string, bookingId: string, customerId: string, cat
   specialistName: "Synthetic Specialist", serviceName: "Synthetic Service", pricePaid: 250000, status: "completed", ...overrides,
 });
 const persistedLookbook = (id: string, categoryId: string, subCategoryId: string | null) => ({ id, titleFa: "نمونه", titleEn: "Example", categoryId, subCategoryId, mediaType: "single" });
+
+test("PostgreSQL persists a zero-import no-op attestation and ActivityLog atomically in the existing JSON ledger", { skip: !testDatabaseUrl }, async (t) => {
+  const prisma = await createPrismaClient(testDatabaseUrl!) as PrismaClientLike;
+  const suffix = randomUUID().replaceAll("-", "");
+  const adminId = `noop-admin-${suffix}`;
+  const source = syntheticBackup(`noop-${suffix}`);
+  for (const entity of [BACKUP_KEYS.categories, BACKUP_KEYS.services, BACKUP_KEYS.customers, BACKUP_KEYS.specialists, BACKUP_KEYS.bookings, BACKUP_KEYS.history, BACKUP_KEYS.lookbook, BACKUP_KEYS.media, BACKUP_KEYS.sections, BACKUP_KEYS.notifications, BACKUP_KEYS.audit]) replaceBackupValue(source, entity, []);
+  replaceBackupValue(source, BACKUP_KEYS.settings, {});
+  await prisma.adminAccount.create({ data: { id: adminId, username: adminId, passwordHash: "synthetic-noop-admin-hash" } });
+  let ledgerSha: string | null = null;
+  t.after(async () => {
+    if (ledgerSha) await prisma.browserDataImport.deleteMany({ where: { backupSha256: ledgerSha } });
+    await prisma.activityLog.deleteMany({ where: { actorAdminId: adminId } });
+    await prisma.adminAccount.deleteMany({ where: { id: adminId } });
+    await prisma.$disconnect();
+  });
+
+  const businessCounts = async () => Promise.all([
+    prisma.serviceCategory.count(), prisma.legacyService.count(), prisma.customerProfile.count(), prisma.specialist.count(), prisma.booking.count(),
+    prisma.customerServiceHistory.count(), prisma.lookbookEntry.count(), prisma.mediaAsset.count(), prisma.cmsSection.count(), prisma.customerNotification.count(),
+  ]);
+  const before = await businessCounts();
+  const importer = new BrowserBackupImportService(prisma);
+  const recovery = new BrowserBackupMediaRecoveryService(prisma, new LocalMediaStorageService(join(tmpdir(), `noop-media-${suffix}`)));
+  const plan = await importer.createPlan(source, adminId);
+  assert.equal(plan.totals.importable, 0);
+  assert.equal(plan.totals.skipped, 0);
+  const phase1 = await importer.commit(source, adminId, plan.planToken, `IMPORT ${plan.backupSha256.slice(0, 12)}`);
+  assert.equal(phase1.verification?.status, "not-applicable");
+  ledgerSha = plan.backupSha256;
+  await assert.rejects(() => recovery.createPlan(source, adminId), { code: "PHASE1_IMPORT_NOT_VERIFIED" }, "Phase 2 must reject not-applicable without a no-op disposition");
+  const attested = await importer.attestNoop(source, adminId, plan.planToken, `ATTEST NO-OP ${plan.backupSha256.slice(0, 12)}`, { conflicts: true, unsupported: true });
+  assert.equal(attested.verification?.status, "not-applicable");
+  assert.equal(attested.phase1NoopAttestation?.status, "no-op-attested");
+  const phase2Plan = await recovery.createPlan(source, adminId);
+  assert.equal(phase2Plan.noRecoveryItems, true, "a valid attestation opens the Phase 2 Plan gate without making an empty recovery committable");
+
+  const ledger = await prisma.browserDataImport.findUnique({ where: { backupSha256: plan.backupSha256 } });
+  assert.equal((ledger?.result as any).verification.status, "not-applicable");
+  assert.ok(findValidPhase1NoopAttestation(ledger, plan.backupSha256, new Date()));
+  const audit = await prisma.activityLog.findMany({ where: { actorAdminId: adminId, action: "browserBackupNoopAttestation", entityId: plan.backupSha256 } });
+  assert.equal(audit.length, 1);
+  assert.deepEqual(await businessCounts(), before, "attestation writes no business table rows");
+  await assert.rejects(() => importer.attestNoop(source, `other-admin-${suffix}`, plan.planToken, `ATTEST NO-OP ${plan.backupSha256.slice(0, 12)}`, { conflicts: true, unsupported: true }), { code: "IMPORT_PLAN_INVALID" });
+});
 
  test("PostgreSQL relation plans verify exact booking/history identity and root-child category pairs", { skip: !testDatabaseUrl }, async (t) => {
   const prisma = await createPrismaClient(testDatabaseUrl!) as PrismaClientLike;

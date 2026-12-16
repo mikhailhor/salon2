@@ -14,6 +14,10 @@ test("preview remains read-only and exposes an explicit confirmation-gated impor
   assert.doesNotMatch(component, /localStorage|sessionStorage|indexedDB/);
   assert.match(component, /\/api\/admin\/migration-import\/plan/);
   assert.match(component, /\/api\/admin\/migration-import\/commit/);
+  assert.match(component, /\/api\/admin\/migration-import\/attest-noop/);
+  assert.match(component, /ATTEST NO-OP \$\{importPlan\.backupSha256\.slice\(0, 12\)\}/);
+  assert.match(component, /verification همچنان <strong>not-applicable<\/strong>/);
+  assert.match(component, /هر مورد skipped/);
   assert.match(component, /IMPORT \$\{importPlan\.backupSha256\.slice\(0, 12\)\}/);
   assert.match(component, /قابل درج/);
   assert.match(component, /پشتیبانی‌نشده/);
