@@ -359,6 +359,58 @@ test("static import never promotes private history media or exposes private asse
   assert.equal(resolverCalls, 0, "private history paths and URL references must not be opened or fetched");
 });
 
+test("CMS section review classifies existing ID/key collisions consistently with plan counters", async (t) => {
+  const scenarios = [
+    {
+      name: "existing database ID with a new key",
+      source: { id: "section-id-existing", key: "section-key-new" },
+      existing: { id: "section-id-existing", key: "section-key-old" },
+    },
+    {
+      name: "new ID with an existing database key",
+      source: { id: "section-id-new", key: "section-key-existing" },
+      existing: { id: "section-id-old", key: "section-key-existing" },
+    },
+    {
+      name: "both ID and key exist in the database",
+      source: { id: "section-id-existing-both", key: "section-key-existing-both" },
+      existing: { id: "section-id-existing-both", key: "section-key-existing-both" },
+    },
+  ];
+
+  for (const scenario of scenarios) await t.test(scenario.name, async () => {
+    const { backup } = fixture();
+    resealStorageValue(backup, BACKUP_KEYS.sections, []);
+    resealStorageValue(backup, BACKUP_KEYS.cmsContent, { sections: [{
+      ...scenario.source,
+      titleFa: "Synthetic section",
+      image: "https://cdn.invalid/synthetic-section.jpg",
+      order: 1,
+    }] });
+    const { prisma } = fakeImportPrisma({ sections: [scenario.existing] });
+
+    const plan = await new BrowserBackupImportService(prisma).createPlan(backup, "admin-synthetic");
+    const records = plan.review.records.filter((record: any) => record.entity === "sections");
+    const record = records[0];
+    const statusCounts = Object.fromEntries(["importable", "conflicting", "unsupported", "skipped"].map((status) => [
+      status,
+      records.filter((item: any) => item.status === status).length,
+    ]));
+
+    assert.equal(records.length, 1);
+    assert.equal(record.status, "conflicting");
+    assert.equal(record.reasonCode, "existing-cms-section-preserved");
+    assert.deepEqual(statusCounts, {
+      importable: plan.byEntity.sections.importable,
+      conflicting: plan.byEntity.sections.conflicting,
+      unsupported: plan.byEntity.sections.unsupported,
+      skipped: plan.byEntity.sections.skipped,
+    });
+    assert.equal(plan.byEntity.sections.conflicting, 1);
+    assert.equal(plan.byEntity.sections.unsupported, 0);
+  });
+});
+
 test("existing category and specialist IDs are conflicts before incomplete or unsupported image fields are assessed", async () => {
   const { backup } = fixture();
   resealStorageValue(backup, BACKUP_KEYS.categories, [{ id: "already-category", image: "https://cdn.invalid/old.jpg" }]);

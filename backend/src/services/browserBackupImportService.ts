@@ -190,7 +190,7 @@ export class BrowserBackupImportService {
     if (arrays.duplicateSettingsConflict) byEntity.settings.conflicting++;
 
     const candidates: Record<string, Row[]> = {};
-    const dbIds = async (delegateName: string, rows: Row[]) => {
+    const dbIds = async (delegateName: string, rows: Row[]): Promise<Set<string> | null> => {
       const delegate = (this.prisma as any)[delegateName];
       if (!delegate || !rows.length) return null;
       const found = await delegate.findMany({ where: { id: { in: rows.map((row) => row.id).filter(validId) } }, select: { id: true } });
@@ -393,14 +393,19 @@ export class BrowserBackupImportService {
     byEntity.media.importable = candidates.media.length;
 
     const sectionRows = arrays.sections, sectionDb = (this.prisma as any).cmsSection;
+    const occupiedSectionKeys = new Set<string>();
+    const existingSectionIds = new Set<string>();
+    const duplicateSectionKeys = unique(sectionRows, "key");
     candidates.sections = [];
     if (sectionRows.length && !sectionDb) byEntity.sections.unsupported += sectionRows.length;
     else if (sectionRows.length) {
-      const occupiedKeys = new Set((await sectionDb.findMany({ where: { key: { in: sectionRows.map((row) => row.key).filter((key) => typeof key === "string") } }, select: { key: true } })).map((row: any) => row.key));
-      const duplicateKeys = unique(sectionRows, "key"), sectionDbIds = await dbIds("cmsSection", sectionRows) ?? new Set<string>(), duplicateIds = unique(sectionRows, "id");
+      for (const row of await sectionDb.findMany({ where: { key: { in: sectionRows.map((row) => row.key).filter((key) => typeof key === "string") } }, select: { key: true } })) occupiedSectionKeys.add(row.key);
+      const foundSectionIds = await dbIds("cmsSection", sectionRows);
+      if (foundSectionIds) for (const id of foundSectionIds) existingSectionIds.add(id);
+      const duplicateKeys = duplicateSectionKeys, sectionDbIds = existingSectionIds, duplicateIds = unique(sectionRows, "id");
       for (const row of sectionRows) {
         if (!validId(row.id) || !safeText(row.key, 200) || !row.key || !safeText(row.titleFa, 1000) || !row.titleFa || !safeText(row.titleEn ?? "", 1000) || !safeText(row.subtitle ?? "", 2000) || !safeText(row.description ?? "", 8000) || !["image", "video"].every((key) => row[key] == null || safeText(row[key], 2048) && !row[key].startsWith("data:")) || !["imageMediaId", "videoMediaId"].every((key) => row[key] == null || validId(row[key])) || !Number.isInteger(row.order ?? 0) || row.mode !== undefined && !["both", "cinematic", "standard"].includes(row.mode)) { byEntity.sections.skipped++; continue; }
-        if (occupiedKeys.has(row.key) || duplicateKeys.has(row.key) || sectionDbIds.has(row.id) || duplicateIds.has(row.id)) { byEntity.sections.conflicting++; continue; }
+        if (occupiedSectionKeys.has(row.key) || duplicateKeys.has(row.key) || sectionDbIds.has(row.id) || duplicateIds.has(row.id)) { byEntity.sections.conflicting++; continue; }
         candidates.sections.push(row);
       }
     }
@@ -735,7 +740,10 @@ export class BrowserBackupImportService {
         let fields: string[] = [];
         if (entity === "categories" && validId(row.id) && dbCategoryIds.has(row.id) || entity === "specialists" && validId(row.id) && specialistIdsInDb.has(row.id) || entity === "lookbook" && validId(row.id) && lookbookDbIds.has(row.id)) {
           status = "conflicting"; reasonCode = "existing-id-preserved";
+        } else if (entity === "sections" && (validId(row.id) && existingSectionIds.has(row.id) || typeof row.key === "string" && occupiedSectionKeys.has(row.key))) {
+          status = "conflicting"; reasonCode = "existing-cms-section-preserved"; fields = ["id", "key"].filter((field) => Object.hasOwn(row, field));
         } else if (duplicateIds.has(row.id)) { status = "conflicting"; reasonCode = "duplicate-source-id"; }
+        else if (entity === "sections" && typeof row.key === "string" && duplicateSectionKeys.has(row.key)) { status = "conflicting"; reasonCode = "duplicate-source-cms-section-key"; fields = ["key"]; }
         else if (entity === "categories" && typeof row.slug === "string" && dbCategorySlugs.has(row.slug)) { status = "conflicting"; reasonCode = "existing-slug-preserved"; fields = ["slug"]; }
         else if (staticFailureReasons.has(row)) { status = "unsupported"; reasonCode = staticFailureReasons.get(row)!; fields = ["image", "beforeImage", "afterImage", "videoUrl", "videoThumbnail", "video", "imageMediaId", "beforeMediaId", "afterMediaId", "videoMediaId", "thumbnailMediaId"].filter((field) => Object.hasOwn(row, field)); }
         else if (unknownFields.length) {
