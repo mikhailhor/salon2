@@ -689,4 +689,5 @@ model PaymentSubmission {
   @@index([bookingId, submittedAt(sort: Desc)])
   @@index([customerProfileId, submittedAt(sort: Desc)])
   @@index([status, submittedAt])
+  @@index([guestPaymentAccessId, submittedAt(sort: Desc)], map: "PaymentSubmission_guestPaymentAccessId_submittedAt_idx")
 }
