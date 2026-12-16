@@ -359,6 +359,41 @@ test("static import never promotes private history media or exposes private asse
   assert.equal(resolverCalls, 0, "private history paths and URL references must not be opened or fetched");
 });
 
+test("CMS section review records classify existing IDs and keys as conflicts, matching plan counters", async () => {
+  const { backup } = fixture();
+  const sections = Array.from({ length: 5 }, (_, index) => ({
+    id: `existing-section-${index + 1}`,
+    key: `existing-section-key-${index + 1}`,
+    titleFa: `Synthetic section ${index + 1}`,
+    image: `https://cdn.invalid/section-${index + 1}.jpg`,
+    order: index + 1,
+  }));
+  resealStorageValue(backup, BACKUP_KEYS.sections, []);
+  resealStorageValue(backup, BACKUP_KEYS.cmsContent, { sections });
+  const { prisma } = fakeImportPrisma({
+    sections: sections.map(({ id, key }) => ({ id, key })),
+  });
+
+  const plan = await new BrowserBackupImportService(prisma).createPlan(backup, "admin-synthetic");
+  const records = plan.review.records.filter((record: any) => record.entity === "sections");
+  const statusCounts = Object.fromEntries(["importable", "conflicting", "unsupported", "skipped"].map((status) => [
+    status,
+    records.filter((record: any) => record.status === status).length,
+  ]));
+
+  assert.equal(plan.byEntity.sections.conflicting, 5);
+  assert.equal(plan.byEntity.sections.unsupported, 0);
+  assert.equal(records.length, 5);
+  assert.deepEqual(statusCounts, {
+    importable: plan.byEntity.sections.importable,
+    conflicting: plan.byEntity.sections.conflicting,
+    unsupported: plan.byEntity.sections.unsupported,
+    skipped: plan.byEntity.sections.skipped,
+  });
+  assert.ok(records.every((record: any) => record.reasonCode === "existing-cms-section-preserved"));
+  assert.ok(records.every((record: any) => record.fields.includes("key")));
+});
+
 test("existing category and specialist IDs are conflicts before incomplete or unsupported image fields are assessed", async () => {
   const { backup } = fixture();
   resealStorageValue(backup, BACKUP_KEYS.categories, [{ id: "already-category", image: "https://cdn.invalid/old.jpg" }]);
