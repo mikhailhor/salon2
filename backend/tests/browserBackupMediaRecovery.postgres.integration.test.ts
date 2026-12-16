@@ -100,9 +100,9 @@ test("PostgreSQL Phase 2 safely attaches existing Lookbook videos, creates new e
   const originalGet = rawStorage.get.bind(rawStorage);
   const originalPut = rawStorage.put.bind(rawStorage);
   let failNextRead = false;
-  let writesSinceRetryPlan = 0;
+  let readsAfterArmedFailure = 0;
   (rawStorage as any).get = async (key: string) => {
-    if (failNextRead) { failNextRead = false; throw new Error("synthetic transient readback interruption after transaction commit"); }
+    if (failNextRead && ++readsAfterArmedFailure === 2) { failNextRead = false; throw new Error("synthetic transient readback interruption after transaction commit"); }
     return originalGet(key);
   };
 
@@ -295,7 +295,7 @@ test("PostgreSQL Phase 2 safely attaches existing Lookbook videos, creates new e
     const object = await originalPut(bytes);
     objectKeys.add(object.storageKey);
     putCount++;
-    if (putCount === 5) failNextRead = true;
+    if (putCount === 5) { failNextRead = true; readsAfterArmedFailure = 0; }
     return object;
   };
   const commitPending = await app.inject({ method: "POST", url: commitUrl, headers, payload: { backup, planToken: freshPlan.planToken, confirmation: freshPlan.confirmationPhrase } });
