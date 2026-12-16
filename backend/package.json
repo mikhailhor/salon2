@@ -15,7 +15,8 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "prisma db seed",
-    "media:build-playback": "node --env-file-if-exists=.env --import tsx scripts/create-video-playback-variants.ts"
+    "media:build-playback": "node --env-file-if-exists=.env --import tsx scripts/create-video-playback-variants.ts",
+    "media:build-lookbook-playback": "node --import tsx scripts/build-lookbook-playback-variants.ts"
   },
   "dependencies": {
     "@fastify/proxy-addr": "^5.1.3",
