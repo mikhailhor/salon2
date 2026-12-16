@@ -20,7 +20,10 @@ import { PersistentDataService } from "./services/persistentDataService.js";
 import { BrowserBackupPreviewService, PrismaBrowserBackupPreviewRepository } from "./services/browserBackupPreviewService.js";
 import { BrowserBackupImportService } from "./services/browserBackupImportService.js";
 import { BrowserBackupMediaRecoveryService } from "./services/browserBackupMediaRecoveryService.js";
+import { parseTrustedProxyCidrs } from "./trustedProxyConfig.js";
 
+// Validate proxy trust before initializing Prisma or attempting admin bootstrap.
+const trustedProxyCidrs = parseTrustedProxyCidrs(process.env.TRUSTED_PROXY_CIDRS);
 const port = Number(process.env.PORT ?? 4000);
 const host = process.env.HOST ?? "127.0.0.1";
 if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error("PORT must be an integer between 1 and 65535");
@@ -72,6 +75,7 @@ const app = buildApp(salonService, {
   browserBackupMediaRecovery,
   allowedAdminOrigins,
   allowedCustomerOrigins,
+  trustedProxyCidrs,
 });
 
 async function shutdown(signal: string) {
