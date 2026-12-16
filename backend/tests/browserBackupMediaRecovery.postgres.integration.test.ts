@@ -20,14 +20,6 @@ import { staticMediaId, staticReferenceKey, MAX_PLAN_STATIC_BYTES } from "../src
 const testDatabaseUrl = process.env.CI === "true" ? process.env.TEST_DATABASE_URL : undefined;
 const origin = "https://phase2-media-ci.salon.invalid";
 const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
-const originalVideoPaths = [
-  "/salonJafar_linda/color/color-silver-streaks.mp4",
-  "/salonJafar_linda/color/color-wavy-silver.mp4",
-];
-const expectedOriginalVideos = [
-  { byteSize: 47_163_433, sha256: "c5194dcce4ddc17a97978cc1a809af6096c6a8efbd140020c3e7742a566e5785" },
-  { byteSize: 32_453_552, sha256: "5eabd91b7473646a8ecaad61c034f8ebd3d6d0ee02c1db38247a080594fcb249" },
-];
 const phase1Verification = { status: "verified", checksPassed: 13, checksTotal: 13, failedCheckGroups: [], verifiedAt: "2036-01-01T00:00:00.000Z" };
 
 function createBackup(input: { categoryId: string; lookbookIds: string[]; videoPaths: string[]; ordinaryVideos?: Array<{ id: string; videoUrl: string; videoMediaId: string }>; mediaUrls: string[]; suffix: string }) {
@@ -90,9 +82,11 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   const lookbookIds = [`ci-phase2-lookbook-a-${suffix}`, `ci-phase2-lookbook-b-${suffix}`];
   const normalLookbookIds = Array.from({ length: 3 }, (_, index) => `ci-phase1-normal-lookbook-${index + 1}-${suffix}`);
   const recoveryLookbookIds = [...lookbookIds, ...normalLookbookIds];
+  const originalVideoPaths = ["/videos/synthetic-original-a.mp4", "/videos/synthetic-original-b.mp4"];
   const backupShaRows: string[] = [];
   let adminId: string | undefined;
   let directory: string | undefined;
+  let sourceVideoRoot: string | undefined;
   let overLimitRoot: string | undefined;
   let app: ReturnType<typeof buildApp> | undefined;
   let seedMediaId: string | undefined;
@@ -111,14 +105,18 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
     return originalGet(key);
   };
 
-  const publicResolver = new PublicStaticAssetResolver();
+  sourceVideoRoot = await mkdtemp(join(tmpdir(), "salon-phase2-source-videos-"));
+  await mkdir(join(sourceVideoRoot, "videos"), { recursive: true });
+  const syntheticSourceVideos = originalVideoPaths.map((path, index) => ({ path, bytes: makeMp4((30 + index) * 1024 * 1024 + 17 * (index + 1), 0x41 + index) }));
+  for (const item of syntheticSourceVideos) await writeFile(join(sourceVideoRoot, item.path.slice(1)), item.bytes);
+  const publicResolver = new PublicStaticAssetResolver(sourceVideoRoot);
   const sourceSnapshots = new Map<string, ResolvedPublicAsset>();
   for (const path of originalVideoPaths) {
     const asset = await publicResolver.read(path);
-    assert.ok(asset, `CI checkout must contain readable source video ${path}`);
+    assert.ok(asset, `synthetic CI fixture must be readable: ${path}`);
     sourceSnapshots.set(path, asset);
   }
-  assert.deepEqual(originalVideoPaths.map((path) => ({ byteSize: sourceSnapshots.get(path)!.byteSize, sha256: sourceSnapshots.get(path)!.sha256 })), expectedOriginalVideos, "the protected public originals must match their read-only inventory");
+  assert.deepEqual(originalVideoPaths.map((path) => ({ byteSize: sourceSnapshots.get(path)!.byteSize, sha256: sourceSnapshots.get(path)!.sha256 })), syntheticSourceVideos.map((item) => ({ byteSize: item.bytes.length, sha256: sha256(item.bytes) })), "the generated test sources must resolve byte-for-byte");
   overLimitRoot = await mkdtemp(join(tmpdir(), "salon-phase2-overlimit-source-"));
   const oversizePath = "/legacy/over-limit.jpg";
   const oversizeFile = join(overLimitRoot, "legacy", "over-limit.jpg");
@@ -172,6 +170,7 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
     for (const key of objectKeys) await rawStorage.remove(key).catch(() => undefined);
     await prisma.$disconnect();
     if (directory) await rm(directory, { recursive: true, force: true });
+    if (sourceVideoRoot) await rm(sourceVideoRoot, { recursive: true, force: true });
     if (overLimitRoot) await rm(overLimitRoot, { recursive: true, force: true });
   });
 
@@ -273,7 +272,7 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   const freshPlanResponse = await app.inject({ method: "POST", url: planUrl, headers, payload: { backup } });
   assert.equal(freshPlanResponse.statusCode, 200);
   const freshPlan = freshPlanResponse.json().data;
-  const expectedFreshPlanBytes = expectedOriginalVideos.reduce((sum, video) => sum + video.byteSize, 0) + fourDataUrls.reduce((sum, url) => sum + Buffer.from(url.split(",")[1], "base64").length, 0);
+  const expectedFreshPlanBytes = syntheticSourceVideos.reduce((sum, video) => sum + video.bytes.length, 0) + fourDataUrls.reduce((sum, url) => sum + Buffer.from(url.split(",")[1], "base64").length, 0);
   assert.equal(freshPlan.eligibleLookbookVideoCount, 2);
   assert.equal(freshPlan.quarantineRecordCount, 5);
   assert.equal(freshPlan.items.length, 7);

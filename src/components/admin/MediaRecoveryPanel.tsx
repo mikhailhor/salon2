@@ -12,6 +12,7 @@ type RecoveryPlan = {
   aggregateLimitBytes: number;
   aggregateWithinLimit: boolean;
   canCommit: boolean;
+  noRecoveryItems?: boolean;
   blockedReason: string | null;
   alreadyCommitted?: boolean;
   recoveryStatus?: string;
@@ -57,7 +58,7 @@ export default function MediaRecoveryPanel() {
       setPlan(result);
       setMessage(result.alreadyCommitted
         ? result.recoveryStatus === "verified" ? "این بازیابی قبلاً ثبت و تأیید شده است؛ هیچ رکورد یا فایلی دوباره ساخته نمی‌شود." : "داده‌های بازیابی قبلاً ثبت شده‌اند و تأیید نهایی pending است؛ می‌توانید فقط بررسی بایت‌ها و مراجع را دوباره اجرا کنید."
-        : result.canCommit ? "برنامه آماده است؛ هنوز هیچ نوشتنی انجام نشده است." : "برنامهٔ بررسی ساخته شد، اما مجموع بایت‌های قابل ذخیره از سقف مجاز فراتر می‌رود.");
+        : result.canCommit ? "برنامه آماده است؛ هنوز هیچ نوشتنی انجام نشده است." : result.noRecoveryItems ? "برای این نسخه پشتیبان مورد واجد شرایط Phase 2 وجود ندارد؛ چیزی ثبت نمی‌شود و این وضعیت به‌معنای تکمیل مهاجرت نیست." : result.blockedReason === "aggregate-128-mib-budget-exceeded" ? "برنامهٔ بررسی ساخته شد، اما مجموع بایت‌های قابل ذخیره از سقف مجاز فراتر می‌رود." : "این برنامه قابل ثبت نیست؛ وضعیت و علت مسدودشدن را بررسی کنید.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "ساخت برنامه انجام نشد."); }
     finally { setBusy(false); }
   };

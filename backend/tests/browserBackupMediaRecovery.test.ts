@@ -156,8 +156,69 @@ test("Phase 2 preserves exact oversized video bytes, quarantines unknown visibil
   assert.equal(db.media.length, 2);
 });
 
-test("Phase 2 rejects explicit private visibility instead of silently quarantining or changing policy", async () => {
-  const { backupValue } = testBackup();
+test("Phase 2 preserves arbitrary candidate counts from the selected backup and keeps private media separate", async () => {
+  const video = videoBytes(25 * 1024 * 1024 + 23, "isom");
+  const originalVideo = Buffer.from(video);
+  const path = "/videos/one-eligible-video.mp4";
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x22]);
+  const mediaRows = [
+    { id: "unknown-a", url: `data:image/jpeg;base64,${jpeg.toString("base64")}`, filename: "unknown-a.jpg", altText: "", mimeType: "image/jpeg", uploadedAt: "2036-01-01", usedIn: [] },
+    { id: "unknown-b", url: "https://external.invalid/unknown-b.jpg", filename: "unknown-b.jpg", altText: "", mimeType: "image/jpeg", uploadedAt: "2036-01-01", usedIn: [] },
+    { id: "explicit-private", url: "https://external.invalid/private.jpg", filename: "private.jpg", altText: "private", mimeType: "image/jpeg", uploadedAt: "2036-01-01", usedIn: [], isPublic: false, everPublic: false },
+  ];
+  const source = backup({
+    [BACKUP_KEYS.categories]: [{ id: "root-a", slug: "root-a", nameFa: "دسته", nameEn: "Category", parentId: null }],
+    [BACKUP_KEYS.lookbook]: [{ id: "look-one", titleFa: "ویدیو", categoryId: "root-a", mediaType: "video", videoUrl: path }],
+    [BACKUP_KEYS.media]: mediaRows,
+  });
+  const parsed = parseBrowserBackupForImport(source);
+  const { prisma, db } = memoryPrisma(parsed.backupSha256);
+  const { storage } = fakeStorage();
+  const asset = { bytes: video, mimeType: "video/mp4", byteSize: video.length, sha256: digest(video), filename: "one-eligible-video.mp4" };
+  const service = new BrowserBackupMediaRecoveryService(prisma, storage, {
+    read: async (candidate: unknown) => candidate === path ? asset : null,
+    stat: async (candidate: unknown) => candidate === path ? { byteSize: video.length } : null,
+  });
+  const plan = await service.createPlan(source, "admin-arbitrary-counts");
+  assert.equal(plan.eligibleLookbookVideoCount, 1);
+  assert.equal(plan.quarantineRecordCount, 2);
+  assert.equal(plan.items.length, 3);
+  const result = await service.commit(source, "admin-arbitrary-counts", plan.planToken, plan.confirmationPhrase);
+  assert.equal(result.verification.status, "verified");
+  assert.equal(result.verification.checksPassed, result.verification.checksTotal);
+  assert.equal(db.lookbook.length, 1);
+  assert.equal(db.quarantine.length, 2);
+  assert.equal(db.usage.length, 1);
+  assert.ok(db.quarantine.every((row) => row.visibilityStatus === "unknown"));
+  assert.ok(db.media.every((row) => row.isPublic === true && row.everPublic === true));
+  assert.deepEqual(video, originalVideo, "original source bytes are not mutated");
+});
+
+test("Phase 2 no-op plans are explicit and cannot be committed; unclassifiable local videos fail closed", async () => {
+  const noTargets = backup({
+    [BACKUP_KEYS.media]: [{ id: "explicit-public", url: "https://external.invalid/public.jpg", filename: "public.jpg", altText: "", mimeType: "image/jpeg", uploadedAt: "2036-01-01", usedIn: [], isPublic: true, everPublic: true }],
+  });
+  const parsed = parseBrowserBackupForImport(noTargets);
+  const { prisma, db } = memoryPrisma(parsed.backupSha256);
+  const { storage } = fakeStorage();
+  const noOpPlan = await new BrowserBackupMediaRecoveryService(prisma, storage).createPlan(noTargets, "admin-noop");
+  assert.equal(noOpPlan.noRecoveryItems, true);
+  assert.equal(noOpPlan.recoveryStatus, "not-applicable");
+  assert.equal(noOpPlan.canCommit, false);
+  assert.equal(noOpPlan.planToken, null);
+  assert.equal(db.recovery.length + db.quarantine.length + db.lookbook.length, 0);
+
+  const unresolvedVideo = backup({
+    [BACKUP_KEYS.categories]: [{ id: "root-a", slug: "root-a", nameFa: "دسته", nameEn: "Category", parentId: null }],
+    [BACKUP_KEYS.lookbook]: [{ id: "look-missing", titleFa: "ویدیو حل‌نشده", categoryId: "root-a", mediaType: "video", videoUrl: "/missing/or-unreadable.mp4" }],
+  });
+  const missingParsed = parseBrowserBackupForImport(unresolvedVideo);
+  const missingPrisma = memoryPrisma(missingParsed.backupSha256).prisma;
+  await assert.rejects(() => new BrowserBackupMediaRecoveryService(missingPrisma, storage, { read: async () => null, stat: async () => null }).createPlan(unresolvedVideo, "admin-unresolved"), { code: "LOOKBOOK_VIDEO_SOURCE_UNAVAILABLE" });
+});
+
+test("Phase 2 leaves explicit private visibility untouched and quarantines only rows whose visibility is unknown", async () => {
+  const { backupValue, videos } = testBackup();
   const rows = JSON.parse(backupValue.data.localStorage[BACKUP_KEYS.media]);
   rows[0].isPublic = false; rows[0].everPublic = false;
   const changed = backup({
@@ -166,9 +227,15 @@ test("Phase 2 rejects explicit private visibility instead of silently quarantini
     [BACKUP_KEYS.media]: rows,
   });
   const parsed = parseBrowserBackupForImport(changed);
-  const { prisma } = memoryPrisma(parsed.backupSha256);
+  const { prisma, db } = memoryPrisma(parsed.backupSha256);
   const { storage } = fakeStorage();
-  await assert.rejects(() => new BrowserBackupMediaRecoveryService(prisma, storage, { read: async () => null }).createPlan(changed, "admin-1"), { code: "QUARANTINE_SOURCE_COUNT_MISMATCH" });
+  const sourceAssets = new Map(videos.map((bytes, index) => [`/videos/phase-two-${index + 1}.mp4`, { bytes, mimeType: "video/mp4", byteSize: bytes.length, sha256: digest(bytes), filename: `phase-two-${index + 1}.mp4` }]));
+  const plan = await new BrowserBackupMediaRecoveryService(prisma, storage, { read: async (path: unknown) => sourceAssets.get(String(path)) ?? null }).createPlan(changed, "admin-1");
+  assert.equal(plan.eligibleLookbookVideoCount, 2);
+  assert.equal(plan.quarantineRecordCount, 4);
+  assert.equal(plan.items.some((item: any) => item.sourceRef === "media-001"), false, "the explicit private row is not treated as unknown visibility");
+  assert.equal(plan.noDatabaseWritesPerformed, true);
+  assert.equal(db.quarantine.length + db.recovery.length + db.lookbook.length, 0);
 });
 
 test("Phase 2 removes freshly written objects and rolls back inserts when the serializable transaction fails", async () => {

@@ -1,104 +1,44 @@
-# Browser-storage migration inventory
+# Browser backup and storage inventory
 
-## Scope and inventory
+## Current source-of-truth status
 
-This is a source-code inventory for planning a later, separately reviewed importer. It contains no production or customer records. The export preserves raw values for supported LocalStorage keys; no persistence or import behavior is changed by this inventory.
+This document describes the current application and the legacy browser backup format; it is not evidence about any user's browser profile. The audited business UI is API-backed: `src/context/DataContext.tsx` reads durable state from PostgreSQL APIs and reports API failure rather than hydrating domain state from LocalStorage or falling back to seeds. Current `AuthContext` is also server-session/API backed. The old LocalStorage collections remain relevant as possible historical browser backups, but are not the current persistence path. `storage.ts` still declares their key names and generic read/write helpers; their declaration alone does not establish active usage. Two presentation preferences remain in LocalStorage: `salon-quality` and `solene-cinematic`.
 
-| Key / source | Shape and relationships | Read/write locations | PostgreSQL / status |
-|---|---|---|---|
-| `salon_categories_v2` | `ServiceCategory[]`; category IDs and optional parent IDs link to specialists, bookings, lookbook and history. | `DataContext` initialization, boot migration, state writes and category refresh; `storage.ts`. | `ServiceCategory`; actively persisted in browser and backend, not guaranteed synchronized. |
-| `salon_services_v2` | Legacy service collection; no active model use found. | Declared in `STORAGE_KEYS`; no active `DataContext` read/write found. | Dormant browser key; `ServiceCategory` is the current catalog table. Include if present; importer must inspect before mapping. |
-| `salon_specialists_v2` | `Specialist[]`, profiles/category IDs and schedule arrays. | `DataContext` initialization, boot migration and writes; `storage.ts`. | `Specialist`, `SpecialistCategory`, `WorkingHour`, `WorkingBreak`, `SpecialistDayOff`; browser and PostgreSQL can diverge. |
-| `salon_lookbook_v2` | `LookbookItem[]`; category links plus image/video/thumbnail references and display fields. | `DataContext` initialization, boot migration and writes; admin local flows. | `LookbookEntry` and media relations; current browser/admin flows may remain local despite backend APIs. |
-| `salon_bookings_v2` | `Booking[]`; customer contact and category, service, specialist, time, payment/status identifiers. | `DataContext` initialization, boot migration, writes and local/demo CRUD; booking modal also posts new bookings to API. | `Booking`; local legacy and API records may coexist and require conflict review. |
-| `salon_customers_v2` | `Customer[]`; profile/contact fields and possible legacy plaintext password. | `DataContext` initialization/writes; `AuthContext` local registration/login. | `CustomerProfile`, `CustomerCredential`; local auth/profile and server auth are separate flows. Preserve for migration, treat as highly confidential. |
-| `salon_history_v2` | `BeautyHistory[]`; customer, booking, category and specialist IDs plus media references. | `DataContext` initialization/writes; customer and admin history flows. | `CustomerServiceHistory`; browser IDs/media may not match server entities. |
-| `salon_media_v2` | `MediaItem[]`; URL, MIME/name/size, timestamps and usage labels. | `DataContext` initialization/writes; admin media flows. | `MediaAsset`/`MediaUsage` with file bytes stored separately; URL references are not bundled. |
-| `salon_sections_v2` | `SiteSection[]`; CMS content may reference images/media. | `DataContext` initialization/writes; admin CMS state. | `CmsSection`/`CmsHero`; browser CMS state not guaranteed synchronized with API. |
-| `salon_settings_v2` | `SiteSettings`; global site/booking display settings. | `DataContext` initialization/writes; admin settings. | `SiteConfiguration`, `SalonSettings` and related settings models; shape mapping required. |
-| `salon_notifications_v2` | `NotificationItem[]`; customer ID, message and read status. | `DataContext` initialization/writes; booking/customer flows. | `CustomerNotification`; local and server notifications may not be equivalent. |
-| `salon_audit_v2` | `AuditLog[]`; entity/entity ID and optional user ID; locally capped. | `DataContext` initialization/writes and local CRUD audit helpers. | `ActivityLog`; distinct schema and incomplete retention. |
-| `salon_auth_v2` | Current customer/auth snapshot; may retain sensitive user state. | `AuthContext` reads/writes/clears; not read by exporter. | `CustomerSession`/server cookie are separate. **Excluded** from backup; value never read. |
-| `salon_cms_v2` | Legacy compound `CmsContent` (sections/settings/hero); no active use found. | Declared in `STORAGE_KEYS`; no active consumer found. | No single table; related backend CMS/configuration models. Include raw if present to avoid losing legacy data. |
-| `salon_non_brow_subs_cleanup_v1` | Boolean one-time cleanup marker, not a domain collection. | Read/set by `DataContext` boot migration. | No PostgreSQL entity; included as migration provenance metadata. |
-| `salon-quality` | `lite`/`full` display-performance preference. | Direct `window.localStorage.getItem/setItem` in `src/hooks/usePerformance.ts`. | Browser-only preference; **excluded** from backup and reported by key name only. |
-| `solene-cinematic` | `on`/`off` cinematic-mode preference. | Direct `localStorage.getItem/setItem` in `src/context/SalonContext.tsx`. | Browser-only preference; **excluded** from backup and reported by key name only. |
+## Export contract
 
-**Counts:** 15 names are declared in `STORAGE_KEYS`; 11 domain collections/settings are actively loaded/saved by `DataContext`, plus the one-time cleanup marker and the auth snapshot. The `services` and compound `cmsContent` declarations are currently dormant. The export manifest supports 14 declared keys (all except `salon_auth_v2`); `salon-quality` and `solene-cinematic` are known, reported omissions and are not read/exported. Exact names originate in `src/lib/storage.ts` and `src/hooks/usePerformance.ts` / `src/context/SalonContext.tsx`.
+`src/lib/browserDataExport.ts` and `tests/browserDataExport.test.ts` define the exporter. On an explicit administrator action it reads supported LocalStorage values as raw strings, without parsing or rewriting values in the payload, and downloads a JSON file locally. Per-key UTF-8 byte length, optional top-level array count, and optional SHA-256 are metadata; unavailable Web Crypto produces a warning rather than changing the raw value. The export is not an atomic cross-key snapshot.
 
-## Entity shapes, relationships, and persistence gaps
+The exporter includes all keys declared in `STORAGE_KEYS` except `salon_auth_v2`. It never reads that auth value. `salon-quality` and `solene-cinematic` are recognized exclusions; their values are not read. Unknown LocalStorage values are not read/exported; only key names and safe reason codes are reported. It enumerates sessionStorage key names without reading values, and may enumerate IndexedDB database names without opening databases. Cookies, in-memory auth state, and Cache Storage are not exported. Keep the original browser profile intact; compare repeated exports if concurrent tabs may be changing data.
 
-The canonical frontend type definitions are in `src/types/index.ts`; the following are shape summaries, not example records.
+**Confidentiality:** `salon_customers_v2` is among the supported legacy keys. Its raw JSON may contain plaintext legacy passwords and customer PII. Treat the resulting backup as highly confidential, encrypt it in transit/at rest, restrict access, and retain it only under the owner's approved policy. The importer does not return or persist plaintext credentials; eligible passwords are hashed during explicit Phase 1 Commit. Never send backup contents to third parties or attach them to tickets.
 
-| Entity | Browser shape / relationships | PostgreSQL counterpart | Migration gap / risk |
-|---|---|---|---|
-| Category / bookable service | `ServiceCategory` records, `id`, optional `parentId`; bookable subcategory or standalone category has prices, duration/deposit values. Related via specialist category IDs, bookings, lookbook items and customer history. | `ServiceCategory`; no separate service table. | `services` key is dormant; categories have boot transformations and may differ from DB catalog. Preserve IDs, parent/child links, prices and fields; do not duplicate a category into a separate service row without a validated rule. |
-| Specialist / schedule | Specialist identity and profile plus `categoryIds`, weekly working-hour arrays, break arrays, capacity and days-off. | `Specialist`, `SpecialistCategory`, `WorkingHour`, `WorkingBreak`, `SpecialistDayOff`. | Frontend times are strings; database schedule uses minutes and normalized rows. Specialist/category associations need ID validation, not name matching. |
-| Booking | Stores contact data, category/subcategory/service/specialist IDs, ISO/Jalali dates, time slot, status, payments and calculated amounts. | `Booking`; nullable `customerProfileId`; server also stores guest records. | Frontend currently posts new bookings to PostgreSQL through `/api/bookings`; legacy/local records may predate this. Do not infer a match from contact details, and do not import local bookings as new rows before conflict checks. |
-| Customer / credential / session | Customer collection includes profile fields and may include plaintext `password`; current-user auth snapshot is separate. Local `role` is not a trusted admin credential. | `CustomerProfile`, `CustomerCredential`, `CustomerSession`; password hash and sessions are server-side in the newer API. | The current customer frontend still authenticates locally. The importer needs a dedicated credential path that hashes any legacy password before persistence, or an explicit reset/rehash policy. Never put plaintext values in logs or migration diagnostics. |
-| Service history | `BeautyHistory` IDs link to local customer, optional booking, category and specialist; before/after values are URLs or other media references. | `CustomerServiceHistory`, relations to customer, booking, category, specialist and `MediaAsset`. | Frontend history remains local, including manager flow after completing bookings. Customer IDs may not correspond to server IDs. Protect history images and customer ownership on import. |
-| Lookbook / gallery | `LookbookItem` references category/subcategory and carries media type plus image, before/after, video and thumbnail references. | `LookbookEntry` and media relations. | Current browser gallery/admin state remains local although PostgreSQL CRUD exists. Legacy mediaType and older service fields are transformed by boot migrations; inspect raw backup before mapping. |
-| Media / file | `MediaItem` records ID, URL, filename, alt, MIME, size label, upload time and `usedIn`. Lookbook, history and sections may also contain their own media URL fields. | `MediaAsset`, `MediaUsage`, private filesystem/object storage. | A `data:` URL embeds bytes in the raw JSON string; static/remote URL references do not embed file contents. The importer needs a controlled binary extraction, size/type/signature validation, opaque storage keys and reference rewriting. Do not assume URLs imply the original file remains available. |
-| CMS sections / site configuration | `SiteSection[]` plus a separate `SiteSettings` object; references to media may be duplicated in `MediaItem.usedIn`. Dormant compound `CmsContent` has sections/settings/hero. | `CmsSection`, `CmsHero`, `SiteConfiguration`, `SitePhone`, `SiteSocialLink`, plus `SalonSettings` and `Holiday` for booking settings. | Current browser CMS sections/settings are not wired to the new CMS APIs. Field structures differ and media IDs may be absent; nested phones/social links and holiday dates require explicit mapping. |
-| Notifications | Browser `NotificationItem[]` links by `customerId`; booking creation creates one locally. | `CustomerNotification`. | Local notifications are not necessarily the same events as backend notifications; customer IDs/read state require reconciliation. |
-| Audit history | Browser `AuditLog[]` links loosely through `entity`/`entityId` and optional `userId`; capped at 200 entries. | `ActivityLog` with actor/entity fields. | Different schema and retention; browser log may have been truncated. Do not merge or treat it as a complete server audit log. |
-| Display preferences | `salon-quality`, `solene-cinematic` string values. | None. | Not business records; intentionally excluded from this data backup and reported by key name/presence only. They should not be imported into business tables. |
-| Boot-migration marker | `salon_non_brow_subs_cleanup_v1` boolean. | None. | Provenance only. Does not encode the old values or migration version for every transform. |
+## Legacy source-key inventory
 
-## Source locations and behavior
+The key list below is an export-format inventory, not a statement that current React contexts read/write these keys. Exact key names originate in `src/lib/storage.ts`; export inclusion/exclusion is derived in `browserDataExport.ts`.
 
-- `src/lib/storage.ts`: JSON `loadFromStorage` and `saveToStorage` wrappers, silent fallback on parse/read errors and silent write failure (including quota). `STORAGE_KEYS` declaration. No `localStorage.clear()` use was found.
-- `src/context/DataContext.tsx`: one-time `runBootMigrations` hydration for categories, specialists, lookbook and bookings; initial state reads for customers, history, media, sections, settings, notifications and audit; effect-based writes for all 11 domain collections/settings; local CRUD/audit creation; `refresh()` rereads categories.
-- `src/lib/seed.ts`: default/placeholder data plus numerous idempotent boot transformations. `runBootMigrations` may clean categories, merge/rename/reshape catalog/lookbook data, drop old lookbook service fields, and migrate booking identifiers before DataContext persists resulting state. It also sets the one-time cleanup marker. Export captures the browser storage as it exists when clicked; it cannot reconstruct values overwritten by an earlier app boot.
-- `src/context/AuthContext.tsx`: reads `salon_auth_v2`, accepts only `role === "customer"` as a local customer session, local-registers/logs in customer records, writes current customer state, and writes `null` at logout. Admin access is checked separately from server session; a local `role: admin` is not trusted.
-- `src/lib/adminAuthApi.ts`: server calls use `fetch(..., credentials: "include")`; an HttpOnly session cookie is handled by the browser and CSRF token held in module memory. Export does not call this module, inspect cookies, or serialize JS memory.
-- `src/context/SalonContext.tsx`: direct `solene-cinematic` preference reads/writes. Booking form draft state is React in-memory state only; no persistent draft key was found.
-- `src/hooks/usePerformance.ts`: direct `salon-quality` reads/writes; logs only a generic performance downgrade reason, not business records.
-- `src/components/booking/NewBookingModal.tsx` and `src/lib/bookingApi.ts`: current booking modal fetches backend category/service/specialist/settings/availability and posts a booking. The returned server booking is used for success presentation. Older/local `DataContext.createBooking` remains available to local/demo flows and writes `salon_bookings_v2`.
-- `src/components/admin/AdminPanel.tsx`: server-backed categories/specialists/bookings/settings management exists alongside local customer/history/notifications/audit/lookbook/media/CMS state. File uploads in lookbook forms call `FileReader.readAsDataURL`; the resulting string is stored in the form/entity and therefore can be persisted in the relevant LocalStorage collection.
-- `src/components/customer/CustomerDashboard.tsx`: local customer view filters browser bookings/history/notifications by IDs; the manager view has some API-backed booking reads but still uses local customer/history/notification state.
-- `backend/prisma/schema.prisma`, `backend/src/app.ts` and `backend/src/services/persistentDataService.ts`: PostgreSQL models/API implementations. Existence of a backend model does not mean the corresponding browser collection has already been copied or synchronized.
+| Key | Legacy contents / migration note |
+|---|---|
+| `salon_categories_v2` | Legacy category records and parent/category references. Exact IDs and relations require validation. |
+| `salon_services_v2` | Legacy service collection. It is preserved as a distinct legacy collection when supported; it is not reinterpreted as bookable categories. |
+| `salon_specialists_v2` | Specialist profiles and category/schedule references. IDs and normalized schedule fields require validation. |
+| `salon_lookbook_v2` | Lookbook content and image/video references. URLs do not prove bytes are in durable media storage. |
+| `salon_bookings_v2` | Booking/customer contact, category, specialist, schedule and payment fields. No ownership inference by name/phone/email. |
+| `salon_customers_v2` | Customer profiles and possibly legacy plaintext passwords. Highly confidential; only safe customer identities and credentials are importable. No administrator elevation. |
+| `salon_history_v2` | Customer/booking/category/specialist and media relations. Exact foreign keys and private-media policy must validate. |
+| `salon_media_v2` | Legacy media metadata and URL/data-URL references. Only verified bytes and explicit visibility policy are eligible in Phase 1; unknown visibility is handled separately by Phase 2. |
+| `salon_sections_v2` | Legacy CMS section records and media references. |
+| `salon_settings_v2` | Legacy settings. Import planning reports component counts and does not expose values. |
+| `salon_notifications_v2` | Notifications; exact customer profile IDs required. |
+| `salon_audit_v2` | Legacy audit entries; user identity is retained only as provenance, not elevated to a server actor. |
+| `salon_auth_v2` | Excluded. The value is never read or exported. |
+| `salon_cms_v2` | Legacy compound CMS shape, if present; handled only through supported field mappings. |
+| `salon_non_brow_subs_cleanup_v1` | Legacy migration marker; included as raw provenance if present. |
 
-## Other browser mechanisms and sensitive state
+## Safety boundary and evidence
 
-A source search across `src/` and `backend/src/` found no application `sessionStorage` reads/writes, IndexedDB open/transaction code, Cache Storage usage, service-worker registration/storage, or `document.cookie` access. The browser backup feature still reports runtime sessionStorage key names and, where browser support allows, IndexedDB database names. Those values are not read/exported; a found name is an unresolved source to investigate. If IndexedDB enumeration is unsupported, that limitation is included in the JSON report. Unknown LocalStorage keys are listed by key name only and their values are not read or exported.
+- Export is local-only: no fetch/upload, no storage writes/deletes, no LocalStorage mutation, and no backup persistence by the exporter.
+- Preview and Plan are distinct, authenticated, read-only server operations. Phase 1 Commit and Phase 2 Commit are separate explicit administrator actions, each bound to the exact selected backup digest and confirmation phrase. Both are insert-only; existing rows are never overwritten or deleted to resolve conflicts.
+- Phase 1 verification is a durable read-back result. Phase 2 requires a verified Phase 1 ledger for the same backup digest and has its own recovery ledger and checks.
+- The repository has no actual browser backup. Synthetic fixtures and passing tests can establish implementation behavior only; they cannot establish that a particular profile was exported, imported, or verified.
 
-The exporter intentionally excludes the entire `salon_auth_v2` value and does not inspect cookies, CSRF tokens, or in-memory authentication state. It does preserve raw `salon_customers_v2` values—including any legacy password fields—because customer records may be needed for migration. Therefore the downloaded backup is confidential and must be stored securely. A future importer must hash legacy credentials before database persistence (or implement an approved reset flow) and must never log or expose plaintext passwords. The export warning appears before download.
-
-## Image/file requirements
-
-- The backup is a JSON serialization of raw LocalStorage strings. It preserves embedded `data:` URL text byte-for-byte at the string-value level; it does not decode, optimize, resize or upload images/videos.
-- URLs such as `/images/...` or external HTTP(S) addresses are only references; the JSON file does not package those referenced assets.
-- Server media in PostgreSQL uses `MediaAsset` metadata plus separately stored file bytes under configured media storage. Existing browser media is not automatically present in that storage.
-- Future import must inventory data URL size/MIME/signature, verify and store private history media safely, rewrite only validated references, handle unavailable remote assets, and report oversize/corrupt/unreachable files. No file is uploaded by this export feature.
-
-## Export format and omission reporting
-
-The authenticated AdminPanel tab `پشتیبان‌گیری و انتقال اطلاعات` offers `دانلود نسخه پشتیبان اطلاعات مرورگر`. It reads only the current origin's browser storage on explicit user action, displays a confidentiality warning first, and creates a downloadable local JSON file via a Blob/object URL. It has no backend request path. Supported data keys are represented as their **original raw string values**; the export does not parse/rewrite those values for the payload. The two presentation preference values are not read or included. Metadata contains application ID, format/schema version, export timestamp and optional build version/commit. Explicit totals cover supported, exported, missing, excluded and unresolved storage keys. Per-key byte length, top-level array count where parseable, and SHA-256 digest are included where browser crypto is available.
-
-- The supported-key inventory is generated from `STORAGE_KEYS` except the auth snapshot; it is not a hand-maintained business subset. The two direct presentation preferences are recognized but excluded and reported in `excludedKeys` without reading their values. Missing supported keys are listed separately.
-- `salon_auth_v2` is always listed in `excludedKeys` with whether it was present and why it was excluded. Its value is never read.
-- Unknown LocalStorage key names, sessionStorage key names and IndexedDB database names (if enumerable) are reported without exporting their values/content. Unreadable known keys are reported as unresolved rather than silently skipped.
-- Cookies, CSRF/in-memory auth state and Cache Storage/service-worker sources are marked not read/not found in the source audit. If source audit changes or future runtime reports reveal a new app-managed source, the backup must be updated before treating it as complete.
-- The exporter never calls `fetch`, does not clear/set/remove storage, and does not upload or log backup contents.
-
-## Unresolved risks for the importer phase
-
-1. **Browser profiles are the migration source.** The repository does not contain actual user LocalStorage, so no count, completeness, recency, or user ownership can be asserted. Each browser/device may have a different copy.
-2. **No atomic LocalStorage snapshot.** Browser storage has no transaction spanning all keys. A concurrent same-origin tab can write during export; the per-key digests help detect corruption after the fact but do not create a cross-key snapshot. Compare with a second export or require a quiet maintenance window for production collection.
-3. **Silent persistence failures.** `saveToStorage` catches quota/write errors; a UI may have shown recent changes that were not saved. JSON parse failures silently fall back to defaults. Export only captures raw values that remain available.
-4. **Boot migrations already run.** `DataProvider` executes transformations at startup and writes resulting state through effects. The export cannot recover pre-migration values. The marker only records one cleanup, not every migration version.
-5. **Seed versus user data.** Empty storage may be populated with defaults/demo rows. The later importer must distinguish system seeds from user-created records without relying on names alone.
-6. **Duplicates, identity and stale references.** No assumptions are made about duplicate IDs, duplicate contacts, matching local/server records, or referential integrity. Do not merge by names/phone/email without a reviewed deterministic conflict policy.
-7. **Credential handling.** Legacy customer password values may be plaintext. Backup files are sensitive, and import must use a secure hash/reset path and scrub temporary copies.
-8. **Media availability and storage limits.** Data URLs can be large; static/remote URL targets may be unavailable; media library `usedIn` labels can disagree with entity references. The backup does not embed URL-targeted files.
-9. **Partial backend coverage.** PostgreSQL now contains authoritative capability for several entities, but the browser UI still writes separate local collections for customer auth/profile, history, notifications, audit, CMS, lookbook and media. Server API tables must not be overwritten from browser state without field-level precedence rules.
-10. **Unknown sources are metadata-only.** The export reports unknown key/database names but deliberately does not copy unknown values. Review those reports and audit source code before import; do not assume they are disposable or application-owned.
-11. **Exporter feasibility limits.** Browser storage availability, JSON size, digest API support, download settings, or quota may prevent a complete export. The UI reports a failure rather than uploading data or modifying storage; keep the original browser profile intact and retry with a supported browser when needed.
-
-## Non-actions and guarantees
-
-- This feature does not import data, call a migration endpoint, run SQL, or contact PostgreSQL.
-- It does not read or modify real user browser storage in the development agent or CI; tests use synthetic fixtures only.
-- It does not change `DataContext`, `loadFromStorage`, `saveToStorage`, boot migrations or any current persistence behavior.
-- It does not change `.env`, read cookies, or include browser backup contents in source control, logs, test output, or GitHub.
+See [`storage-cutover-inventory.md`](./storage-cutover-inventory.md) for field-level mapping, schema constraints and current API-backed application state; [`browser-backup-dry-run-preview.md`](./browser-backup-dry-run-preview.md) for Preview semantics; and [`phase2-media-preservation.md`](./phase2-media-preservation.md) for the separate media workflow.
