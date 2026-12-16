@@ -9,6 +9,9 @@ test("Phase 2 admin review is separate, confirmation-gated, and labels unknown-v
   assert.match(panel, /\/api\/admin\/media-recovery\/plan/);
   assert.match(panel, /\/api\/admin\/media-recovery\/commit/);
   assert.match(panel, /confirmation !== plan\.confirmationPhrase/);
+  assert.match(panel, /acknowledgeManualReview/);
+  assert.match(panel, /A new item requires manual review after planning\./);
+  assert.match(panel, /لطفاً Plan تازه بسازید/);
   assert.match(panel, /result\.noRecoveryItems/);
   assert.match(panel, /به‌معنای تکمیل مهاجرت نیست/);
   assert.match(panel, /نیازمند بررسی دسترسی/);

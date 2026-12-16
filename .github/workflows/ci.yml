@@ -139,8 +139,28 @@ jobs:
             echo "::error title=PostgreSQL integration tests skipped::All PostgreSQL integration tests must execute against the disposable CI service."
             exit 1
           fi
-          if ! grep -Fq '# Subtest: PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces admin/Phase1 policies, resumes pending verification, rolls back, and remains idempotent' "$RUNNER_TEMP/backend-test-output.log"; then
+          if ! grep -Fq '# Subtest: PostgreSQL Phase 2 safely attaches existing Lookbook videos, creates new entries, verifies bytes, rolls back, and remains idempotent' "$RUNNER_TEMP/backend-test-output.log"; then
             echo "::error title=Phase 2 PostgreSQL integration missing::The Phase 2 PostgreSQL test did not run in this CI job."
+            exit 1
+          fi
+          if ! grep -Fq '# Subtest: Phase 2 attaches exact public video bytes to a matching existing Lookbook without changing other fields or timestamps' "$RUNNER_TEMP/backend-test-output.log"; then
+            echo "::error title=Safe Lookbook attachment unit test missing::The synthetic safe-attachment test did not run in this CI job."
+            exit 1
+          fi
+          if ! grep -Fq '# Subtest: Phase 2 requires a fresh Plan after post-Plan MediaUsage or MediaAsset conflicts' "$RUNNER_TEMP/backend-test-output.log"; then
+            echo "::error title=Post-Plan conflict test missing::The synthetic MediaUsage/MediaAsset conflict test did not run in this CI job."
+            exit 1
+          fi
+          if ! grep -Fq '# Subtest: Phase 2 recognizes an already-attached video and does not duplicate its MediaUsage' "$RUNNER_TEMP/backend-test-output.log"; then
+            echo "::error title=Already-attached idempotency test missing::The synthetic no-duplicate-usage test did not run in this CI job."
+            exit 1
+          fi
+          if ! grep -Fq "# Subtest: Phase 2 rejects a newly discovered Lookbook conflict despite an old Plan acknowledgement and requires a fresh Plan" "$RUNNER_TEMP/backend-test-output.log"; then
+            echo "::error title=Plan/Commit snapshot test missing::The synthetic snapshot-conflict test did not run in this CI job."
+            exit 1
+          fi
+          if ! grep -Fq '# Subtest: Phase 2 isolates an existing-field conflict, requires manual-review acknowledgement, and commits an independent video' "$RUNNER_TEMP/backend-test-output.log"; then
+            echo "::error title=Per-item recovery unit test missing::The synthetic independent-item/manual-review test did not run in this CI job."
             exit 1
           fi
           if ! grep -Fq '# Subtest: PostgreSQL persists a zero-import no-op attestation and ActivityLog atomically in the existing JSON ledger' "$RUNNER_TEMP/backend-test-output.log"; then

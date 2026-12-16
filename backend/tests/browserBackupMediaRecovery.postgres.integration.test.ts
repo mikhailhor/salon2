@@ -10,6 +10,7 @@ import type { PrismaClientLike } from "../src/repositories/prismaTypes.js";
 import { PrismaAdminAuthRepository } from "../src/repositories/prismaAdminAuthRepository.js";
 import { AdminAuthService } from "../src/services/adminAuthService.js";
 import { BrowserBackupMediaRecoveryService, MEDIA_RECOVERY_STAGE } from "../src/services/browserBackupMediaRecoveryService.js";
+import { mapLookbook } from "../src/services/browserBackupImportMappings.js";
 import { BACKUP_KEYS, parseBrowserBackupForImport, SUPPORTED_BACKUP_KEYS } from "../src/services/browserBackupPreviewService.js";
 import { LocalMediaStorageService, MAX_MEDIA_BYTES } from "../src/services/mediaStorageService.js";
 import { PersistentDataService } from "../src/services/persistentDataService.js";
@@ -73,7 +74,7 @@ function verifiedPhase1Result() {
   return { imported: 183, skipped: 0, conflicting: 18, unsupported: 8, verification: { ...phase1Verification } };
 }
 
-test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces admin/Phase1 policies, resumes pending verification, rolls back, and remains idempotent", { skip: !testDatabaseUrl }, async (t) => {
+test("PostgreSQL Phase 2 safely attaches existing Lookbook videos, creates new entries, verifies bytes, rolls back, and remains idempotent", { skip: !testDatabaseUrl }, async (t) => {
   const prisma = await createPrismaClient(testDatabaseUrl!) as PrismaClientLike;
   const suffix = randomBytes(8).toString("hex");
   const adminUsername = `ci-phase2-${suffix}`;
@@ -99,9 +100,9 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   const originalGet = rawStorage.get.bind(rawStorage);
   const originalPut = rawStorage.put.bind(rawStorage);
   let failNextRead = false;
-  let writesSinceRetryPlan = 0;
+  let readsAfterArmedFailure = 0;
   (rawStorage as any).get = async (key: string) => {
-    if (failNextRead) { failNextRead = false; throw new Error("synthetic transient readback interruption after transaction commit"); }
+    if (failNextRead && ++readsAfterArmedFailure === 2) { failNextRead = false; throw new Error("synthetic transient readback interruption after transaction commit"); }
     return originalGet(key);
   };
 
@@ -228,13 +229,18 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   seedMediaId = staticMediaId(staticReferenceKey(originalVideoPaths[0]), sourceSeed.sha256);
   const seedObject = await originalPut(sourceSeed.bytes); objectKeys.add(seedObject.storageKey);
   await prisma.mediaAsset.create({ data: { id: seedMediaId, ...seedObject, originalName: sourceSeed.filename, mimeType: sourceSeed.mimeType, altText: "", isPublic: true, everPublic: true, createdAt: new Date("2036-01-01T00:00:00.000Z"), uploadedByAdminId: adminId } });
-  const seedUsage = await prisma.mediaUsage.create({ data: { mediaId: seedMediaId, entityType: "lookbook", entityId: lookbookIds[0], field: "video" } });
-  seedUsageId = seedUsage.id;
+  const sourceExistingLookbook = JSON.parse(backup.data.localStorage[BACKUP_KEYS.lookbook])[0];
+  await prisma.lookbookEntry.create({ data: { ...mapLookbook(sourceExistingLookbook), videoUrl: null, videoMediaId: null, createdAt: new Date("2035-06-07T08:09:10.000Z"), updatedAt: new Date("2036-01-01T00:00:00.000Z") } });
+  const lookbookBeforeAttach = await prisma.lookbookEntry.findUnique({ where: { id: lookbookIds[0] } });
+  assert.ok(lookbookBeforeAttach);
 
   const planResponse = await app.inject({ method: "POST", url: planUrl, headers, payload: { backup } });
   assert.equal(planResponse.statusCode, 200, planResponse.body);
   const plan = planResponse.json().data;
   assert.equal(plan.eligibleLookbookVideoCount, 2);
+  assert.equal(plan.outcomeCounts["safe-attach-existing"], 1);
+  assert.equal(plan.outcomeCounts["create-new"], 1);
+  assert.equal(plan.items.find((item: any) => item.sourceRef === "lookbook-001").action, "safe-attach-existing");
   assert.equal(plan.quarantineRecordCount, 5);
   assert.equal(plan.canCommit, true, "the 50 MiB + 1 byte quarantine row is metadata-only and does not block other media");
   assert.ok(plan.totalPlanBytes <= MAX_PLAN_STATIC_BYTES);
@@ -257,22 +263,28 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
 
   const preexistingUse = await app.inject({ method: "GET", url: "/api/admin/quarantined-media", headers: { cookie: adminCookie } });
   assert.equal(preexistingUse.statusCode, 200);
+  const rollbackFixtureDigest = sha256(`phase2-rollback-fixture-${suffix}`);
+  backupShaRows.push(rollbackFixtureDigest);
+  const rollbackFixtureRecovery = await prisma.mediaRecoveryImport.create({ data: { sourceBackupSha256: rollbackFixtureDigest, recoveryStage: `rollback-fixture-${suffix}`, adminId, status: "verified", result: { synthetic: true } } });
+  const rollbackFixtureQuarantine = await prisma.quarantinedMediaAsset.create({ data: {
+    originalSourceId: `rollback-fixture-${suffix}`, sourceBackupSha256: backupDigest, sourceOrdinal: 1, originalFilename: "rollback-fixture.jpg",
+    mimeType: "image/jpeg", byteSize: 1, sha256: sha256("x"), storageKey: null, sourceReferenceHash: sha256("rollback-ref"), sourceReferenceKind: "synthetic",
+    originalMetadata: {}, legacyUsedIn: [], visibilityStatus: "unknown", bytesStatus: "unavailable", recoveryImportId: rollbackFixtureRecovery.id,
+  } });
   const failedRollback = await app.inject({ method: "POST", url: commitUrl, headers, payload: { backup, planToken: plan.planToken, confirmation: plan.confirmationPhrase } });
-  assert.equal(failedRollback.statusCode, 503, "a genuine PostgreSQL unique constraint error aborts the entire Phase 2 transaction");
+  assert.equal(failedRollback.statusCode, 503, "a genuine PostgreSQL ordinal uniqueness conflict rolls back the batch");
   assert.equal(await prisma.mediaRecoveryImport.count({ where: { sourceBackupSha256: backupDigest } }), 0);
-  assert.equal(await prisma.lookbookEntry.count({ where: { id: { in: lookbookIds } } }), 0);
-  assert.equal(await prisma.quarantinedMediaAsset.count({ where: { sourceBackupSha256: backupDigest } }), 0);
+  assert.equal(await prisma.lookbookEntry.count({ where: { id: lookbookIds[1] } }), 0);
+  assert.equal(await prisma.quarantinedMediaAsset.count({ where: { sourceBackupSha256: backupDigest } }), 1, "the only remaining row is the deliberate conflicting fixture");
   assert.equal(await prisma.mediaAsset.count({ where: { id: { in: [staticMediaId(staticReferenceKey(originalVideoPaths[1]), sourceSnapshots.get(originalVideoPaths[1])!.sha256)] } } }), 0);
   const afterRollbackFiles = await readdir(directory);
-  assert.deepEqual(afterRollbackFiles.sort(), [...ordinaryStorageKeys, seedObject.storageKey].sort(), "newly written objects from a rolled-back transaction are removed while Phase 1 media remains intact");
-
-  await prisma.mediaUsage.delete({ where: { id: seedUsageId } }); seedUsageId = undefined;
-  await prisma.mediaAsset.delete({ where: { id: seedMediaId } }); seedMediaId = undefined;
-  await rawStorage.remove(seedObject.storageKey); objectKeys.delete(seedObject.storageKey);
+  assert.deepEqual(afterRollbackFiles.sort(), [...ordinaryStorageKeys, seedObject.storageKey].sort(), "new objects staged before a rolled-back transaction are removed; existing public media is preserved");
+  await prisma.quarantinedMediaAsset.delete({ where: { id: rollbackFixtureQuarantine.id } });
+  await prisma.mediaRecoveryImport.delete({ where: { id: rollbackFixtureRecovery.id } });
   const freshPlanResponse = await app.inject({ method: "POST", url: planUrl, headers, payload: { backup } });
   assert.equal(freshPlanResponse.statusCode, 200);
   const freshPlan = freshPlanResponse.json().data;
-  const expectedFreshPlanBytes = syntheticSourceVideos.reduce((sum, video) => sum + video.bytes.length, 0) + fourDataUrls.reduce((sum, url) => sum + Buffer.from(url.split(",")[1], "base64").length, 0);
+  const expectedFreshPlanBytes = syntheticSourceVideos[1].bytes.length + fourDataUrls.reduce((sum, url) => sum + Buffer.from(url.split(",")[1], "base64").length, 0);
   assert.equal(freshPlan.eligibleLookbookVideoCount, 2);
   assert.equal(freshPlan.quarantineRecordCount, 5);
   assert.equal(freshPlan.items.length, 7);
@@ -283,7 +295,7 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
     const object = await originalPut(bytes);
     objectKeys.add(object.storageKey);
     putCount++;
-    if (putCount === 6) failNextRead = true;
+    if (putCount === 5) { failNextRead = true; readsAfterArmedFailure = 0; }
     return object;
   };
   const commitPending = await app.inject({ method: "POST", url: commitUrl, headers, payload: { backup, planToken: freshPlan.planToken, confirmation: freshPlan.confirmationPhrase } });
@@ -374,7 +386,15 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
 
   const recoveredVideos = await prisma.lookbookEntry.findMany({ where: { id: { in: lookbookIds } }, select: { id: true, videoMediaId: true, videoUrl: true, mediaType: true } });
   assert.equal(recoveredVideos.length, 2);
-  assert.ok(recoveredVideos.every((row: any) => row.videoUrl == null && row.mediaType === "video" && row.videoMediaId));
+  assert.ok(recoveredVideos.every((row: any) => row.mediaType === "video" && row.videoMediaId));
+  assert.equal(recoveredVideos.find((row: any) => row.id === lookbookIds[0])?.videoUrl, originalVideoPaths[0], "safe attach may set only the source video URL and media ID");
+  assert.equal(recoveredVideos.find((row: any) => row.id === lookbookIds[1])?.videoUrl, null, "create-new retains its existing Phase 2 video URL behavior");
+  const lookbookAfterAttach = await prisma.lookbookEntry.findUnique({ where: { id: lookbookIds[0] } });
+  assert.ok(lookbookAfterAttach);
+  for (const [field, value] of Object.entries(lookbookBeforeAttach!)) {
+    if (field === "videoMediaId" || field === "videoUrl") continue;
+    assert.deepEqual((lookbookAfterAttach as any)[field], value, `safe attachment preserves Lookbook field ${field}`);
+  }
   assert.equal(await prisma.mediaUsage.count({ where: { entityType: "lookbook", entityId: { in: lookbookIds }, field: "video" } }), 2);
   const videoAssets = await prisma.mediaAsset.findMany({ where: { id: { in: recoveredVideos.map((row: any) => row.videoMediaId) } }, select: { id: true, storageKey: true, byteSize: true, sha256: true, mimeType: true, isPublic: true, everPublic: true } });
   assert.equal(videoAssets.length, 2);
