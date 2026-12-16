@@ -332,6 +332,19 @@ export function buildApp(service: SalonService, options: {
           return reply.code(503).send({ error: { code: "IMPORT_FAILED", message: "واردسازی کامل نشد؛ هیچ موفقیتی تأیید نمی‌شود." } });
         }
       });
+      const noopAttestationSchema = { type: "object", additionalProperties: false, required: ["backup", "planToken", "confirmation", "acceptance"], properties: { backup: { type: "object" }, planToken: { type: "string", minLength: 20, maxLength: 2048 }, confirmation: { type: "string", minLength: 1, maxLength: 64 }, acceptance: { type: "object", additionalProperties: false, required: ["conflicts", "unsupported"], properties: { conflicts: { const: true }, unsupported: { const: true } } } } } as const;
+      app.post("/api/admin/migration-import/attest-noop", { bodyLimit: sizeLimit, schema: { body: noopAttestationSchema }, preHandler: requireCsrf }, async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        if (Buffer.byteLength(JSON.stringify(request.body), "utf8") > sizeLimit) return reply.code(413).send({ error: { code: "IMPORT_TOO_LARGE", message: "حجم نسخهٔ پشتیبان از حد مجاز بیشتر است." } });
+        try {
+          const body = request.body as { backup: unknown; planToken: string; confirmation: string; acceptance: { conflicts: true; unsupported: true } };
+          return { data: await options.browserBackupImporter!.attestNoop(body.backup, request.admin!.id, body.planToken, body.confirmation, body.acceptance) };
+        } catch (error) {
+          if (error instanceof PreviewInputError) return reply.code(400).send({ error: { code: error.code, message: "فایل پشتیبان نامعتبر، دست‌کاری‌شده یا غیرقابل‌پشتیبانی است." } });
+          if (error instanceof ApiError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
+          return reply.code(503).send({ error: { code: "NOOP_ATTESTATION_FAILED", message: "ثبت تأیید no-op انجام نشد؛ وضعیت را از دفتر ثبت بررسی کنید." } });
+        }
+      });
     }
 
     if (options.browserBackupMediaRecovery) {

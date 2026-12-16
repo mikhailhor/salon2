@@ -143,6 +143,10 @@ jobs:
             echo "::error title=Phase 2 PostgreSQL integration missing::The Phase 2 PostgreSQL test did not run in this CI job."
             exit 1
           fi
+          if ! grep -Fq '# Subtest: PostgreSQL persists a zero-import no-op attestation and ActivityLog atomically in the existing JSON ledger' "$RUNNER_TEMP/backend-test-output.log"; then
+            echo "::error title=No-op attestation PostgreSQL integration missing::The no-op attestation PostgreSQL test did not run in this CI job."
+            exit 1
+          fi
           if ! grep -Fq '# Subtest: PostgreSQL manual payment attempts are owner-scoped, private, audited and atomically review payment without changing booking status' "$RUNNER_TEMP/backend-test-output.log"; then
             echo "::error title=Manual payment PostgreSQL integration missing::The manual payment PostgreSQL test did not run in this CI job."
             exit 1

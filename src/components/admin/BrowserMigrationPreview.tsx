@@ -69,8 +69,8 @@ const fieldNamesFrom = (value: unknown): string[] => Array.isArray(value)
 type ImportCounts = { importable: number; imported: number; skipped: number; conflicting: number; unsupported: number };
 type PlanRecordReview = { sourceRef: string; entity: string; status: string; reasonCode: string; fields: string[] };
 type SettingsReview = Record<string, { source: number; importable: number; conflicting: number; unsupported: number; skipped: number; reasonCodes: string[] }>;
-type ImportPlan = { backupSha256: string; planToken: string; expiresAt: string; alreadyImported: boolean; byEntity: Record<string, ImportCounts>; totals: ImportCounts; existingResult?: ImportResult; review: { supportedEntityGroups?: string[]; unsupportedReason?: string; reason?: string; records?: PlanRecordReview[]; recordReviewOmitted?: number; settings?: SettingsReview } };
-type ImportResult = { imported: number; skipped: number; conflicting: number; unsupported: number; alreadyImported?: boolean; byEntity: Record<string, ImportCounts>; verification?: { status: "verified" | "pending" | "not-applicable"; checksPassed: number; checksTotal: number; failedCheckGroups: string[]; verifiedAt: string | null } };
+type ImportPlan = { backupSha256: string; planToken: string; expiresAt: string; alreadyImported: boolean; phase1AlreadyCommitted?: boolean; noOpEligible?: boolean; byEntity: Record<string, ImportCounts>; totals: ImportCounts; existingResult?: ImportResult; review: { supportedEntityGroups?: string[]; unsupportedReason?: string; reason?: string; records?: PlanRecordReview[]; recordReviewOmitted?: number; settings?: SettingsReview } };
+type ImportResult = { imported: number; skipped: number; conflicting: number; unsupported: number; alreadyImported?: boolean; byEntity: Record<string, ImportCounts>; phase1NoopAttestation?: { status: "no-op-attested"; attestedAt: string; expiresAt: string; attestedBy: string; planFingerprint: string }; verification?: { status: "verified" | "pending" | "not-applicable"; checksPassed: number; checksTotal: number; failedCheckGroups: string[]; verifiedAt: string | null } };
 
 export default function BrowserMigrationPreview() {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -82,6 +82,9 @@ export default function BrowserMigrationPreview() {
   const [importPlan, setImportPlan] = useState<ImportPlan | null>(null);
   const [confirmation, setConfirmation] = useState("");
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
+  const [attestationConfirmation, setAttestationConfirmation] = useState("");
+  const [acceptConflicts, setAcceptConflicts] = useState(false);
+  const [acceptUnsupported, setAcceptUnsupported] = useState(false);
 
   const runPreview = async () => {
     const file = selectedFile;
@@ -89,7 +92,7 @@ export default function BrowserMigrationPreview() {
     setReport(null);
     setImportPlan(null);
     setImportResult(null);
-    setConfirmation("");
+    setConfirmation(""); setAttestationConfirmation(""); setAcceptConflicts(false); setAcceptUnsupported(false);
     setBackup(null);
     if (!file) { setError("ابتدا فایل پشتیبان JSON را انتخاب کنید."); return; }
     if (file.size > MAX_BACKUP_BYTES) { setError("حجم فایل از سقف ۸ مگابایت بیشتر است."); return; }
@@ -127,10 +130,11 @@ export default function BrowserMigrationPreview() {
 
   const createImportPlan = async () => {
     if (!backup || !report) return;
-    setError(null); setImportPlan(null); setImportResult(null); setConfirmation(""); setBusy(true);
+    setError(null); setImportPlan(null); setImportResult(null); setConfirmation(""); setAttestationConfirmation(""); setAcceptConflicts(false); setAcceptUnsupported(false); setBusy(true);
     try {
       const plan = await adminAuthRequest<ImportPlan>("/api/admin/migration-import/plan", { method: "POST", body: JSON.stringify({ backup }) });
       setImportPlan(plan);
+      if (plan.existingResult && plan.existingResult.imported === 0 && plan.existingResult.verification?.status === "not-applicable") setImportResult(plan.existingResult);
     } catch {
       setError("طرح واردسازی ساخته نشد یا نشست مدیر معتبر نیست. هیچ داده‌ای تغییر نکرده است.");
     } finally { setBusy(false); }
@@ -148,9 +152,25 @@ export default function BrowserMigrationPreview() {
         method: "POST", body: JSON.stringify({ backup, planToken: importPlan.planToken, confirmation: confirmation.trim() }),
       });
       setImportResult(result);
-      setImportPlan(null);
+      if (result.imported !== 0 || result.verification?.status !== "not-applicable") setImportPlan(null);
     } catch {
       setError("واردسازی تأیید نشد. نتیجه را از پایگاه‌داده بررسی کنید و در صورت نیاز طرح را دوباره بسازید.");
+    } finally { setBusy(false); }
+  };
+
+  const attestNoop = async () => {
+    if (!backup || !importPlan || !importResult || !acceptConflicts || !acceptUnsupported) return;
+    const expected = `ATTEST NO-OP ${importPlan.backupSha256.slice(0, 12)}`;
+    if (attestationConfirmation.trim() !== expected) { setError(`برای ثبت تأیید باید دقیقاً این عبارت را وارد کنید: ${expected}`); return; }
+    if (!window.confirm("این اقدام فقط وضعیت مستقل no-op را ثبت می‌کند؛ verification همچنان not-applicable می‌ماند و هیچ دادهٔ کاری ساخته نمی‌شود. تعارض‌ها و موارد پشتیبانی‌نشده را می‌پذیرید؟")) return;
+    setError(null); setBusy(true);
+    try {
+      const result = await adminAuthRequest<ImportResult>("/api/admin/migration-import/attest-noop", {
+        method: "POST", body: JSON.stringify({ backup, planToken: importPlan.planToken, confirmation: attestationConfirmation.trim(), acceptance: { conflicts: acceptConflicts, unsupported: acceptUnsupported } }),
+      });
+      setImportResult(result);
+    } catch {
+      setError("تأیید no-op ثبت نشد یا طرح منقضی شده است؛ هیچ وضعیت موفقی فرض نکنید و طرح را دوباره بسازید.");
     } finally { setBusy(false); }
   };
 
@@ -185,7 +205,7 @@ export default function BrowserMigrationPreview() {
           type="file"
           accept=".json,application/json"
           disabled={busy}
-          onChange={(event) => { setError(null); setReport(null); setBackup(null); setImportPlan(null); setImportResult(null); setConfirmation(""); setSelectedFile(event.target.files?.[0] ?? null); }}
+          onChange={(event) => { setError(null); setReport(null); setBackup(null); setImportPlan(null); setImportResult(null); setConfirmation(""); setAttestationConfirmation(""); setAcceptConflicts(false); setAcceptUnsupported(false); setSelectedFile(event.target.files?.[0] ?? null); }}
           className="block w-full rounded-xl border border-white/10 bg-ink-3 p-3 text-sm text-mist file:me-3 file:rounded-full file:border-0 file:bg-champagne file:px-4 file:py-2 file:font-bold file:text-ink"
         />
         <p className="text-xs leading-6 text-mist">قالب مورد انتظار: <span dir="ltr">salon2-browser-data-backup</span>، نسخهٔ ۱؛ حداکثر اندازه ۸ مگابایت.</p>
@@ -213,7 +233,7 @@ export default function BrowserMigrationPreview() {
 
           {importPlan && importPlan.alreadyImported && <div role="status" className="rounded-xl border border-sky-300/20 bg-sky-300/5 p-4 text-sm leading-7 text-sky-100">این پشتیبان قبلاً با همین SHA-256 پردازش شده است؛ هیچ ردیفی دوباره درج نمی‌شود. نتیجهٔ ثبت‌شده: {formatNumber(importPlan.existingResult?.imported ?? 0)} واردشده، {formatNumber(importPlan.existingResult?.conflicting ?? 0)} متعارض، {formatNumber(importPlan.existingResult?.unsupported ?? 0)} پشتیبانی‌نشده.</div>}
 
-          {importPlan && !importPlan.alreadyImported && <div className="space-y-4 rounded-xl border border-champagne/30 bg-champagne/5 p-4">
+          {importPlan && !importPlan.alreadyImported && (!importResult || importPlan.phase1AlreadyCommitted) && <div className="space-y-4 rounded-xl border border-champagne/30 bg-champagne/5 p-4">
             <h4 className="font-bold text-ivory">طرح واردسازی — بازبینی و تأیید نهایی</h4>
             <p className="text-xs leading-6 text-mist">این طرح کوتاه‌عمر و به همین مدیر و SHA-256 فایل متصل است. هر ردیف فقط در صورت نگاشت کامل، روابط معتبر و نبود تعارض درج می‌شود. فایل‌های نسبیِ موجود در public فقط برای Lookbook/CMS/Hero با کنترل مسیر، MIME باینری و سقف حجم خوانده می‌شوند؛ هیچ URL خارجی دریافت نمی‌شود. رسانهٔ public با سیاست public/ever-public ثبت می‌شود؛ تاریخچه فقط رسانهٔ private با شناسه و سیاست صریح می‌پذیرد. رمز legacy وارد نمی‌شود و رابطهٔ رزرو مهمان حدس زده نمی‌شود. Commit تراکنشی و insert-only است.</p>
             <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
@@ -223,10 +243,24 @@ export default function BrowserMigrationPreview() {
             {importPlan.review.unsupportedReason && <p className="rounded-lg bg-ink-3 p-3 text-xs leading-6 text-amber-100">{importPlan.review.unsupportedReason}</p>}
             {importPlan.review.settings && <div className="rounded-lg border border-white/10 p-3"><h5 className="mb-2 text-sm font-bold text-ivory">جزئیات مستقل تنظیمات (بدون نمایش مقدار)</h5><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{Object.entries(importPlan.review.settings).map(([key, value]) => <div key={key} className="rounded bg-ink-3 p-2 text-xs text-mist"><strong className="text-ivory">{key}</strong><p>منبع {formatNumber(value.source)} · درج {formatNumber(value.importable)} · تعارض {formatNumber(value.conflicting)} · پشتیبانی‌نشده {formatNumber(value.unsupported)} · رد {formatNumber(value.skipped)}</p>{value.reasonCodes.length > 0 && <p dir="ltr" className="mt-1 break-words text-amber-200">{[...new Set(value.reasonCodes)].join(", ")}</p>}</div>)}</div></div>}
             {importPlan.review.records && importPlan.review.records.length > 0 && <div className="space-y-2"><h5 className="text-sm font-bold text-ivory">بررسی بی‌نام رکوردها</h5><p className="text-xs text-mist">فقط شمارهٔ ردیف، وضعیت، علت فنی و نام فیلدها نمایش داده می‌شود؛ هیچ شناسه، نام، شماره، ایمیل، رمز یا URL در گزارش نیست.</p><div className="max-h-72 overflow-auto rounded-lg border border-white/10"><table className="w-full text-right text-[11px]"><thead className="sticky top-0 bg-ink-3 text-mist"><tr><th className="p-2">ارجاع بی‌نام</th><th className="p-2">مجموعه</th><th className="p-2">وضعیت</th><th className="p-2">علت فنی</th><th className="p-2">فیلدها</th></tr></thead><tbody>{importPlan.review.records.map((item) => <tr key={item.sourceRef} className="border-t border-white/5 text-ivory"><td dir="ltr" className="p-2">{item.sourceRef}</td><td className="p-2">{ENTITY_LABELS[item.entity] || item.entity}</td><td className="p-2">{item.status}</td><td dir="ltr" className="p-2">{item.reasonCode}</td><td dir="ltr" className="p-2">{item.fields.join(", ") || "—"}</td></tr>)}</tbody></table></div>{Boolean(importPlan.review.recordReviewOmitted) && <p className="text-xs text-amber-200">ردیف‌های خارج از سقف نمایش: {formatNumber(importPlan.review.recordReviewOmitted)}</p>}</div>}
-            <label className="block text-sm text-ivory">برای تأیید، این عبارت را دقیقاً وارد کنید: <code dir="ltr" className="mx-1 rounded bg-ink px-2 py-1">IMPORT {importPlan.backupSha256.slice(0, 12)}</code><input value={confirmation} onChange={(event) => setConfirmation(event.target.value)} dir="ltr" autoComplete="off" className="mt-2 w-full rounded-lg border border-white/10 bg-ink-3 p-3 font-mono text-sm text-ivory" /></label>
-            <button type="button" disabled={busy || !confirmation.trim()} onClick={() => void commitImport()} className="rounded-full bg-champagne px-5 py-3 text-sm font-bold text-ink disabled:opacity-50">{busy ? "در حال ثبت تراکنش…" : "تأیید نهایی و واردسازی"}</button>
+            {!importResult && !importPlan.phase1AlreadyCommitted && <>
+              <label className="block text-sm text-ivory">برای تأیید، این عبارت را دقیقاً وارد کنید: <code dir="ltr" className="mx-1 rounded bg-ink px-2 py-1">IMPORT {importPlan.backupSha256.slice(0, 12)}</code><input value={confirmation} onChange={(event) => setConfirmation(event.target.value)} dir="ltr" autoComplete="off" className="mt-2 w-full rounded-lg border border-white/10 bg-ink-3 p-3 font-mono text-sm text-ivory" /></label>
+              <button type="button" disabled={busy || !confirmation.trim()} onClick={() => void commitImport()} className="rounded-full bg-champagne px-5 py-3 text-sm font-bold text-ink disabled:opacity-50">{busy ? "در حال ثبت تراکنش…" : "تأیید نهایی و واردسازی"}</button>
+            </>}
             <p className="text-[11px] text-mist">انقضای طرح: {new Date(importPlan.expiresAt).toLocaleString("fa-IR")}. پس از انقضا، Preview و طرح باید دوباره اجرا شوند.</p>
           </div>}
+
+          {importPlan?.phase1AlreadyCommitted && importResult?.verification?.status === "not-applicable" && <p className="rounded-lg bg-ink-3 p-3 text-xs leading-6 text-mist">دفتر Phase 1 از قبل برای همین digest ثبت شده است. این مسیر فقط Plan را دوباره محاسبه می‌کند و در صورت واجدشرایط‌بودن، disposition مستقل no-op را ثبت می‌کند؛ Phase 1 دوباره Commit نمی‌شود.</p>}
+          {importPlan && importResult?.verification?.status === "not-applicable" && importResult.imported === 0 && !importPlan.noOpEligible && <p role="alert" className="rounded-xl border border-amber-300/30 bg-amber-300/5 p-4 text-sm leading-6 text-amber-100">این Plan برای تأیید no-op واجدشرایط نیست: باید صفر قابل‌درج، صفر skipped و پوشش کامل diagnostics داشته باشد. هیچ وضعیت موفقی ثبت نشد.</p>}
+          {importPlan && importResult?.verification?.status === "not-applicable" && importResult.imported === 0 && importPlan.noOpEligible && !importResult.phase1NoopAttestation && <div className="space-y-3 rounded-xl border border-amber-300/30 bg-amber-300/5 p-4">
+            <h4 className="font-bold text-ivory">ثبت مستقلِ «بدون درج» برای Phase 2</h4>
+            <p className="text-xs leading-6 text-mist">این ثبت، وضعیت verification را تغییر نمی‌دهد: وضعیت Phase 1 همچنان not-applicable است. فقط پس از بررسی طرح صفر-درج، مدیر می‌تواند تعارض‌ها و موارد پشتیبانی‌نشده را صریحاً بپذیرد. هر مورد skipped، نقص در پوشش گزارش یا هر ردیف قابل درج، این مسیر را مسدود می‌کند.</p>
+            <label className="flex items-start gap-2 text-sm text-ivory"><input type="checkbox" checked={acceptConflicts} onChange={(event) => setAcceptConflicts(event.target.checked)} disabled={busy} /><span>تعارض‌های شمارش‌شده را می‌پذیرم؛ دادهٔ موجود بازنویسی نمی‌شود.</span></label>
+            <label className="flex items-start gap-2 text-sm text-ivory"><input type="checkbox" checked={acceptUnsupported} onChange={(event) => setAcceptUnsupported(event.target.checked)} disabled={busy} /><span>موارد پشتیبانی‌نشده را می‌پذیرم؛ دادهٔ خام یا رسانهٔ بررسی‌نشده وارد نمی‌شود.</span></label>
+            <label className="block text-sm text-ivory">عبارت را دقیقاً وارد کنید: <code dir="ltr" className="mx-1 rounded bg-ink px-2 py-1">ATTEST NO-OP {importPlan.backupSha256.slice(0, 12)}</code><input value={attestationConfirmation} onChange={(event) => setAttestationConfirmation(event.target.value)} dir="ltr" autoComplete="off" className="mt-2 w-full rounded-lg border border-white/10 bg-ink-3 p-3 font-mono text-sm text-ivory" /></label>
+            <button type="button" disabled={busy || !acceptConflicts || !acceptUnsupported || attestationConfirmation.trim() !== `ATTEST NO-OP ${importPlan.backupSha256.slice(0, 12)}`} onClick={() => void attestNoop()} className="rounded-full border border-amber-200/50 px-5 py-3 text-sm font-bold text-amber-100 disabled:opacity-50">{busy ? "در حال ثبت دفتر ممیزی…" : "ثبت تأیید صریح no-op"}</button>
+          </div>}
+          {importResult?.phase1NoopAttestation && <p role="status" className="rounded-xl border border-emerald-300/30 bg-emerald-300/5 p-4 text-sm text-emerald-100">تأیید مستقل no-op ثبت شد؛ verification همچنان <strong>not-applicable</strong> است. اعتبار تا {new Date(importResult.phase1NoopAttestation.expiresAt).toLocaleString("fa-IR")}.</p>}
 
           {importResult && <div role="status" aria-live="polite" className={cn("rounded-xl border p-4 text-sm leading-7", importResult.verification?.status === "verified" ? "border-emerald-300/30 bg-emerald-300/5 text-emerald-100" : "border-amber-300/30 bg-amber-300/5 text-amber-100")}><p className="font-bold">{importResult.verification?.status === "verified" ? "Commit و راستی‌آزمایی پس از ثبت موفق شدند." : importResult.verification?.status === "not-applicable" ? "ردیف قابل‌درجی نبود؛ مهاجرت کامل محسوب نمی‌شود." : "Commit انجام شده، اما راستی‌آزمایی پس از ثبت کامل نشده است؛ مهاجرت را کامل تلقی نکنید."}</p><p>واردشده: {formatNumber(importResult.imported)} · ردشده: {formatNumber(importResult.skipped)} · متعارض: {formatNumber(importResult.conflicting)} · پشتیبانی‌نشده: {formatNumber(importResult.unsupported)}</p><p>بررسی هدف‌های ثبت‌شده: {formatNumber(importResult.verification?.checksPassed)} از {formatNumber(importResult.verification?.checksTotal)}.</p>{Boolean(importResult.verification?.failedCheckGroups.length) && <p className="text-xs">گروه‌های نیازمند بررسی: {importResult.verification?.failedCheckGroups.join("، ")}</p>}<p className="text-xs">«تأییدشده» یعنی تمام گروه‌های لازم برای داده‌های واردشده از پایگاه داده دوباره خوانده و تطبیق داده شده‌اند؛ از جمله پروفایل و اعتبارنامهٔ scrypt مشتری، metadata/visibility رسانه و tupleهای استفاده، رابطه‌های مشتری/رزرو/سابقه و ارجاع‌های Lookbook/CMS/Hero و اجزای تنظیماتِ واقعاً درج‌شده. مقادیر حفظ‌شده به‌عنوان درج جدید شمرده نمی‌شوند. گروه‌های ناموفق فقط با نام فنی امن نمایش داده می‌شوند.</p><p className="text-xs">این وضعیت فقط برای همین فایل با SHA-256 ثبت‌شده معتبر است؛ LocalStorage پاک یا تغییر داده نمی‌شود.</p></div>}
 
