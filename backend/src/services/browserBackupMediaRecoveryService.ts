@@ -13,12 +13,13 @@ export const PRE_PHASE2_MEDIA_LIMIT_BYTES = 25 * 1024 * 1024;
 const PHASE1_VERIFY_LIMIT = 50 * 1024 * 1024;
 const mediaIdPattern = /^[A-Za-z0-9_-]{1,200}$/;
 type Row = Record<string, any>;
-type VideoPlanItem = { sourceIndex: number; source: Row; sourceRef: string; sourcePath: string; mediaId: string; bytes: Buffer; mimeType: string; byteSize: number; sha256: string; lookbookData: Row; reusedAsset: boolean };
+type VideoPlanItem = { action: "create-new" | "safe-attach-existing" | "already-attached"; snapshot?: Row; sourceIndex: number; source: Row; sourceRef: string; sourcePath: string; mediaId: string; bytes: Buffer; mimeType: string; byteSize: number; sha256: string; lookbookData: Row; reusedAsset: boolean };
 type QuarantinePlanItem = { sourceIndex: number; source: Row; sourceRef: string; originalSourceId: string; filename: string; sourceReferenceKind: string; sourceReferenceHash: string | null; metadata: Record<string, unknown>; usedIn: string[]; bytes: Buffer | null; mimeType: string | null; sha256: string | null; byteSize: number | null; bytesStatus: "stored" | "unavailable" | "overLimit"; reason: string | null };
-type PlanInternal = { backupSha256: string; adminId: string; token: string; expiresAt: number; videos: VideoPlanItem[]; quarantine: QuarantinePlanItem[]; totalBytes: number; budgetExceeded: boolean };
+type ManualReviewItem = { sourceRef: string; reasonCode: string };
+type PlanInternal = { backupSha256: string; adminId: string; token: string; expiresAt: number; videos: VideoPlanItem[]; manualReviews: ManualReviewItem[]; quarantine: QuarantinePlanItem[]; totalBytes: number; budgetExceeded: boolean };
 type LegacyBytesInfo = { bytes: Buffer | null; byteSize: number; sha256: string | null; mimeType: string | null; overLimit: boolean };
 export type MediaRecoveryVerification = { status: "verified" | "pending"; checksPassed: number; checksTotal: number; failedCheckGroups: string[]; verifiedAt: string | null };
-export type MediaRecoveryResult = { sourceBackupSha256: string; recoveryStage: string; preservedLookbookVideos: number; quarantinedRecords: number; bytesStored: number; plannedBytes?: number; committedAt: string; verification: MediaRecoveryVerification; alreadyCommitted?: boolean };
+export type MediaRecoveryResult = { recoveryOutcome?: "complete" | "partial-manual-review"; manualReviewCount?: number; outcomeCounts?: Record<string, number>; manualReviews?: ManualReviewItem[]; sourceBackupSha256: string; recoveryStage: string; preservedLookbookVideos: number; quarantinedRecords: number; bytesStored: number; plannedBytes?: number; committedAt: string; verification: MediaRecoveryVerification; alreadyCommitted?: boolean };
 
 const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const isRecord = (value: unknown): value is Row => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -26,6 +27,14 @@ function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   if (isRecord(value)) return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
   return JSON.stringify(value) ?? "undefined";
+}
+function lookbookSnapshotUnchanged(current: Row, snapshot: Row) {
+  const keys = new Set([...Object.keys(current), ...Object.keys(snapshot)]);
+  return [...keys].every((key) => {
+    const left = current[key], right = snapshot[key];
+    if (left instanceof Date && right instanceof Date) return left.getTime() === right.getTime();
+    return canonicalJson(left) === canonicalJson(right);
+  });
 }
 function phase1LedgerEligible(ledger: Row | null, digest: string, now: Date) {
   const verification = ledger && isRecord(ledger.result) ? ledger.result.verification : null;
@@ -152,40 +161,63 @@ export class BrowserBackupMediaRecoveryService {
     for (const row of categories) if (typeof row.id === "string" && !categoryMap.has(row.id)) categoryMap.set(row.id, row);
 
     const staticVideos: VideoPlanItem[] = [];
+    const manualReviews: ManualReviewItem[] = [];
     const videoSources = lookbookRows.map((source, sourceIndex) => ({ source, sourceIndex })).filter(({ source }) => source.mediaType === "video" && isLocalPath(source.videoUrl));
     for (const { source, sourceIndex } of videoSources) {
+      const sourceRef = `lookbook-${String(sourceIndex + 1).padStart(3, "0")}`;
       const asset = await this.staticAssets.read(source.videoUrl);
       if (!asset) {
         const stat = await this.staticAssets.stat?.(source.videoUrl);
-        if (!stat || stat.byteSize > PRE_PHASE2_MEDIA_LIMIT_BYTES) throw new ApiError(409, "LOOKBOOK_VIDEO_SOURCE_UNAVAILABLE", "A local Lookbook video source could not be safely classified; review the source before Phase 2.");
+        if (stat && stat.byteSize <= PRE_PHASE2_MEDIA_LIMIT_BYTES) continue;
+        manualReviews.push({ sourceRef, reasonCode: !stat ? "source-bytes-unavailable" : stat.byteSize > PHASE1_VERIFY_LIMIT ? "source-video-over-limit" : "source-bytes-unavailable" });
         continue;
       }
       if (asset.byteSize <= PRE_PHASE2_MEDIA_LIMIT_BYTES) continue;
-      const sourceRef = `lookbook-${String(sourceIndex + 1).padStart(3, "0")}`;
       if (!mediaIdPattern.test(String(source.id)) || !isVideoMime(asset.mimeType) || !verifyMediaSignature(asset.bytes, asset.mimeType)) {
-        throw new ApiError(409, "LOOKBOOK_VIDEO_UNSUPPORTED", "A candidate video failed safe ID or media signature validation.");
+        manualReviews.push({ sourceRef, reasonCode: "source-media-signature-or-id-invalid" }); continue;
       }
-      if (asset.byteSize > PHASE1_VERIFY_LIMIT) throw new ApiError(413, "LOOKBOOK_VIDEO_TOO_LARGE", "A source video exceeds the configured 50 MiB preservation limit.");
-      if (!normalizeCategoryPair(source.categoryId, source.subCategoryId, categoryMap)) throw new ApiError(409, "LOOKBOOK_CATEGORY_CHANGED", "A candidate video has an invalid category relationship.");
+      if (asset.byteSize > PHASE1_VERIFY_LIMIT) { manualReviews.push({ sourceRef, reasonCode: "source-video-over-limit" }); continue; }
+      if (!normalizeCategoryPair(source.categoryId, source.subCategoryId, categoryMap)) { manualReviews.push({ sourceRef, reasonCode: "category-relation-invalid" }); continue; }
       const urlKey = staticReferenceKey(source.videoUrl);
       const mediaId = staticMediaId(urlKey, asset.sha256);
-      if (source.videoMediaId != null && source.videoMediaId !== mediaId) throw new ApiError(409, "LOOKBOOK_MEDIA_ID_MISMATCH", "A candidate source media reference does not match its verified file.");
+      if (source.videoMediaId != null && source.videoMediaId !== mediaId) { manualReviews.push({ sourceRef, reasonCode: "source-media-id-mismatch" }); continue; }
       const mapped = mapLookbook(source as Row & { id: string });
       const lookbookData = { ...mapped, videoUrl: null, videoMediaId: mediaId };
-      staticVideos.push({ sourceIndex, source, sourceRef, sourcePath: source.videoUrl, mediaId, bytes: asset.bytes, mimeType: asset.mimeType, byteSize: asset.byteSize, sha256: asset.sha256, lookbookData, reusedAsset: false });
+      staticVideos.push({ action: "create-new", sourceIndex, source, sourceRef, sourcePath: source.videoUrl, mediaId, bytes: asset.bytes, mimeType: asset.mimeType, byteSize: asset.byteSize, sha256: asset.sha256, lookbookData, reusedAsset: false });
     }
-    const duplicateLookbookIds = new Set(lookbookRows.filter((row) => staticVideos.some((item) => item.source.id === row.id)).map((row) => row.id).filter((id, _, all) => all.filter((value) => value === id).length > 1));
-    if (duplicateLookbookIds.size) throw new ApiError(409, "LOOKBOOK_DUPLICATE_SOURCE_ID", "A candidate Lookbook ID is duplicated in the backup.");
-    const occupiedLookbook = await this.prisma.lookbookEntry.findMany({ where: { id: { in: staticVideos.map((item) => item.source.id) } }, select: { id: true } });
-    if (occupiedLookbook.length) throw new ApiError(409, "LOOKBOOK_RECOVERY_CONFLICT", "A Phase 2 Lookbook ID already exists; existing entries will not be changed.");
+    const duplicateLookbookIds = new Set(lookbookRows.map((row) => row.id).filter((id, _, all) => all.filter((value) => value === id).length > 1));
+    for (const item of staticVideos) if (duplicateLookbookIds.has(item.source.id)) manualReviews.push({ sourceRef: item.sourceRef, reasonCode: "duplicate-source-lookbook-id" });
+    const occupiedLookbook = await this.prisma.lookbookEntry.findMany({ where: { id: { in: staticVideos.map((item) => item.source.id) } } });
+    const occupiedMap = new Map<string, Row>(occupiedLookbook.map((row: Row) => [row.id, row]));
     const assets = await this.prisma.mediaAsset.findMany({ where: { id: { in: staticVideos.map((item) => item.mediaId) } }, select: { id: true, storageKey: true, byteSize: true, sha256: true, mimeType: true, isPublic: true, everPublic: true } });
     for (const item of staticVideos) {
       const existing = assets.find((asset: Row) => asset.id === item.mediaId);
-      if (!existing) continue;
-      if (existing.sha256 !== item.sha256 || Number(existing.byteSize) !== item.byteSize || existing.mimeType !== item.mimeType || existing.isPublic !== true || existing.everPublic !== true) throw new ApiError(409, "LOOKBOOK_MEDIA_RECOVERY_CONFLICT", "An existing media ID does not match the exact public source bytes.");
-      const storedBytes = await this.mediaStorage.get(existing.storageKey);
-      if (storedBytes.length !== item.byteSize || sha256(storedBytes) !== item.sha256) throw new ApiError(409, "LOOKBOOK_MEDIA_STORED_BYTES_MISMATCH", "An existing media object failed exact-byte verification.");
-      item.reusedAsset = true;
+      if (existing) {
+        if (existing.sha256 !== item.sha256 || Number(existing.byteSize) !== item.byteSize || existing.mimeType !== item.mimeType || existing.isPublic !== true || existing.everPublic !== true || !existing.storageKey) {
+          manualReviews.push({ sourceRef: item.sourceRef, reasonCode: "existing-media-metadata-or-visibility-mismatch" }); continue;
+        }
+        const storedBytes = await this.mediaStorage.get(existing.storageKey).catch(() => null);
+        if (!storedBytes || storedBytes.length !== item.byteSize || sha256(storedBytes) !== item.sha256 || !verifyMediaSignature(storedBytes, item.mimeType)) {
+          manualReviews.push({ sourceRef: item.sourceRef, reasonCode: "existing-media-bytes-mismatch" }); continue;
+        }
+        item.reusedAsset = true;
+      }
+      const usages: Row[] = await this.prisma.mediaUsage.findMany({ where: { entityType: "lookbook", entityId: item.source.id, field: "video" } });
+      if (usages.some((usage) => usage.mediaId !== item.mediaId)) { manualReviews.push({ sourceRef: item.sourceRef, reasonCode: "conflicting-video-usage" }); continue; }
+      const entry = occupiedMap.get(item.source.id);
+      if (!entry) { item.action = "create-new"; continue; }
+      if (entry.videoMediaId === item.mediaId && !existing) { manualReviews.push({ sourceRef: item.sourceRef, reasonCode: "attached-media-asset-missing" }); continue; }
+      const expected = item.lookbookData;
+      const matches = Object.entries(expected).every(([field, value]) => {
+        if (field === "videoMediaId") return entry.videoMediaId == null || entry.videoMediaId === "" || entry.videoMediaId === item.mediaId;
+        if (field === "videoUrl") return entry.videoUrl == null || entry.videoUrl === "" || entry.videoUrl === item.source.videoUrl;
+        if (field === "createdAt") return value instanceof Date && entry.createdAt instanceof Date && value.getTime() === entry.createdAt.getTime();
+        return entry[field] === value;
+      });
+      if (!matches) { manualReviews.push({ sourceRef: item.sourceRef, reasonCode: "existing-lookbook-fields-differ" }); continue; }
+      item.snapshot = structuredClone(entry);
+      item.action = entry.videoMediaId === item.mediaId && entry.videoUrl === item.source.videoUrl && usages.some((usage) => usage.mediaId === item.mediaId)
+        ? "already-attached" : "safe-attach-existing";
     }
 
     const quarantine: QuarantinePlanItem[] = [];
@@ -209,16 +241,20 @@ export class BrowserBackupMediaRecoveryService {
       });
     }
 
+    const manualRefs = new Set(manualReviews.map((item) => item.sourceRef));
+    const classifiableVideos = staticVideos.filter((item) => !manualRefs.has(item.sourceRef));
+    const commitVideos = classifiableVideos.filter((item) => item.action !== "already-attached");
     const uniqueVideoBytes = new Map<string, VideoPlanItem>();
-    for (const item of staticVideos) if (!item.reusedAsset && !uniqueVideoBytes.has(item.mediaId)) uniqueVideoBytes.set(item.mediaId, item);
+    for (const item of commitVideos) if (!item.reusedAsset && !uniqueVideoBytes.has(item.mediaId)) uniqueVideoBytes.set(item.mediaId, item);
     const totalBytes = [...uniqueVideoBytes.values()].reduce((sum, item) => sum + item.byteSize, 0) + quarantine.filter((item) => item.bytesStatus === "stored").reduce((sum, item) => sum + (item.byteSize ?? 0), 0);
     const budgetExceeded = totalBytes > MAX_PLAN_STATIC_BYTES;
-    const hasRecoveryItems = staticVideos.length > 0 || quarantine.length > 0;
-    const canCommit = !budgetExceeded && hasRecoveryItems;
+    const hasCandidates = classifiableVideos.length > 0 || manualReviews.length > 0 || quarantine.length > 0;
+    const hasCommitTargets = commitVideos.length > 0 || quarantine.length > 0;
+    const canCommit = !budgetExceeded && hasCommitTargets;
     const expiresAt = this.now().getTime() + MEDIA_RECOVERY_TTL_MS;
     const token = canCommit ? this.issueToken(parsed.backupSha256, adminId, expiresAt) : "";
     if (canCommit) {
-      const internal: PlanInternal = { backupSha256: parsed.backupSha256, adminId, token, expiresAt, videos: staticVideos, quarantine, totalBytes, budgetExceeded };
+      const internal: PlanInternal = { backupSha256: parsed.backupSha256, adminId, token, expiresAt, videos: classifiableVideos, manualReviews, quarantine, totalBytes, budgetExceeded };
       this.plans.set(parsed.backupSha256, internal);
     }
     return {
@@ -227,21 +263,24 @@ export class BrowserBackupMediaRecoveryService {
       expiresAt: canCommit ? new Date(expiresAt).toISOString() : null,
       planToken: canCommit ? token : null,
       confirmationPhrase: confirmationFor(parsed.backupSha256),
-      eligibleLookbookVideoCount: staticVideos.length,
+      eligibleLookbookVideoCount: classifiableVideos.length + manualReviews.length,
+      outcomeCounts: { "create-new": classifiableVideos.filter((item) => item.action === "create-new").length, "safe-attach-existing": classifiableVideos.filter((item) => item.action === "safe-attach-existing").length, "already-attached": classifiableVideos.filter((item) => item.action === "already-attached").length, "manual-review": manualReviews.length },
+      manualReviews,
       quarantineRecordCount: quarantine.length,
       totalPlanBytes: totalBytes,
       aggregateLimitBytes: MAX_PLAN_STATIC_BYTES,
       aggregateWithinLimit: !budgetExceeded,
       canCommit,
-      noRecoveryItems: !hasRecoveryItems,
-      recoveryStatus: !hasRecoveryItems ? "not-applicable" : null,
-      blockedReason: budgetExceeded ? "aggregate-128-mib-budget-exceeded" : !hasRecoveryItems ? "no-phase2-candidates" : null,
+      noRecoveryItems: !hasCandidates,
+      recoveryStatus: !hasCandidates ? "not-applicable" : null,
+      blockedReason: budgetExceeded ? "aggregate-128-mib-budget-exceeded" : !hasCandidates ? "no-phase2-candidates" : !hasCommitTargets ? "no-commit-required-items" : null,
       stagedStrategy: budgetExceeded ? [
         { stage: "lookbook-video-preservation", reason: "Keep the existing 128 MiB cap and plan videos as their own bounded stage." },
         { stage: "unknown-visibility-quarantine", reason: "Plan quarantine rows separately; keep unknown visibility and avoid public relations." },
       ] : [],
       items: [
-        ...staticVideos.map((item) => ({ sourceRef: item.sourceRef, kind: "lookbook-video", status: item.reusedAsset ? "verified-existing-public-asset" : "eligible-for-exact-byte-copy", bytesAvailable: item.reusedAsset, sourceBytesAvailable: true, byteSize: item.byteSize, sha256: item.sha256 })),
+        ...classifiableVideos.map((item) => ({ sourceRef: item.sourceRef, kind: "lookbook-video", action: item.action, status: item.reusedAsset ? "verified-existing-public-asset" : "eligible-for-exact-byte-copy", bytesAvailable: item.reusedAsset, sourceBytesAvailable: true, byteSize: item.byteSize, sha256: item.sha256 })),
+        ...manualReviews.map((item) => ({ sourceRef: item.sourceRef, kind: "lookbook-video", action: "manual-review", status: "manual-review", reasonCode: item.reasonCode, bytesAvailable: false, sourceBytesAvailable: false, byteSize: null, sha256: null })),
         ...quarantine.map((item) => ({ sourceRef: item.sourceRef, kind: "unknown-visibility-quarantine", filename: item.filename, mimeType: item.mimeType, status: item.bytesStatus === "stored" ? "bytes-ready-for-quarantine" : item.bytesStatus === "overLimit" ? "overLimit" : "bytesUnavailable", reasonCode: item.reason, bytesAvailable: false, sourceBytesAvailable: item.bytesStatus !== "unavailable", byteSize: item.byteSize, sha256: item.sha256, usedInCount: item.usedIn.length })),
       ],
       noRawUrlsReturned: true,
@@ -253,12 +292,17 @@ export class BrowserBackupMediaRecoveryService {
   private async verificationInputs(parsed: ReturnType<typeof parseBrowserBackupForImport>) {
     const lookbookRows: Row[] = Array.isArray(parsed.data[BACKUP_KEYS.lookbook]) ? parsed.data[BACKUP_KEYS.lookbook] as Row[] : [];
     const videoItems: VideoPlanItem[] = [];
+    const existingRows: Row[] = lookbookRows.length ? await this.prisma.lookbookEntry.findMany({ where: { id: { in: lookbookRows.map((row) => row.id) } } }) : [];
+    const existingById = new Map(existingRows.map((row) => [row.id, row]));
     for (const { source, sourceIndex } of lookbookRows.map((source, sourceIndex) => ({ source, sourceIndex })).filter(({ source }) => source.mediaType === "video" && isLocalPath(source.videoUrl))) {
       const asset = await this.staticAssets.read(source.videoUrl);
       if (!asset || asset.byteSize <= PRE_PHASE2_MEDIA_LIMIT_BYTES || asset.byteSize > PHASE1_VERIFY_LIMIT || !isVideoMime(asset.mimeType) || !verifyMediaSignature(asset.bytes, asset.mimeType)) continue;
       const mediaId = staticMediaId(staticReferenceKey(source.videoUrl), asset.sha256);
       const lookbookData = { ...mapLookbook(source as Row & { id: string }), videoUrl: null, videoMediaId: mediaId };
-      videoItems.push({ sourceIndex, source, sourceRef: `lookbook-${String(sourceIndex + 1).padStart(3, "0")}`, sourcePath: source.videoUrl, mediaId, bytes: asset.bytes, mimeType: asset.mimeType, byteSize: asset.byteSize, sha256: asset.sha256, lookbookData, reusedAsset: true });
+      const storedEntry = existingById.get(source.id);
+      if (!storedEntry || storedEntry.videoMediaId !== mediaId || storedEntry.videoUrl !== null && storedEntry.videoUrl !== source.videoUrl) continue;
+      const action: VideoPlanItem["action"] = storedEntry.videoUrl === source.videoUrl ? "already-attached" : "create-new";
+      videoItems.push({ action, snapshot: storedEntry ? structuredClone(storedEntry) : undefined, sourceIndex, source, sourceRef: `lookbook-${String(sourceIndex + 1).padStart(3, "0")}`, sourcePath: source.videoUrl, mediaId, bytes: asset.bytes, mimeType: asset.mimeType, byteSize: asset.byteSize, sha256: asset.sha256, lookbookData, reusedAsset: true });
     }
     const mediaRows: Row[] = Array.isArray(parsed.data[BACKUP_KEYS.media]) ? parsed.data[BACKUP_KEYS.media] as Row[] : [];
     const quarantineItems: QuarantinePlanItem[] = [];
@@ -297,8 +341,11 @@ export class BrowserBackupMediaRecoveryService {
   private async persistedPlanResponse(parsed: ReturnType<typeof parseBrowserBackupForImport>, ledger: Row, _adminId: string, retry: { token: string; expiresAt: number } | null) {
     const sourceLookbook: Row[] = Array.isArray(parsed.data[BACKUP_KEYS.lookbook]) ? parsed.data[BACKUP_KEYS.lookbook] as Row[] : [];
     const sourceVideos = sourceLookbook.map((source, sourceIndex) => ({ source, sourceIndex })).filter(({ source }) => source.mediaType === "video" && isLocalPath(source.videoUrl));
+    const priorResult = isRecord(ledger.result) ? ledger.result as unknown as MediaRecoveryResult : null;
+    const persistedManualReviews: ManualReviewItem[] = Array.isArray(priorResult?.manualReviews) ? priorResult.manualReviews : [];
+    const manualSourceRefs = new Set(persistedManualReviews.map((item) => item.sourceRef));
     const lookbookIds = sourceVideos.map(({ source }) => source.id);
-    const entries: Row[] = lookbookIds.length ? await this.prisma.lookbookEntry.findMany({ where: { id: { in: lookbookIds } }, select: { id: true, videoMediaId: true } }) : [];
+    const entries: Row[] = lookbookIds.length ? await this.prisma.lookbookEntry.findMany({ where: { id: { in: lookbookIds } }, select: { id: true, videoMediaId: true, videoUrl: true } }) : [];
     const entryMap = new Map<string, Row>(entries.map((row: Row) => [row.id, row]));
     const mediaIds = [...new Set(entries.map((row) => row.videoMediaId).filter((id): id is string => typeof id === "string"))];
     const assets: Row[] = mediaIds.length ? await this.prisma.mediaAsset.findMany({ where: { id: { in: mediaIds } }, select: { id: true, originalName: true, storageKey: true, byteSize: true, sha256: true, mimeType: true, isPublic: true, everPublic: true } }) : [];
@@ -311,6 +358,7 @@ export class BrowserBackupMediaRecoveryService {
       const asset = typeof mediaId === "string" ? assetMap.get(mediaId) : null;
       const byteSize = asset?.byteSize == null ? null : Number(asset.byteSize);
       const sourceRef = `lookbook-${String(sourceIndex + 1).padStart(3, "0")}`;
+      if (manualSourceRefs.has(sourceRef)) continue;
       // Phase 2 owns only validated local video candidates above the original 25 MiB Phase 1 threshold.
       // Ordinary Phase 1 videos remain omitted from this response, even when they are local files.
       if (!asset || !mediaId || !mediaIdPattern.test(String(source.id)) || byteSize === null || byteSize <= PRE_PHASE2_MEDIA_LIMIT_BYTES || byteSize > PHASE1_VERIFY_LIMIT || !isVideoMime(asset.mimeType) || staticMediaId(staticReferenceKey(source.videoUrl), asset.sha256) !== mediaId) continue;
@@ -323,7 +371,7 @@ export class BrowserBackupMediaRecoveryService {
         verifiedMediaIds.add(mediaId);
         storedVideoBytes += byteSize;
       }
-      videoItems.push({ sourceRef, kind: "lookbook-video", filename: asset.originalName, status: bytesAvailable ? "verified" : "pending", bytesAvailable, sourceBytesAvailable: true, byteSize, sha256: asset.sha256 });
+      videoItems.push({ sourceRef, kind: "lookbook-video", filename: asset.originalName, action: entryMap.get(source.id)?.videoUrl === source.videoUrl ? "already-attached" : "create-new", status: bytesAvailable ? "verified" : "pending", bytesAvailable, sourceBytesAvailable: true, byteSize, sha256: asset.sha256 });
     }
     const quarantineRows: Row[] = await this.prisma.quarantinedMediaAsset.findMany({ where: { sourceBackupSha256: parsed.backupSha256 }, orderBy: { sourceOrdinal: "asc" }, select: { id: true, sourceOrdinal: true, originalFilename: true, mimeType: true, byteSize: true, sha256: true, storageKey: true, visibilityStatus: true, bytesStatus: true, originalMetadata: true, legacyUsedIn: true } });
     const quarantineItems = await Promise.all(quarantineRows.map(async (row) => {
@@ -340,7 +388,6 @@ export class BrowserBackupMediaRecoveryService {
         usedInCount: Array.isArray(row.legacyUsedIn) ? row.legacyUsedIn.length : 0, visibilityStatus: row.visibilityStatus,
       };
     }));
-    const priorResult = isRecord(ledger.result) ? ledger.result as unknown as MediaRecoveryResult : null;
     const fallbackPlannedBytes = storedVideoBytes + quarantineItems.reduce((sum, item) => sum + (item.bytesAvailable && typeof item.byteSize === "number" ? item.byteSize : 0), 0);
     const totalPlanBytes = typeof priorResult?.plannedBytes === "number" && Number.isFinite(priorResult.plannedBytes) && priorResult.plannedBytes >= 0
       ? priorResult.plannedBytes
@@ -351,15 +398,15 @@ export class BrowserBackupMediaRecoveryService {
     return {
       sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE,
       expiresAt: retry ? new Date(retry.expiresAt).toISOString() : null, planToken: retry?.token ?? null,
-      confirmationPhrase: confirmationFor(parsed.backupSha256), eligibleLookbookVideoCount: videoItems.length, quarantineRecordCount: quarantineRows.length,
+      confirmationPhrase: confirmationFor(parsed.backupSha256), eligibleLookbookVideoCount: videoItems.length + persistedManualReviews.length, outcomeCounts: priorResult?.outcomeCounts ?? {}, manualReviews: persistedManualReviews, quarantineRecordCount: quarantineRows.length,
       totalPlanBytes, aggregateLimitBytes: MAX_PLAN_STATIC_BYTES, aggregateWithinLimit: totalPlanBytes <= MAX_PLAN_STATIC_BYTES,
       canCommit: Boolean(retry), blockedReason: null, alreadyCommitted: true, recoveryStatus,
       recoveryResult: priorResult ? { ...priorResult, alreadyCommitted: true } : null,
-      items: [...videoItems, ...quarantineItems], noRawUrlsReturned: true, noDatabaseWritesPerformed: true, noLocalStorageChanged: true,
+      items: [...videoItems, ...persistedManualReviews.map((item) => ({ sourceRef: item.sourceRef, kind: "lookbook-video", action: "manual-review", status: "manual-review", reasonCode: item.reasonCode, bytesAvailable: false, sourceBytesAvailable: false, byteSize: null, sha256: null })), ...quarantineItems], noRawUrlsReturned: true, noDatabaseWritesPerformed: true, noLocalStorageChanged: true,
     };
   }
 
-  async commit(backupInput: unknown, adminId: string, planToken: string, confirmation: string): Promise<MediaRecoveryResult> {
+  async commit(backupInput: unknown, adminId: string, planToken: string, confirmation: string, acknowledgeManualReview = false): Promise<MediaRecoveryResult> {
     const parsed = parseBrowserBackupForImport(backupInput);
     const phase1 = await this.prisma.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { backupSha256: true, result: true } });
     if (!phase1LedgerEligible(phase1, parsed.backupSha256, this.now())) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "Phase 2 نیازمند Phase 1 با verified کامل یا attestation معتبر و منقضی‌نشدهٔ no-op است.");
@@ -376,12 +423,16 @@ export class BrowserBackupMediaRecoveryService {
     if (!plan || plan.adminId !== adminId || !this.verifyToken(planToken, parsed.backupSha256, adminId) || plan.token !== planToken || plan.expiresAt <= this.now().getTime()) throw new ApiError(409, "MEDIA_RECOVERY_PLAN_EXPIRED", "A fresh Phase 2 media recovery plan is required.");
     if (plan.budgetExceeded) throw new ApiError(413, "MEDIA_RECOVERY_BUDGET_EXCEEDED", "The aggregate media recovery plan exceeds the existing 128 MiB cap.");
     if (confirmation !== confirmationFor(parsed.backupSha256)) throw new ApiError(409, "MEDIA_RECOVERY_CONFIRMATION_REQUIRED", "The exact displayed Phase 2 confirmation phrase is required.");
+    if (plan.manualReviews.length && acknowledgeManualReview !== true) throw new ApiError(409, "MEDIA_RECOVERY_MANUAL_REVIEW_ACK_REQUIRED", "Explicitly acknowledge that manual-review items will be left untouched.");
     if (sha256(JSON.stringify(parsed.backup)) !== parsed.backupSha256) throw new PreviewInputError("BACKUP_TAMPERED");
 
     const freshVideos: VideoPlanItem[] = [];
+    const changedBeforeTransaction: ManualReviewItem[] = [];
     for (const item of plan.videos) {
-      const asset = await this.staticAssets.read(item.sourcePath);
-      if (!asset || asset.byteSize !== item.byteSize || asset.sha256 !== item.sha256 || asset.mimeType !== item.mimeType || !verifyMediaSignature(asset.bytes, asset.mimeType)) throw new ApiError(409, "MEDIA_RECOVERY_SOURCE_CHANGED", "A Lookbook video source changed after planning; no data was stored.");
+      const asset = await this.staticAssets.read(item.sourcePath).catch(() => null);
+      if (!asset || asset.byteSize !== item.byteSize || asset.sha256 !== item.sha256 || asset.mimeType !== item.mimeType || !verifyMediaSignature(asset.bytes, asset.mimeType)) {
+        changedBeforeTransaction.push({ sourceRef: item.sourceRef, reasonCode: "source-bytes-changed-after-plan" }); continue;
+      }
       freshVideos.push({ ...item, bytes: asset.bytes });
     }
     const freshQuarantine: QuarantinePlanItem[] = [];
@@ -400,7 +451,7 @@ export class BrowserBackupMediaRecoveryService {
     const quarantineStored = new Map<string, StoredObject>();
     try {
       for (const item of freshVideos) {
-        if (item.reusedAsset || videoStored.has(item.mediaId)) continue;
+        if (item.action === "already-attached" || item.reusedAsset || videoStored.has(item.mediaId)) continue;
         const stored = await this.mediaStorage.put(item.bytes);
         objects.push(stored);
         if (stored.byteSize !== item.byteSize || stored.sha256 !== item.sha256 || sha256(item.bytes) !== stored.sha256) throw new ApiError(500, "MEDIA_RECOVERY_STORAGE_MISMATCH", "Stored video bytes failed exact size/SHA-256 verification.");
@@ -413,12 +464,9 @@ export class BrowserBackupMediaRecoveryService {
         quarantineStored.set(item.sourceRef, stored);
       }
 
-      const initialResult: MediaRecoveryResult = {
-        sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE,
-        preservedLookbookVideos: freshVideos.length, quarantinedRecords: freshQuarantine.length, plannedBytes: plan.totalBytes,
-        bytesStored: objects.reduce((sum, item) => sum + item.byteSize, 0), committedAt: this.now().toISOString(),
-        verification: { status: "pending", checksPassed: 0, checksTotal: 10, failedCheckGroups: [], verifiedAt: null },
-      };
+      let initialResult: MediaRecoveryResult | null = null;
+      const committedVideos: VideoPlanItem[] = [];
+      const commitManualReviews: ManualReviewItem[] = [...changedBeforeTransaction];
       await this.prisma.$transaction(async (tx) => {
         const phase1 = await tx.browserDataImport.findUnique({ where: { backupSha256: parsed.backupSha256 }, select: { backupSha256: true, result: true } });
         if (!phase1LedgerEligible(phase1, parsed.backupSha256, this.now())) throw new ApiError(409, "PHASE1_IMPORT_NOT_VERIFIED", "The Phase 1 ledger must remain fully verified or have a valid, unexpired no-op attestation for Phase 2 recovery.");
@@ -429,28 +477,73 @@ export class BrowserBackupMediaRecoveryService {
         for (const id of [...categoryIds].sort()) await tx.$queryRaw`SELECT "id" FROM "ServiceCategory" WHERE "id" = ${id} FOR UPDATE`;
         const currentCategories = categoryIds.length ? await tx.serviceCategory.findMany({ where: { id: { in: categoryIds } }, select: { id: true, parentId: true } }) : [];
         const categoryMap = new Map<string, Row>(currentCategories.map((row: Row) => [row.id, row]));
-        for (const item of freshVideos) if (!normalizeCategoryPair(item.source.categoryId, item.source.subCategoryId, categoryMap)) throw new ApiError(409, "LOOKBOOK_CATEGORY_CHANGED", "A Lookbook category relation changed after planning.");
 
         for (const item of freshVideos) {
+          if (!normalizeCategoryPair(item.source.categoryId, item.source.subCategoryId, categoryMap)) {
+            commitManualReviews.push({ sourceRef: item.sourceRef, reasonCode: "category-relation-changed-after-plan" }); continue;
+          }
           await tx.$queryRaw`SELECT "id" FROM "LookbookEntry" WHERE "id" = ${item.source.id} FOR UPDATE`;
-          if (await tx.lookbookEntry.findUnique({ where: { id: item.source.id }, select: { id: true } })) throw new ApiError(409, "LOOKBOOK_RECOVERY_CONFLICT", "A target Lookbook ID now exists; existing rows are never updated.");
+          const entry = await tx.lookbookEntry.findUnique({ where: { id: item.source.id } });
+          const currentVideoUsages: Row[] = await tx.mediaUsage.findMany({ where: { entityType: "lookbook", entityId: item.source.id, field: "video" } });
+          if (currentVideoUsages.some((usage) => usage.mediaId !== item.mediaId)) {
+            commitManualReviews.push({ sourceRef: item.sourceRef, reasonCode: "conflicting-video-usage-after-plan" }); continue;
+          }
+          if (item.action === "create-new" && entry) {
+            commitManualReviews.push({ sourceRef: item.sourceRef, reasonCode: "lookbook-id-appeared-after-plan" }); continue;
+          }
+          if (item.action !== "create-new" && (!entry || !item.snapshot || !lookbookSnapshotUnchanged(entry, item.snapshot))) {
+            commitManualReviews.push({ sourceRef: item.sourceRef, reasonCode: "existing-lookbook-changed-after-plan" }); continue;
+          }
+
           await tx.$queryRaw`SELECT "id" FROM "MediaAsset" WHERE "id" = ${item.mediaId} FOR UPDATE`;
           const existing = await tx.mediaAsset.findUnique({ where: { id: item.mediaId }, select: { id: true, storageKey: true, byteSize: true, sha256: true, mimeType: true, isPublic: true, everPublic: true } });
+          let createdMediaAsset = false;
           if (existing) {
-            if (existing.sha256 !== item.sha256 || Number(existing.byteSize) !== item.byteSize || existing.mimeType !== item.mimeType || existing.isPublic !== true || existing.everPublic !== true) throw new ApiError(409, "LOOKBOOK_MEDIA_RECOVERY_CONFLICT", "The existing media row no longer matches the verified public source.");
-            const storedBytes = await this.mediaStorage.get(existing.storageKey);
-            if (storedBytes.length !== item.byteSize || sha256(storedBytes) !== item.sha256) throw new ApiError(409, "LOOKBOOK_MEDIA_STORED_BYTES_MISMATCH", "Existing media bytes changed after planning.");
+            if (existing.sha256 !== item.sha256 || Number(existing.byteSize) !== item.byteSize || existing.mimeType !== item.mimeType || existing.isPublic !== true || existing.everPublic !== true || !existing.storageKey) {
+              commitManualReviews.push({ sourceRef: item.sourceRef, reasonCode: "existing-media-metadata-or-visibility-changed" }); continue;
+            }
+            const storedBytes = await this.mediaStorage.get(existing.storageKey).catch(() => null);
+            if (!storedBytes || storedBytes.length !== item.byteSize || sha256(storedBytes) !== item.sha256 || !verifyMediaSignature(storedBytes, item.mimeType)) {
+              commitManualReviews.push({ sourceRef: item.sourceRef, reasonCode: "existing-media-bytes-changed" }); continue;
+            }
           } else {
             const stored = videoStored.get(item.mediaId);
             if (!stored) throw new ApiError(500, "MEDIA_RECOVERY_STORAGE_MISSING", "A required video object was not stored.");
             await tx.mediaAsset.create({ data: { id: item.mediaId, ...stored, originalName: safeOriginalFilename(item.sourcePath.split("/").at(-1) ?? "lookbook-video"), mimeType: item.mimeType, altText: "", isPublic: true, everPublic: true, createdAt: new Date(parsed.backup.metadata.exportedAt), uploadedByAdminId: adminId } });
+            createdMediaAsset = true;
           }
+
+          if (item.action === "safe-attach-existing") {
+            const snapshot = item.snapshot!;
+            const count = await tx.$executeRaw`UPDATE "LookbookEntry" SET "videoMediaId" = ${item.mediaId}, "videoUrl" = ${item.source.videoUrl} WHERE "id" = ${item.source.id} AND "titleFa" IS NOT DISTINCT FROM ${snapshot.titleFa} AND "titleEn" IS NOT DISTINCT FROM ${snapshot.titleEn} AND "description" IS NOT DISTINCT FROM ${snapshot.description} AND "categoryId" IS NOT DISTINCT FROM ${snapshot.categoryId} AND "subCategoryId" IS NOT DISTINCT FROM ${snapshot.subCategoryId} AND "mediaType" IS NOT DISTINCT FROM ${snapshot.mediaType} AND "imageUrl" IS NOT DISTINCT FROM ${snapshot.imageUrl} AND "beforeImageUrl" IS NOT DISTINCT FROM ${snapshot.beforeImageUrl} AND "afterImageUrl" IS NOT DISTINCT FROM ${snapshot.afterImageUrl} AND "videoThumbnailUrl" IS NOT DISTINCT FROM ${snapshot.videoThumbnailUrl} AND "imageMediaId" IS NOT DISTINCT FROM ${snapshot.imageMediaId} AND "beforeMediaId" IS NOT DISTINCT FROM ${snapshot.beforeMediaId} AND "afterMediaId" IS NOT DISTINCT FROM ${snapshot.afterMediaId} AND "thumbnailMediaId" IS NOT DISTINCT FROM ${snapshot.thumbnailMediaId} AND "featured" IS NOT DISTINCT FROM ${snapshot.featured} AND "isActive" IS NOT DISTINCT FROM ${snapshot.isActive} AND "sortOrder" IS NOT DISTINCT FROM ${snapshot.sortOrder} AND "createdAt" IS NOT DISTINCT FROM ${snapshot.createdAt} AND "updatedAt" IS NOT DISTINCT FROM ${snapshot.updatedAt} AND ("videoMediaId" IS NULL OR "videoMediaId" = '' OR "videoMediaId" = ${item.mediaId}) AND ("videoUrl" IS NULL OR "videoUrl" = '' OR "videoUrl" = ${item.source.videoUrl})`;
+            if (count !== 1) {
+              if (createdMediaAsset) await tx.mediaAsset.delete({ where: { id: item.mediaId } });
+              commitManualReviews.push({ sourceRef: item.sourceRef, reasonCode: "lookbook-conditional-attach-conflict" }); continue;
+            }
+          }
+          if (item.action === "create-new") await tx.lookbookEntry.create({ data: item.lookbookData });
+          if (!currentVideoUsages.some((usage) => usage.mediaId === item.mediaId)) await tx.mediaUsage.create({ data: { mediaId: item.mediaId, entityType: "lookbook", entityId: item.source.id, field: "video" } });
+          committedVideos.push(item);
         }
+
+        const allManualReviews = [...plan.manualReviews, ...commitManualReviews];
+        const acceptedMediaIds = new Set(committedVideos.map((item) => item.mediaId));
+        const retainedObjectKeys = new Set([...acceptedMediaIds].map((id) => videoStored.get(id)?.storageKey).filter((key): key is string => Boolean(key)));
+        for (const stored of quarantineStored.values()) retainedObjectKeys.add(stored.storageKey);
+        const bytesStored = objects.filter((stored) => retainedObjectKeys.has(stored.storageKey)).reduce((sum, stored) => sum + stored.byteSize, 0);
+        const outcomes = {
+          "create-new": committedVideos.filter((item) => item.action === "create-new").length,
+          "safe-attach-existing": committedVideos.filter((item) => item.action === "safe-attach-existing").length,
+          "already-attached": committedVideos.filter((item) => item.action === "already-attached").length,
+          "manual-review": allManualReviews.length,
+        };
+        initialResult = {
+          sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE,
+          preservedLookbookVideos: committedVideos.length, manualReviewCount: allManualReviews.length, outcomeCounts: outcomes, manualReviews: allManualReviews,
+          quarantinedRecords: freshQuarantine.length, plannedBytes: plan.totalBytes, bytesStored, committedAt: this.now().toISOString(),
+          verification: { status: "pending", checksPassed: 0, checksTotal: 10, failedCheckGroups: [], verifiedAt: null },
+        };
         const recovery = await tx.mediaRecoveryImport.create({ data: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE, adminId, status: "committed-pending-verification", result: initialResult } });
-        for (const item of freshVideos) {
-          await tx.lookbookEntry.create({ data: item.lookbookData });
-          await tx.mediaUsage.create({ data: { mediaId: item.mediaId, entityType: "lookbook", entityId: item.source.id, field: "video" } });
-        }
         for (const item of freshQuarantine) {
           const stored = quarantineStored.get(item.sourceRef);
           await tx.quarantinedMediaAsset.create({ data: {
@@ -462,9 +555,14 @@ export class BrowserBackupMediaRecoveryService {
         }
       }, { maxWait: 5000, timeout: 60_000, isolationLevel: "Serializable" });
       transactionCommitted = true;
-
-      const verification = await this.verifyCommitted(parsed.backupSha256, freshVideos, freshQuarantine, plan.videos.length, plan.quarantine.length);
-      const result: MediaRecoveryResult = { ...initialResult, verification };
+      if (!initialResult) throw new Error("Recovery transaction did not produce a result.");
+      const acceptedMediaIds = new Set(committedVideos.map((item) => item.mediaId));
+      const retainedObjectKeys = new Set([...acceptedMediaIds].map((id) => videoStored.get(id)?.storageKey).filter((key): key is string => Boolean(key)));
+      for (const stored of quarantineStored.values()) retainedObjectKeys.add(stored.storageKey);
+      await Promise.all(objects.filter((stored) => !retainedObjectKeys.has(stored.storageKey)).map((stored) => this.mediaStorage.remove(stored.storageKey).catch(() => undefined)));
+      const committedResult = initialResult as MediaRecoveryResult;
+      const verification = await this.verifyCommitted(parsed.backupSha256, committedVideos, freshQuarantine, committedVideos.length, plan.quarantine.length);
+      const result: MediaRecoveryResult = { ...committedResult, recoveryOutcome: (committedResult.manualReviewCount ?? 0) ? "partial-manual-review" : "complete", verification };
       await this.prisma.mediaRecoveryImport.update({ where: { sourceBackupSha256_recoveryStage: { sourceBackupSha256: parsed.backupSha256, recoveryStage: MEDIA_RECOVERY_STAGE } }, data: { status: verification.status, result } });
       this.plans.delete(parsed.backupSha256);
       return result;
@@ -496,8 +594,18 @@ export class BrowserBackupMediaRecoveryService {
     const lookbookMap = new Map<string, Row>(readLookbook.map((row: Row) => [row.id, row]));
     const lookbookOkay = videos.every((item) => {
       const row = lookbookMap.get(item.source.id), expected = item.lookbookData;
-      if (!row || row.videoMediaId !== item.mediaId || row.videoUrl !== null) return false;
-      return Object.entries(expected).every(([field, value]) => field === "createdAt"
+      const expectedVideoUrl = item.action === "create-new" ? null : item.source.videoUrl;
+      if (!row || row.videoMediaId !== item.mediaId || row.videoUrl !== expectedVideoUrl) return false;
+      if (item.action !== "create-new" && item.snapshot) {
+        const unchanged = Object.entries(item.snapshot).every(([field, value]) => {
+          if (field === "videoMediaId" || field === "videoUrl") return true;
+          const actual = row[field];
+          if (actual instanceof Date && value instanceof Date) return actual.getTime() === value.getTime();
+          return canonicalJson(actual) === canonicalJson(value);
+        });
+        if (!unchanged) return false;
+      }
+      return Object.entries(expected).every(([field, value]) => field === "videoUrl" ? true : field === "createdAt"
         ? value instanceof Date && row.createdAt instanceof Date && row.createdAt.getTime() === value.getTime()
         : row[field] === value);
     });

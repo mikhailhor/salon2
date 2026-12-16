@@ -6,7 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { BACKUP_KEYS, SUPPORTED_BACKUP_KEYS, parseBrowserBackupForImport } from "../src/services/browserBackupPreviewService.ts";
 import { BrowserBackupMediaRecoveryService } from "../src/services/browserBackupMediaRecoveryService.ts";
-import { PHASE1_PLAN_FINGERPRINT_VERSION } from "../src/services/browserBackupImportService.ts";
+import { mapLookbook } from "../src/services/browserBackupImportMappings.ts";
+import { PHASE1_PLAN_FINGERPRINT_VERSION, staticMediaId, staticReferenceKey } from "../src/services/browserBackupImportService.ts";
 import { LocalMediaStorageService, MAX_MEDIA_BYTES } from "../src/services/mediaStorageService.ts";
 import { MEDIA_UPLOAD_BODY_LIMIT, MAX_MEDIA_BASE64_BYTES } from "../src/app.ts";
 import { PublicStaticAssetResolver } from "../src/services/publicStaticAssetResolver.ts";
@@ -111,7 +112,11 @@ function memoryPrisma(backupSha256: string, failOnCreate?: string, phase1Status 
   const prisma: any = {
     serviceCategory: delegate("categories"), browserDataImport: delegate("phase1"), lookbookEntry: delegate("lookbook"), mediaAsset: delegate("media"), mediaUsage: delegate("usage"),
     mediaRecoveryImport: delegate("recovery"), quarantinedMediaAsset: delegate("quarantine"),
-    $queryRaw: async () => [], $transaction: async (callback: (tx: any) => Promise<unknown>) => {
+    $queryRaw: async () => [], $executeRaw: async (_strings: TemplateStringsArray, ...values: any[]) => {
+      const row = db.lookbook.find((entry) => entry.id === values[2]);
+      if (!row) return 0;
+      row.videoMediaId = values[0]; row.videoUrl = values[1]; return 1;
+    }, $transaction: async (callback: (tx: any) => Promise<unknown>) => {
       const before = structuredClone(db);
       try { return await callback(prisma); }
       catch (error) { for (const key of Object.keys(db)) db[key] = before[key]; throw error; }
@@ -175,6 +180,120 @@ test("Phase 2 preserves exact oversized video bytes, quarantines unknown visibil
   assert.equal(db.media.length, 2);
 });
 
+test("Phase 2 attaches exact public video bytes to a matching existing Lookbook without changing other fields or timestamps", async () => {
+  const bytes = videoBytes(25 * 1024 * 1024 + 31, "isom");
+  const path = "/videos/attach-existing.mp4";
+  const sourceRow = { id: "look-attach", titleFa: "عنوان محفوظ", titleEn: "Preserved", description: "Existing copy", categoryId: "root-a", subCategoryId: null, mediaType: "video", image: "/images/cover.jpg", beforeImage: "/images/before.jpg", afterImage: "/images/after.jpg", videoUrl: path, videoThumbnail: "/images/thumb.jpg", featured: true, isActive: false, order: 7, createdAt: "2035-06-07T08:09:10.000Z" };
+  const source = backup({ [BACKUP_KEYS.categories]: [{ id: "root-a", slug: "root-a", nameFa: "دسته", nameEn: "Category", parentId: null }], [BACKUP_KEYS.lookbook]: [sourceRow] });
+  const parsed = parseBrowserBackupForImport(source);
+  const { prisma, db } = memoryPrisma(parsed.backupSha256);
+  const expected = mapLookbook(sourceRow as any);
+  const createdAt = new Date(sourceRow.createdAt), updatedAt = new Date("2036-01-01T00:00:00.000Z");
+  db.lookbook.push({ ...expected, videoUrl: null, videoMediaId: null, createdAt, updatedAt });
+  const { storage, objects } = fakeStorage();
+  const service = new BrowserBackupMediaRecoveryService(prisma, storage, { read: async (candidate: unknown) => candidate === path ? { bytes, mimeType: "video/mp4", byteSize: bytes.length, sha256: digest(bytes), filename: "attach-existing.mp4" } : null });
+  const plan = await service.createPlan(source, "admin-attach");
+  assert.equal(plan.outcomeCounts["safe-attach-existing"], 1);
+  assert.equal(plan.items[0].action, "safe-attach-existing");
+  assert.equal(plan.canCommit, true);
+  const result = await service.commit(source, "admin-attach", plan.planToken!, plan.confirmationPhrase);
+  assert.equal(result.verification.status, "verified");
+  assert.equal(db.lookbook.length, 1);
+  assert.equal(db.lookbook[0].videoMediaId, db.media[0].id);
+  assert.equal(db.lookbook[0].videoUrl, path);
+  assert.equal(db.lookbook[0].createdAt.getTime(), createdAt.getTime());
+  assert.equal(db.lookbook[0].updatedAt.getTime(), updatedAt.getTime());
+  assert.equal(db.lookbook[0].imageUrl, "/images/cover.jpg");
+  assert.equal(db.lookbook[0].beforeImageUrl, "/images/before.jpg");
+  assert.equal(db.lookbook[0].afterImageUrl, "/images/after.jpg");
+  assert.equal(db.lookbook[0].videoThumbnailUrl, "/images/thumb.jpg");
+  assert.equal(db.usage.length, 1);
+  assert.equal(objects.size, 1);
+  assert.equal(result.recoveryOutcome, "complete");
+});
+
+test("Phase 2 recognizes an already-attached video and does not duplicate its MediaUsage", async () => {
+  const { backupValue, videos } = testBackup();
+  const parsed = parseBrowserBackupForImport(backupValue);
+  const { prisma, db } = memoryPrisma(parsed.backupSha256);
+  const { storage } = fakeStorage();
+  const path = "/videos/phase-two-1.mp4";
+  const mediaId = staticMediaId(staticReferenceKey(path), digest(videos[0]));
+  const stored = await storage.put(videos[0]);
+  db.media.push({ id: mediaId, ...stored, originalName: "phase-two-1.mp4", mimeType: "video/mp4", altText: "", isPublic: true, everPublic: true });
+  const sourceRow = JSON.parse(backupValue.data.localStorage[BACKUP_KEYS.lookbook])[0];
+  db.lookbook.push({ ...mapLookbook(sourceRow), videoUrl: path, videoMediaId: mediaId, createdAt: new Date("2035-01-01T00:00:00Z"), updatedAt: new Date("2036-01-01T00:00:00Z") });
+  db.usage.push({ id: "already-existing-usage", mediaId, entityType: "lookbook", entityId: sourceRow.id, field: "video" });
+  const assets = new Map(videos.map((bytes, index) => [`/videos/phase-two-${index + 1}.mp4`, { bytes, mimeType: "video/mp4", byteSize: bytes.length, sha256: digest(bytes), filename: `phase-two-${index + 1}.mp4` }]));
+  const service = new BrowserBackupMediaRecoveryService(prisma, storage, { read: async (candidate: unknown) => assets.get(String(candidate)) ?? null });
+  const plan = await service.createPlan(backupValue, "admin-idempotent-attach");
+  assert.equal(plan.outcomeCounts["already-attached"], 1);
+  assert.equal(plan.outcomeCounts["create-new"], 1);
+  const result = await service.commit(backupValue, "admin-idempotent-attach", plan.planToken!, plan.confirmationPhrase);
+  assert.equal(result.verification.status, "verified");
+  assert.equal(db.usage.length, 2, "existing exact relationship remains single; new video gets one relationship");
+  assert.equal(db.usage.filter((usage) => usage.entityId === sourceRow.id && usage.mediaId === mediaId).length, 1);
+  assert.equal(db.lookbook.length, 2);
+});
+
+test("Phase 2 isolates an existing-field conflict, requires manual-review acknowledgement, and commits an independent video", async () => {
+  const videos = [videoBytes(25 * 1024 * 1024 + 41, "isom"), videoBytes(25 * 1024 * 1024 + 43, "mp42")];
+  const paths = ["/videos/manual-conflict.mp4", "/videos/independent-create.mp4"];
+  const rows = videos.map((_, index) => ({ id: `look-independent-${index}`, titleFa: `عنوان ${index}`, categoryId: "root-a", mediaType: "video", videoUrl: paths[index] }));
+  const source = backup({ [BACKUP_KEYS.categories]: [{ id: "root-a", slug: "root-a", nameFa: "دسته", nameEn: "Category", parentId: null }], [BACKUP_KEYS.lookbook]: rows });
+  const parsed = parseBrowserBackupForImport(source);
+  const { prisma, db } = memoryPrisma(parsed.backupSha256);
+  const conflictingRow = { ...mapLookbook(rows[0] as any), titleFa: "مقدار دستی که باید حفظ شود", videoUrl: null, videoMediaId: null, createdAt: new Date("2035-01-01T00:00:00Z"), updatedAt: new Date("2036-01-01T00:00:00Z") };
+  db.lookbook.push(conflictingRow);
+  const { storage, objects } = fakeStorage();
+  const assets = new Map(paths.map((path, index) => [path, { bytes: videos[index], mimeType: "video/mp4", byteSize: videos[index].length, sha256: digest(videos[index]), filename: `${index}.mp4` }]));
+  const service = new BrowserBackupMediaRecoveryService(prisma, storage, { read: async (candidate: unknown) => assets.get(String(candidate)) ?? null });
+  const plan = await service.createPlan(source, "admin-partial");
+  assert.equal(plan.outcomeCounts["manual-review"], 1);
+  assert.equal(plan.outcomeCounts["create-new"], 1);
+  assert.equal(plan.items.find((item: any) => item.action === "manual-review").reasonCode, "existing-lookbook-fields-differ");
+  assert.equal(plan.canCommit, true);
+  await assert.rejects(() => service.commit(source, "admin-partial", plan.planToken!, plan.confirmationPhrase), { code: "MEDIA_RECOVERY_MANUAL_REVIEW_ACK_REQUIRED" });
+  assert.equal(objects.size, 0, "missing acknowledgement performs no object writes");
+  const result = await service.commit(source, "admin-partial", plan.planToken!, plan.confirmationPhrase, true);
+  assert.equal(result.recoveryOutcome, "partial-manual-review");
+  assert.equal(result.manualReviewCount, 1);
+  assert.equal(result.verification.status, "verified");
+  assert.equal(db.lookbook.length, 2);
+  assert.equal(db.lookbook[0].titleFa, "مقدار دستی که باید حفظ شود");
+  assert.equal(db.lookbook[0].videoMediaId, null);
+  assert.equal(db.lookbook[0].updatedAt.toISOString(), "2036-01-01T00:00:00.000Z");
+  assert.equal(db.lookbook[1].id, rows[1].id);
+  assert.equal(db.usage.length, 1);
+});
+
+test("Phase 2 isolates a Lookbook change between Plan and Commit and cleans the skipped item's new object", async () => {
+  const videos = [videoBytes(25 * 1024 * 1024 + 51, "isom"), videoBytes(25 * 1024 * 1024 + 53, "mp42")];
+  const paths = ["/videos/stale-attach.mp4", "/videos/still-safe-create.mp4"];
+  const rows = videos.map((_, index) => ({ id: `look-stale-${index}`, titleFa: `عنوان ${index}`, description: `Description ${index}`, categoryId: "root-a", mediaType: "video", videoUrl: paths[index] }));
+  const source = backup({ [BACKUP_KEYS.categories]: [{ id: "root-a", slug: "root-a", nameFa: "دسته", nameEn: "Category", parentId: null }], [BACKUP_KEYS.lookbook]: rows });
+  const parsed = parseBrowserBackupForImport(source);
+  const { prisma, db } = memoryPrisma(parsed.backupSha256);
+  db.lookbook.push({ ...mapLookbook(rows[0] as any), videoUrl: null, videoMediaId: null, createdAt: new Date("2035-01-01T00:00:00Z"), updatedAt: new Date("2036-01-01T00:00:00Z") });
+  const { storage, objects } = fakeStorage();
+  const assets = new Map(paths.map((path, index) => [path, { bytes: videos[index], mimeType: "video/mp4", byteSize: videos[index].length, sha256: digest(videos[index]), filename: `${index}.mp4` }]));
+  const service = new BrowserBackupMediaRecoveryService(prisma, storage, { read: async (candidate: unknown) => assets.get(String(candidate)) ?? null });
+  const plan = await service.createPlan(source, "admin-stale");
+  assert.equal(plan.outcomeCounts["safe-attach-existing"], 1);
+  assert.equal(plan.outcomeCounts["create-new"], 1);
+  db.lookbook[0].description = "Changed after Plan by another operation";
+  const result = await service.commit(source, "admin-stale", plan.planToken!, plan.confirmationPhrase);
+  assert.equal(result.recoveryOutcome, "partial-manual-review");
+  assert.equal(result.manualReviewCount, 1);
+  assert.equal(result.verification.status, "verified");
+  assert.equal(db.lookbook[0].description, "Changed after Plan by another operation");
+  assert.equal(db.lookbook[0].videoMediaId, null);
+  assert.equal(db.lookbook.length, 2);
+  assert.equal(db.lookbook[1].id, rows[1].id);
+  assert.equal(objects.size, 1, "the staged object for the item skipped after snapshot validation is removed");
+  assert.equal(db.usage.length, 1);
+});
+
 test("Phase 2 preserves arbitrary candidate counts from the selected backup and keeps private media separate", async () => {
   const video = videoBytes(25 * 1024 * 1024 + 23, "isom");
   const originalVideo = Buffer.from(video);
@@ -233,7 +352,10 @@ test("Phase 2 no-op plans are explicit and cannot be committed; unclassifiable l
   });
   const missingParsed = parseBrowserBackupForImport(unresolvedVideo);
   const missingPrisma = memoryPrisma(missingParsed.backupSha256).prisma;
-  await assert.rejects(() => new BrowserBackupMediaRecoveryService(missingPrisma, storage, { read: async () => null, stat: async () => null }).createPlan(unresolvedVideo, "admin-unresolved"), { code: "LOOKBOOK_VIDEO_SOURCE_UNAVAILABLE" });
+  const unresolvedPlan = await new BrowserBackupMediaRecoveryService(missingPrisma, storage, { read: async () => null, stat: async () => null }).createPlan(unresolvedVideo, "admin-unresolved");
+  assert.equal(unresolvedPlan.outcomeCounts["manual-review"], 1);
+  assert.equal(unresolvedPlan.items[0].reasonCode, "source-bytes-unavailable");
+  assert.equal(unresolvedPlan.canCommit, false);
 });
 
 test("Phase 2 leaves explicit private visibility untouched and quarantines only rows whose visibility is unknown", async () => {

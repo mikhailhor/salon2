@@ -307,7 +307,7 @@ export function buildApp(service: SalonService, options: {
 
     if (options.browserBackupImporter) {
       const importBodySchema = { type: "object", additionalProperties: false, required: ["backup"], properties: { backup: { type: "object" } } } as const;
-      const commitBodySchema = { type: "object", additionalProperties: false, required: ["backup", "planToken", "confirmation"], properties: { backup: { type: "object" }, planToken: { type: "string", minLength: 20, maxLength: 2048 }, confirmation: { type: "string", minLength: 1, maxLength: 64 } } } as const;
+      const commitBodySchema = { type: "object", additionalProperties: false, required: ["backup", "planToken", "confirmation"], properties: { backup: { type: "object" }, acknowledgeManualReview: { type: "boolean" }, planToken: { type: "string", minLength: 20, maxLength: 2048 }, confirmation: { type: "string", minLength: 1, maxLength: 64 } } } as const;
       const sizeLimit = BROWSER_BACKUP_MAX_BYTES + 16_384;
       app.post("/api/admin/migration-import/plan", { bodyLimit: sizeLimit, schema: { body: importBodySchema }, preHandler: requireCsrf }, async (request, reply) => {
         reply.header("Cache-Control", "no-store");
@@ -349,7 +349,7 @@ export function buildApp(service: SalonService, options: {
 
     if (options.browserBackupMediaRecovery) {
       const recoveryPlanBodySchema = { type: "object", additionalProperties: false, required: ["backup"], properties: { backup: { type: "object" } } } as const;
-      const recoveryCommitBodySchema = { type: "object", additionalProperties: false, required: ["backup", "planToken", "confirmation"], properties: { backup: { type: "object" }, planToken: { type: "string", minLength: 20, maxLength: 2048 }, confirmation: { type: "string", minLength: 1, maxLength: 64 } } } as const;
+      const recoveryCommitBodySchema = { type: "object", additionalProperties: false, required: ["backup", "planToken", "confirmation"], properties: { backup: { type: "object" }, acknowledgeManualReview: { type: "boolean" }, planToken: { type: "string", minLength: 20, maxLength: 2048 }, confirmation: { type: "string", minLength: 1, maxLength: 64 } } } as const;
       const recoveryBodyLimit = BROWSER_BACKUP_MAX_BYTES + 16_384;
       app.post("/api/admin/media-recovery/plan", { bodyLimit: recoveryBodyLimit, schema: { body: recoveryPlanBodySchema }, preHandler: requireCsrf }, async (request, reply) => {
         reply.header("Cache-Control", "no-store");
@@ -365,8 +365,8 @@ export function buildApp(service: SalonService, options: {
         reply.header("Cache-Control", "no-store");
         if (Buffer.byteLength(JSON.stringify(request.body), "utf8") > recoveryBodyLimit) return reply.code(413).send({ error: { code: "MEDIA_RECOVERY_TOO_LARGE", message: "The selected backup exceeds the Phase 2 commit limit." } });
         try {
-          const body = request.body as { backup: unknown; planToken: string; confirmation: string };
-          return { data: await options.browserBackupMediaRecovery!.commit(body.backup, request.admin!.id, body.planToken, body.confirmation) };
+          const body = request.body as { backup: unknown; planToken: string; confirmation: string; acknowledgeManualReview?: boolean };
+          return { data: await options.browserBackupMediaRecovery!.commit(body.backup, request.admin!.id, body.planToken, body.confirmation, body.acknowledgeManualReview === true) };
         } catch (error) {
           if (error instanceof PreviewInputError) return reply.code(400).send({ error: { code: error.code, message: "The selected backup is invalid or its integrity could not be verified." } });
           if (error instanceof ApiError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
