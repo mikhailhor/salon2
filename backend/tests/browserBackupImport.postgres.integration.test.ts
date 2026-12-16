@@ -70,7 +70,7 @@ test("PostgreSQL persists a zero-import no-op attestation and ActivityLog atomic
   const suffix = randomUUID().replaceAll("-", "");
   const adminId = `noop-admin-${suffix}`;
   const source = syntheticBackup(`noop-${suffix}`);
-  for (const entity of [BACKUP_KEYS.categories, BACKUP_KEYS.services, BACKUP_KEYS.customers, BACKUP_KEYS.specialists, BACKUP_KEYS.bookings, BACKUP_KEYS.history, BACKUP_KEYS.lookbook, BACKUP_KEYS.media, BACKUP_KEYS.sections, BACKUP_KEYS.notifications, BACKUP_KEYS.audit]) replaceBackupValue(source, entity, []);
+  for (const entity of [BACKUP_KEYS.categories, BACKUP_KEYS.customers, BACKUP_KEYS.specialists, BACKUP_KEYS.bookings, BACKUP_KEYS.history, BACKUP_KEYS.lookbook, BACKUP_KEYS.media, BACKUP_KEYS.sections, BACKUP_KEYS.notifications, BACKUP_KEYS.audit]) replaceBackupValue(source, entity, []);
   replaceBackupValue(source, BACKUP_KEYS.settings, {});
   await prisma.adminAccount.create({ data: { id: adminId, username: adminId, passwordHash: "synthetic-noop-admin-hash" } });
   let ledgerSha: string | null = null;
