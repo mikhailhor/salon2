@@ -50,9 +50,12 @@ function cleanOrder(value: unknown, fallback?: number) {
 }
 function isUniqueError(error: unknown) { return typeof error === "object" && error !== null && "code" in error && error.code === "P2002"; }
 function pageResult<T>(data: T[], total: number, page: number, pageSize: number): Page<T> { return { data, page, pageSize, total }; }
-function versionVideoPlaybackUrl(url: string, mimeType?: string | null) {
-  // Use a new URL for the compatible representation so browsers cannot reuse a cached 10-bit response.
-  return mimeType?.startsWith("video/") ? `${url}?variant=compat-h264-8bit-v1` : url;
+export function versionVideoPlaybackUrl(url: string, mimeType?: string | null) {
+  // Keep any existing API query parameters while selecting a cache-distinct compatible representation.
+  if (!mimeType?.startsWith("video/")) return url;
+  const parsed = new URL(url, "http://salon.local");
+  parsed.searchParams.set("variant", "compat-h264-8bit-v1");
+  return url.startsWith("/") ? `${parsed.pathname}${parsed.search}${parsed.hash}` : parsed.href;
 }
 function mediaDto(row: any) {
   const id = encodeURIComponent(row.id);
@@ -582,7 +585,8 @@ export class PersistentDataService {
       return mediaDto(row);
     } catch (error) { if (typeof error === "object" && error !== null && "code" in error && error.code === "P2025") throw new ApiError(404, "MEDIA_NOT_FOUND", "Media was not found"); throw error; }
   }
-  async mediaForPublic(id: string) {
+  async mediaForPublic(id: string, variant?: string) {
+    if (variant !== undefined && variant !== "compat-h264-8bit-v1") throw new ApiError(400, "INVALID_MEDIA_VARIANT", "Unsupported media playback variant");
     const row = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "MediaAsset" WHERE "id" = ${id} FOR SHARE`;
       const asset = await tx.mediaAsset.findUnique({ where: { id }, select: { id: true, storageKey: true, mimeType: true, byteSize: true, isPublic: true } });
@@ -592,13 +596,20 @@ export class PersistentDataService {
     });
     if (!row) throw new ApiError(404, "MEDIA_NOT_FOUND", "Media was not found");
     const playback = row.mimeType.startsWith("video/") ? await this.mediaStorage.getPlayback(row.storageKey) : null;
-    return { ...row, bytes: playback && verifyMediaSignature(playback, row.mimeType) ? playback : await this.mediaStorage.get(row.storageKey) };
+    const isValidPlayback = Boolean(playback && verifyMediaSignature(playback, "video/mp4"));
+    if (variant && !isValidPlayback) throw new ApiError(404, "MEDIA_PLAYBACK_NOT_FOUND", "Compatible video playback is not available");
+    if (isValidPlayback) return { ...row, mimeType: "video/mp4", byteSize: playback!.length, bytes: playback! };
+    return { ...row, bytes: await this.mediaStorage.get(row.storageKey) };
   }
-  async mediaForAdmin(id: string) {
+  async mediaForAdmin(id: string, variant?: string) {
+    if (variant !== undefined && variant !== "compat-h264-8bit-v1") throw new ApiError(400, "INVALID_MEDIA_VARIANT", "Unsupported media playback variant");
     const row = await this.prisma.mediaAsset.findUnique({ where: { id }, select: { id: true, storageKey: true, mimeType: true, byteSize: true } });
     if (!row) throw new ApiError(404, "MEDIA_NOT_FOUND", "Media was not found");
     const playback = row.mimeType.startsWith("video/") ? await this.mediaStorage.getPlayback(row.storageKey) : null;
-    return { ...row, bytes: playback && verifyMediaSignature(playback, row.mimeType) ? playback : await this.mediaStorage.get(row.storageKey) };
+    const isValidPlayback = Boolean(playback && verifyMediaSignature(playback, "video/mp4"));
+    if (variant && !isValidPlayback) throw new ApiError(404, "MEDIA_PLAYBACK_NOT_FOUND", "Compatible video playback is not available");
+    if (isValidPlayback) return { ...row, mimeType: "video/mp4", byteSize: playback!.length, bytes: playback! };
+    return { ...row, bytes: await this.mediaStorage.get(row.storageKey) };
   }
   async mediaForCustomer(id: string, customerId: string) {
     const [row, used] = await Promise.all([

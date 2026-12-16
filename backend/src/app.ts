@@ -531,7 +531,7 @@ export function buildApp(service: SalonService, options: {
     });
     app.patch<{ Params: { id: string } }>("/api/admin/media/:id", { schema: { params: idParamsSchema, body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return { data: await data.updateMedia(request.params.id, request.body, request.admin!.id) }; });
     app.delete<{ Params: { id: string } }>("/api/admin/media/:id", { schema: { params: idParamsSchema }, preHandler: requireAdminCsrf }, async (request, reply) => { noStore(reply); return { data: await data.deleteMedia(request.params.id, request.admin!.id) }; });
-    app.get<{ Params: { id: string } }>("/api/admin/media/:id/content", { schema: { params: idParamsSchema }, preHandler: requireAdmin }, async (request, reply) => { const file = await data.mediaForAdmin(request.params.id); noStore(reply); return sendMediaResponse(request, reply, file); });
+    app.get<{ Params: { id: string }; Querystring: { variant?: string } }>("/api/admin/media/:id/content", { schema: { params: idParamsSchema }, preHandler: requireAdmin }, async (request, reply) => { const file = await data.mediaForAdmin(request.params.id, request.query.variant); noStore(reply); return sendMediaResponse(request, reply, file); });
   }
 
   if (options.customerAuth && options.persistentData) {
@@ -628,7 +628,7 @@ export function buildApp(service: SalonService, options: {
     app.get("/api/cms/sections", { schema: { querystring: pageQuerySchema } }, async (request, reply) => { const q = request.query as any; reply.header("Cache-Control", "public, max-age=60"); return await data.listSections(true, q.page ?? 1, q.pageSize ?? 50); });
     app.get("/api/cms/hero", async (_request, reply) => { reply.header("Cache-Control", "public, max-age=60"); return { data: await data.getHero() }; });
     app.get("/api/lookbook", { schema: { querystring: pageQuerySchema } }, async (request, reply) => { const q = request.query as any; reply.header("Cache-Control", "public, max-age=60"); return await data.listLookbook(true, q.page ?? 1, q.pageSize ?? 24, q.categoryId); });
-    app.get<{ Params: { id: string } }>("/api/media/:id", { schema: { params: idParamsSchema } }, async (request, reply) => { const file = await data.mediaForPublic(request.params.id); reply.header("Cache-Control", "public, max-age=31536000, immutable"); return sendMediaResponse(request, reply, file); });
+    app.get<{ Params: { id: string }; Querystring: { variant?: string } }>("/api/media/:id", { schema: { params: idParamsSchema } }, async (request, reply) => { const file = await data.mediaForPublic(request.params.id, request.query.variant); reply.header("Cache-Control", "public, max-age=31536000, immutable"); return sendMediaResponse(request, reply, file); });
   }
 
   app.get("/api/categories", async () => ({ data: await service.listCategories() }));
