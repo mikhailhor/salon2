@@ -97,18 +97,18 @@ The following is a shape-only example built exclusively from synthetic fixtures;
 }
 ```
 
-Synthetic automated evidence: `backend/tests/browserBackupPreview.test.ts` asserts `noDatabaseWritesPerformed`, the fixed confirmation string, and zero write attempts in the repository fixture. `backend/tests/browserBackupPreview.postgres.integration.test.ts` runs only when `CI=true` and `TEST_DATABASE_URL` targets a disposable PostgreSQL database; it wraps Prisma to reject write methods and asserts database counts are unchanged after preview. This local verification deliberately left `TEST_DATABASE_URL` unset, so the PostgreSQL integration case was skipped and no database was contacted. Endpoint tests additionally exercise synthetic origin/admin/CSRF, error redaction, no-store and body-size behavior.
+Synthetic automated evidence: `backend/tests/browserBackupPreview.test.ts` asserts `noDatabaseWritesPerformed`, the fixed confirmation string, and zero write attempts in the repository fixture. `backend/tests/browserBackupPreview.postgres.integration.test.ts` runs only when `CI=true` and `TEST_DATABASE_URL` targets a disposable PostgreSQL database; it wraps Prisma to reject write methods and asserts database counts are unchanged after preview. This audit did not run tests or contact a database; CI is the required disposable-PostgreSQL integration gate. Endpoint tests additionally exercise synthetic origin/admin/CSRF, error redaction, no-store and body-size behavior.
 
-## Unresolved decisions reserved for the later import phase
+## Owner-review items that remain
 
-1. Legacy `services` and compound `cmsContent` keys have no approved normalization or precedence rule.
-2. Browser category/specialist fields may have already been transformed by boot migrations; the original pre-boot records cannot be reconstructed from an export.
-3. Browser media URLs and `MediaItem.usedIn` labels may not map to PostgreSQL `MediaUsage` or asset bytes. External/unavailable URLs and absent local files need owner review.
-4. Specialist clock strings, Jalali/ISO booking dates, amounts, categories, seed/demo rows, and browser/server IDs require explicit conversion and conflict policy.
-5. Customer phone/email matches can be shared or stale; this preview only reports collisions and never links or merges identities. The importer does not infer ownership or elevation; supported customer credentials are salted-scrypt hashed during explicit Commit.
-6. `SiteSettings` and legacy CMS values may not cover all server configuration fields, and optional/unknown fields require review before any mapping.
-7. No cross-tab atomic snapshot exists in browser LocalStorage. A future collection procedure must preserve the original browser profile and account for concurrent writes.
-8. No actual browser backup is embedded in tests or source control. The preview report always derives its counts from the selected upload.
+1. The importer preserves supported legacy services separately from bookable categories; unsupported or conflicting compound CMS shapes need owner review rather than precedence guesses.
+2. An export captures current raw browser values and cannot reconstruct pre-export values already transformed by an older app version.
+3. Browser media URLs and `MediaItem.usedIn` labels do not prove PostgreSQL `MediaUsage` or durable asset bytes. External/unavailable URLs and absent local files need owner decisions; no external fetch is attempted.
+4. Specialist clock strings, Jalali/ISO booking dates, amounts, categories, seed/demo rows, and browser/server IDs are validated against explicit mapping rules; unresolved records remain unsupported/conflicted rather than being forced in.
+5. Customer phone/email matches can be shared or stale. No ownership inference, identity merge, or admin elevation is permitted; supported customer credentials are salted-scrypt hashed only during explicit Commit.
+6. `SiteSettings` and legacy CMS values may not cover all server configuration fields; unsupported or conflicting optional data requires owner review.
+7. LocalStorage has no atomic cross-tab snapshot. Preserve the original profile and avoid concurrent writes during export where practical.
+8. No actual browser backup is embedded in tests or source control. Preview/Plan counts derive from the exact selected upload.
 
 ## No-write guarantee
 

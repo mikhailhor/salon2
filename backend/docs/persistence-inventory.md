@@ -1,6 +1,8 @@
-# Salon2 persistence inventory and backend coverage
+# Salon2 persistence inventory and backend coverage — historical snapshot
 
-Audit scope: static source inspection only (`src/lib/storage.ts`, React contexts/hooks, frontend domain types, existing Prisma schema/migrations, Fastify routes/services). No browser storage was inspected, and no database was contacted. This document describes application code, not any particular user's data.
+> **Superseded for current operational status:** This inventory was written during the initial backend rollout. Its statements that `DataProvider` actively hydrates/persists business collections in LocalStorage, that customer login is browser-only, and that newer APIs are unwired no longer describe current source. Retained below as historical implementation context only. For current behavior, use [`../../docs/local-storage-migration-inventory.md`](../../docs/local-storage-migration-inventory.md), [`../../docs/storage-cutover-inventory.md`](../../docs/storage-cutover-inventory.md), and [`../../docs/phase2-media-preservation.md`](../../docs/phase2-media-preservation.md).
+
+Audit scope at the time: static source inspection only (`src/lib/storage.ts`, React contexts/hooks, frontend domain types, existing Prisma schema/migrations, Fastify routes/services). No browser storage was inspected, and no database was contacted. This document describes that historical code snapshot, not any particular user's data.
 
 ## Browser storage inventory
 
