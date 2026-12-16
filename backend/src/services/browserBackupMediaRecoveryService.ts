@@ -590,7 +590,7 @@ export class BrowserBackupMediaRecoveryService {
     }
     checks.push(["lookbook-public-media-exact-bytes", mediaBytesOkay]);
     const sourceIds = videos.map((item) => item.source.id);
-    const readLookbook = sourceIds.length ? await this.prisma.lookbookEntry.findMany({ where: { id: { in: sourceIds } }, select: { id: true, titleFa: true, titleEn: true, description: true, categoryId: true, subCategoryId: true, mediaType: true, imageUrl: true, beforeImageUrl: true, afterImageUrl: true, videoUrl: true, videoThumbnailUrl: true, imageMediaId: true, beforeMediaId: true, afterMediaId: true, thumbnailMediaId: true, videoMediaId: true, featured: true, isActive: true, sortOrder: true, createdAt: true } }) : [];
+    const readLookbook = sourceIds.length ? await this.prisma.lookbookEntry.findMany({ where: { id: { in: sourceIds } }, select: { id: true, titleFa: true, titleEn: true, description: true, categoryId: true, subCategoryId: true, mediaType: true, imageUrl: true, beforeImageUrl: true, afterImageUrl: true, videoUrl: true, videoThumbnailUrl: true, imageMediaId: true, beforeMediaId: true, afterMediaId: true, thumbnailMediaId: true, videoMediaId: true, featured: true, isActive: true, sortOrder: true, createdAt: true, updatedAt: true } }) : [];
     const lookbookMap = new Map<string, Row>(readLookbook.map((row: Row) => [row.id, row]));
     const lookbookOkay = videos.every((item) => {
       const row = lookbookMap.get(item.source.id), expected = item.lookbookData;
