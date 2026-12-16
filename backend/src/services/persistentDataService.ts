@@ -1,6 +1,7 @@
 import { ApiError } from "../domain/errors.js";
 import type { PrismaClientLike } from "../repositories/prismaTypes.js";
 import { LocalMediaStorageService, safeOriginalFilename, verifyMediaSignature, type StoredObject } from "./mediaStorageService.js";
+import { ManualCardPaymentService } from "./manualCardPaymentService.js";
 
 type AdminId = string;
 type Page<T> = { data: T[]; page: number; pageSize: number; total: number };
@@ -66,7 +67,10 @@ function assertOnlyKeys(input: unknown, allowed: string[], required: string[] = 
 }
 
 export class PersistentDataService {
-  constructor(private readonly prisma: PrismaClientLike, private readonly mediaStorage: LocalMediaStorageService) {}
+  readonly manualPayments: ManualCardPaymentService;
+  constructor(private readonly prisma: PrismaClientLike, private readonly mediaStorage: LocalMediaStorageService) {
+    this.manualPayments = new ManualCardPaymentService(prisma, mediaStorage);
+  }
 
   private async audit(action: string, entity: string, entityId: string, detail?: string, adminId?: AdminId, customerId?: string) {
     await this.prisma.activityLog.create({ data: { actorType: adminId ? "admin" : customerId ? "customer" : "system", actorAdminId: adminId ?? null, actorCustomerId: customerId ?? null, action, entity, entityId, detail: detail?.slice(0, 2000) ?? null } });

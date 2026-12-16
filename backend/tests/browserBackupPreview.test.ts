@@ -335,6 +335,7 @@ test("authenticated API response and server logs redact exact synthetic PII and 
     role: "customer",
   };
   const hash = "SYNTHETIC_API_DATABASE_PASSWORD_HASH_91D8";
+  const guestBearer = "SYNTHETIC_GUEST_BEARER_TOKEN_17C4";
   const logs: string[] = [];
   const snapshot = makeSnapshot({ customers: [{ ...completeCustomerDb(), id: pii.id, name: pii.name, fullName: pii.fullName, familyName: pii.familyName, phone: pii.phone, email: pii.email, avatarUrl: pii.avatar, notes: pii.notes, passwordHash: hash }] });
   const auth = {
@@ -351,7 +352,7 @@ test("authenticated API response and server logs redact exact synthetic PII and 
   try {
     const response = await app.inject({
       method: "POST", url: "/api/admin/migration-preview",
-      headers: { origin: "https://admin.synthetic.test", cookie: "linda_admin_session=synthetic-private-admin-session", "x-csrf-token": "synthetic-private-csrf", "content-type": "application/json" },
+      headers: { origin: "https://admin.synthetic.test", cookie: "linda_admin_session=synthetic-private-admin-session", "x-csrf-token": "synthetic-private-csrf", authorization: `Bearer ${guestBearer}`, "content-type": "application/json" },
       payload: JSON.stringify(makeBackup({ [BACKUP_KEYS.customers]: [pii] })),
     });
     assert.equal(response.statusCode, 200);
@@ -360,6 +361,7 @@ test("authenticated API response and server logs redact exact synthetic PII and 
       assert.equal(response.body.includes(value), false, `response leaked ${value}`);
       assert.equal(logs.join("").includes(value), false, `logs leaked ${value}`);
     }
+    assert.equal(logs.join("").includes(guestBearer), false, "authorization bearer tokens are forcibly redacted even when the caller's logger redaction list omits them");
     assert.equal(report.entities.customers.exactFieldMatchCount, 0);
     assert.equal(report.entities.customers.fieldConflictCount, 0, "legacy plaintext is never compared with the database credential hash");
     assert.equal(report.entities.customers.idMatchIncompleteCount, 1);

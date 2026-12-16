@@ -21,6 +21,7 @@ import GalleryPage from "@/components/lookbook/GalleryPage";
 import NewBookingModal from "@/components/booking/NewBookingModal";
 import AdminPanel from "@/components/admin/AdminPanel";
 import CustomerDashboard from "@/components/customer/CustomerDashboard";
+import GuestPaymentPage from "@/components/guest/GuestPaymentPage";
 import AuthModal from "@/components/auth/AuthModal";
 
 export default function App() {
@@ -51,13 +52,14 @@ function PerformanceGuard() {
   return null;
 }
 
-type View = "home" | "admin" | "dashboard" | "gallery";
+type View = "home" | "admin" | "dashboard" | "gallery" | "guestPayment";
 
 function Root() {
   const { cinematic, bookingOpen } = useSalon();
   const { user, isAdmin } = useAuth();
   const [modalMounted, setModalMounted] = useState(false);
   const [view, setView] = useState<View>("home");
+  const [guestPaymentToken, setGuestPaymentToken] = useState<string | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [galleryParams, setGalleryParams] = useState<{ cat: string | null; type: string }>(() => {
     const h = typeof window !== "undefined" ? window.location.hash : "";
@@ -84,7 +86,14 @@ function Root() {
   useEffect(() => {
     const check = () => {
       const h = window.location.hash;
-      if (h.startsWith("#gallery")) {
+      if (h.startsWith("#guest-payment/")) {
+        const candidate = h.slice("#guest-payment/".length).split(/[?&]/, 1)[0];
+        setGuestPaymentToken(/^[A-Za-z0-9_-]{43}$/.test(candidate) ? candidate : null);
+        setView("guestPayment");
+      } else if (h === "#guest-payment") {
+        setGuestPaymentToken(null);
+        setView("guestPayment");
+      } else if (h.startsWith("#gallery")) {
         const q = h.includes("?") ? h.split("?")[1] : "";
         const p = new URLSearchParams(q);
         setGalleryParams({ cat: p.get("cat"), type: p.get("type") || "" });
@@ -101,6 +110,7 @@ function Root() {
   const navigateView = (v: View) => {
     setView(v);
     if (v === "home") {
+      setGuestPaymentToken(null);
       window.location.hash = "";
       window.scrollTo({ top: 0, behavior: "smooth" });
     } else if (v === "gallery") {
@@ -158,6 +168,9 @@ function Root() {
     }, 300);
   };
 
+  if (view === "guestPayment") {
+    return <GuestPaymentPage token={guestPaymentToken} onClose={() => navigateView("home")} />;
+  }
   if (view === "admin") {
     return (
       <div dir="rtl" className="min-h-screen bg-ink text-ivory">

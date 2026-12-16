@@ -217,6 +217,7 @@ model AdminAccount {
   uploadedMedia MediaAsset[]
   activityLogs  ActivityLog[]
   browserDataImports BrowserDataImport[]
+  reviewedPaymentSubmissions PaymentSubmission[]
   mediaRecoveryImports MediaRecoveryImport[]
 }
 
@@ -263,6 +264,8 @@ model Booking {
   specialist   Specialist      @relation(fields: [specialistId], references: [id], onDelete: Restrict)
   customerProfile CustomerProfile? @relation(fields: [customerProfileId], references: [id], onDelete: SetNull)
   history         CustomerServiceHistory?
+  paymentSubmissions PaymentSubmission[]
+  guestPaymentAccess GuestPaymentAccess?
 
   @@index([customerProfileId, createdAt])
   @@index([specialistId, date, status])
@@ -286,6 +289,7 @@ model CustomerProfile {
   credential  CustomerCredential?
   sessions    CustomerSession[]
   bookings    Booking[]
+  paymentSubmissions PaymentSubmission[]
   history     CustomerServiceHistory[]
   notifications CustomerNotification[]
   preferences CustomerPreference[]
@@ -628,4 +632,61 @@ model ActivityLog {
   @@index([entity, entityId, createdAt(sort: Desc)])
   @@index([actorAdminId, createdAt(sort: Desc)])
   @@index([actorCustomerId, createdAt(sort: Desc)])
+}
+
+enum PaymentSubmissionStatus {
+  pending
+  approved
+  rejected
+}
+
+model GuestPaymentAccess {
+  id                      String   @id @default(cuid())
+  bookingId               String   @unique
+  tokenHash               String   @unique
+  expiresAt               DateTime @db.Timestamptz(3)
+  revokedAt               DateTime? @db.Timestamptz(3)
+  attemptWindowStartedAt  DateTime? @db.Timestamptz(3)
+  attemptCount            Int      @default(0)
+  createdAt               DateTime @default(now()) @db.Timestamptz(3)
+
+  booking     Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  submissions PaymentSubmission[]
+
+  @@index([expiresAt, revokedAt])
+}
+
+model PaymentCardSettings {
+  id            String   @id @default("primary")
+  accountName   String
+  cardNumber    String
+  bankName      String
+  isActive      Boolean  @default(false)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+}
+
+model PaymentSubmission {
+  id                    String                  @id @default(cuid())
+  bookingId             String
+  customerProfileId     String?
+  guestPaymentAccessId  String?
+  depositAmountToman    Int
+  receiptStorageKey     String                  @unique
+  receiptMimeType       String
+  receiptByteSize       BigInt
+  receiptSha256         String
+  status                PaymentSubmissionStatus @default(pending)
+  reviewReason          String?
+  submittedAt           DateTime                @default(now()) @db.Timestamptz(3)
+  reviewedAt            DateTime?               @db.Timestamptz(3)
+  reviewedByAdminId     String?
+
+  booking       Booking              @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  customer      CustomerProfile?     @relation(fields: [customerProfileId], references: [id], onDelete: Restrict)
+  guestPaymentAccess GuestPaymentAccess? @relation(fields: [guestPaymentAccessId], references: [id], onDelete: Restrict)
+  reviewedBy    AdminAccount?        @relation(fields: [reviewedByAdminId], references: [id], onDelete: SetNull)
+
+  @@index([bookingId, submittedAt(sort: Desc)])
+  @@index([customerProfileId, submittedAt(sort: Desc)])
+  @@index([status, submittedAt])
 }

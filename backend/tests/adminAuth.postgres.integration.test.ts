@@ -211,7 +211,7 @@ test("PostgreSQL persists authenticated administrator profile/password changes a
   assert.equal(validNewPasswordLogin.auth.admin.username, updatedUsername);
 });
 
-test("PostgreSQL additive migration adds only admin tables and leaves pre-existing business fixtures unchanged", { skip: !testDatabaseUrl }, async (t) => {
+test("PostgreSQL additive migrations preserve existing business fixtures and add only documented auth/payment tables", { skip: !testDatabaseUrl }, async (t) => {
   const prisma = await createPrismaClient(testDatabaseUrl!) as PrismaClientLike;
   t.after(async () => {
     await removePreservationFixture(prisma);
@@ -260,6 +260,18 @@ test("PostgreSQL additive migration adds only admin tables and leaves pre-existi
   assert.match(phase2MediaSql, /CREATE TYPE \"QuarantinedMediaBytesStatus\" AS ENUM \('stored', 'unavailable', 'overLimit'\)/);
   assert.doesNotMatch(phase2MediaSql, /^\s*(?:ALTER TABLE|DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
 
+  const paymentSql = await readFile(new URL("../prisma/migrations/20261219000000_manual_card_payments/migration.sql", import.meta.url), "utf8");
+  assert.deepEqual([...paymentSql.matchAll(/CREATE TABLE \"([^\"]+)\"/g)].map((match) => match[1]).sort(), ["PaymentCardSettings", "PaymentSubmission"]);
+  assert.match(paymentSql, /REFERENCES \"Booking\"\(\"id\"\) ON DELETE RESTRICT/);
+  assert.match(paymentSql, /REFERENCES \"CustomerProfile\"\(\"id\"\) ON DELETE RESTRICT/);
+  assert.doesNotMatch(paymentSql, /^\s*(?:DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
+  const guestPaymentSql = await readFile(new URL("../prisma/migrations/20261220000000_guest_manual_card_payment_access/migration.sql", import.meta.url), "utf8");
+  assert.match(guestPaymentSql, /CREATE TABLE "GuestPaymentAccess"/);
+  assert.match(guestPaymentSql, /ALTER COLUMN "customerProfileId" DROP NOT NULL/);
+  assert.match(guestPaymentSql, /CHECK \(\("customerProfileId" IS NOT NULL\) <> \("guestPaymentAccessId" IS NOT NULL\)\)/);
+  assert.match(guestPaymentSql, /REFERENCES "GuestPaymentAccess"\("id"\) ON DELETE RESTRICT/);
+  assert.doesNotMatch(guestPaymentSql, /^\s*(?:DROP TABLE|TRUNCATE(?: TABLE)?|UPDATE\s+|DELETE\s+FROM)\b/im);
+
   const initialTables = await prisma.$queryRaw`
     SELECT table_name::text AS table_name FROM information_schema.tables
     WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name <> '_prisma_migrations'
@@ -267,8 +279,8 @@ test("PostgreSQL additive migration adds only admin tables and leaves pre-existi
   ` as Array<{ table_name: string }>;
   assert.deepEqual(initialTables.map((row) => row.table_name), [
     "ActivityLog", "AdminAccount", "AdminSession", "Booking", "BrowserDataImport", "CmsHero", "CmsSection", "CustomerCredential",
-    "CustomerNotification", "CustomerPreference", "CustomerProfile", "CustomerServiceHistory", "CustomerSession",
-    "Holiday", "LegacyService", "LookbookEntry", "MediaAsset", "MediaRecoveryImport", "MediaUsage", "QuarantinedMediaAsset", "SalonSettings", "ServiceCategory",
+    "CustomerNotification", "CustomerPreference", "CustomerProfile", "CustomerServiceHistory", "CustomerSession", "GuestPaymentAccess",
+    "Holiday", "LegacyService", "LookbookEntry", "MediaAsset", "MediaRecoveryImport", "MediaUsage", "PaymentCardSettings", "PaymentSubmission", "QuarantinedMediaAsset", "SalonSettings", "ServiceCategory",
     "SiteConfiguration", "SitePhone", "SiteSocialLink", "Specialist", "SpecialistCategory", "SpecialistDayOff",
     "WorkingBreak", "WorkingHour",
   ]);

@@ -140,6 +140,13 @@ const objectBodySchema = { type: "object", additionalProperties: true } as const
 const reorderSchema = { type: "object", additionalProperties: false, required: ["orderedIds"], properties: { orderedIds: { type: "array", maxItems: 500, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 100 } } } } as const;
 const preferenceSchema = { type: "object", additionalProperties: false, required: ["value"], properties: { value: { type: "string", minLength: 1, maxLength: 20 } } } as const;
 const mediaUploadSchema = { type: "object", additionalProperties: false, required: ["filename", "mimeType", "contentBase64", "isPublic"], properties: { filename: { type: "string", minLength: 1, maxLength: 500 }, mimeType: { type: "string", maxLength: 100 }, contentBase64: { type: "string", minLength: 1, maxLength: MAX_MEDIA_BASE64_BYTES }, altText: { type: "string", maxLength: 500 }, isPublic: { type: "boolean" } } } as const;
+const RECEIPT_BASE64_MAX = Math.ceil((8 * 1024 * 1024) / 3) * 4;
+const RECEIPT_BODY_LIMIT = RECEIPT_BASE64_MAX + 16_384;
+const receiptUploadSchema = { type: "object", additionalProperties: false, required: ["bookingId", "mimeType", "contentBase64"], properties: { bookingId: { type: "string", minLength: 1, maxLength: 100 }, mimeType: { type: "string", enum: ["image/jpeg", "image/png", "image/webp"] }, contentBase64: { type: "string", minLength: 1, maxLength: RECEIPT_BASE64_MAX } } } as const;
+const guestReceiptUploadSchema = { type: "object", additionalProperties: false, required: ["mimeType", "contentBase64"], properties: { mimeType: { type: "string", enum: ["image/jpeg", "image/png", "image/webp"] }, contentBase64: { type: "string", minLength: 1, maxLength: RECEIPT_BASE64_MAX } } } as const;
+const paymentReviewSchema = { type: "object", additionalProperties: false, required: ["decision", "reason"], properties: { decision: { type: "string", enum: ["approved", "rejected"] }, reason: { type: "string", maxLength: 1000 } } } as const;
+const paymentCardSchema = { type: "object", additionalProperties: false, required: ["accountName", "cardNumber", "bankName", "isActive"], properties: { accountName: { type: "string", maxLength: 120 }, cardNumber: { type: "string", maxLength: 32 }, bankName: { type: "string", maxLength: 80 }, isActive: { type: "boolean" } } } as const;
+const paymentStatusQuerySchema = { type: "object", additionalProperties: false, properties: { status: { type: "string", enum: ["pending", "approved", "rejected"] } } } as const;
 const adminLoginSchema = {
   type: "object",
   additionalProperties: false,
@@ -175,8 +182,14 @@ export function buildApp(service: SalonService, options: {
   allowedAdminOrigins?: string[];
   production?: boolean;
 } = {}): FastifyInstance {
+  const sensitiveHeaderRedactions = ["req.headers.authorization", "req.headers.cookie", "req.headers.x-csrf-token"];
+  const logger = options.logger === true
+    ? { redact: sensitiveHeaderRedactions }
+    : options.logger && typeof options.logger === "object"
+      ? { ...options.logger, redact: [...new Set([...(options.logger.redact ?? []), ...sensitiveHeaderRedactions])] }
+      : options.logger ?? false;
   const app = Fastify({
-    logger: options.logger ?? false,
+    logger,
     bodyLimit: 64 * 1024,
     ajv: { customOptions: { removeAdditional: false } },
   });
@@ -456,6 +469,20 @@ export function buildApp(service: SalonService, options: {
     const requireAdmin = createAdminGuard(options.adminAuth, adminOrigins);
     const requireAdminCsrf = createAdminGuard(options.adminAuth, adminOrigins, { requireCsrf: true });
     const noStore = (reply: import("fastify").FastifyReply) => reply.header("Cache-Control", "no-store");
+    const noStoreBefore = async (_request: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) => { noStore(reply); };
+    app.get("/api/admin/payment-card", { preHandler: [noStoreBefore, requireAdmin] }, async (_request, reply) => { noStore(reply); return { data: await data.manualPayments.getCardSettings() }; });
+    app.put("/api/admin/payment-card", { schema: { body: paymentCardSchema }, preHandler: [noStoreBefore, requireAdminCsrf] }, async (request, reply) => { const result = await data.manualPayments.saveCardSettings(request.body, request.admin!.id); noStore(reply); return { data: result }; });
+    app.get("/api/admin/payment-submissions", { schema: { querystring: paymentStatusQuerySchema }, preHandler: [noStoreBefore, requireAdmin] }, async (request, reply) => { noStore(reply); return { data: await data.manualPayments.listAdmin((request.query as any).status) }; });
+    app.post<{ Params: { id: string } }>("/api/admin/bookings/:id/guest-payment-link/reissue", { schema: { params: idParamsSchema }, preHandler: [noStoreBefore, requireAdminCsrf] }, async (request, reply) => {
+      const trustedOrigin = [...normalizeAllowedOrigins(options.allowedCustomerOrigins ?? [])][0];
+      if (!trustedOrigin) throw new ApiError(503, "GUEST_PAYMENT_ORIGIN_UNAVAILABLE", "Guest payment links are not configured");
+      const access = await data.manualPayments.reissueGuestAccess(request.params.id, request.admin!.id);
+      const guestPaymentUrl = `${trustedOrigin}/#guest-payment/${access.token}`;
+      noStore(reply);
+      return { data: { bookingId: request.params.id, guestPaymentUrl, expiresAt: access.expiresAt } };
+    });
+    app.post<{ Params: { id: string }; Body: { decision: "approved" | "rejected"; reason: string } }>("/api/admin/payment-submissions/:id/review", { schema: { params: idParamsSchema, body: paymentReviewSchema }, preHandler: [noStoreBefore, requireAdminCsrf] }, async (request, reply) => { const result = await data.manualPayments.review(request.params.id, request.admin!.id, request.body.decision, request.body.reason); noStore(reply); return { data: result }; });
+    app.get<{ Params: { id: string } }>("/api/admin/payment-submissions/:id/receipt", { schema: { params: idParamsSchema }, preHandler: [noStoreBefore, requireAdmin] }, async (request, reply) => { const file = await data.manualPayments.receiptForAdmin(request.params.id); noStore(reply); reply.type(file.receiptMimeType).header("X-Content-Type-Options", "nosniff").header("Content-Security-Policy", "default-src 'none'; sandbox").header("Content-Length", Number(file.receiptByteSize)); return reply.send(file.bytes); });
     app.get("/api/admin/site-configuration", { preHandler: requireAdmin }, async (_request, reply) => { noStore(reply); return { data: await data.getPublicCms() }; });
     app.put("/api/admin/site-configuration", { schema: { body: objectBodySchema }, preHandler: requireAdminCsrf }, async (request, reply) => { const result = await data.updateSiteConfiguration(request.body, request.admin!.id); noStore(reply); return { data: result }; });
     app.get("/api/admin/cms/sections", { schema: { querystring: pageQuerySchema }, preHandler: requireAdmin }, async (request, reply) => { noStore(reply); const { page = 1, pageSize = 50 } = request.query as any; return await data.listSections(false, page, pageSize); });
@@ -502,6 +529,7 @@ export function buildApp(service: SalonService, options: {
     const requireCustomer = createCustomerGuard(auth, allowedOrigins);
     const requireCustomerCsrf = createCustomerGuard(auth, allowedOrigins, { requireCsrf: true });
     const noStore = (reply: import("fastify").FastifyReply) => reply.header("Cache-Control", "no-store");
+    const noStoreBefore = async (_request: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) => { noStore(reply); };
     app.post<{ Body: { fullName: string; phone: string; email?: string; password: string } }>("/api/customer/auth/register", { schema: { body: customerRegisterSchema }, preHandler: requireOrigin }, async (request, reply) => {
       const previous = parseCookie(request.headers.cookie, CUSTOMER_SESSION_COOKIE);
       const result = await auth.register(request.body, previous, request.ip);
@@ -526,6 +554,20 @@ export function buildApp(service: SalonService, options: {
     app.get("/api/customer/profile", { preHandler: requireCustomer }, async (request, reply) => { noStore(reply); return { data: request.customer }; });
     app.patch("/api/customer/profile", { schema: { body: objectBodySchema }, preHandler: requireCustomerCsrf }, async (request, reply) => { noStore(reply); return { data: await data.updateOwnProfile(request.customer!.id, request.body) }; });
     app.get("/api/customer/bookings", { schema: { querystring: pageQuerySchema }, preHandler: requireCustomer }, async (request, reply) => { const q = request.query as any; noStore(reply); return await data.customerBookings(request.customer!.id, q.page ?? 1, q.pageSize ?? 20); });
+    app.get("/api/customer/payment-submissions", { preHandler: [noStoreBefore, requireCustomer] }, async (request, reply) => { noStore(reply); return { data: await data.manualPayments.customerAttempts(request.customer!.id) }; });
+    app.post<{ Body: { bookingId: string; mimeType: string; contentBase64: string } }>("/api/customer/payment-submissions", { bodyLimit: RECEIPT_BODY_LIMIT, schema: { body: receiptUploadSchema }, preHandler: [noStoreBefore, requireCustomerCsrf] }, async (request, reply) => {
+      const encoded = request.body.contentBase64;
+      if (encoded.length % 4 !== 0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) throw new ApiError(400, "INVALID_RECEIPT", "Receipt encoding is invalid");
+      const bytes = Buffer.from(encoded, "base64");
+      if (bytes.toString("base64") !== encoded) throw new ApiError(400, "INVALID_RECEIPT", "Receipt encoding is invalid");
+      const result = await data.manualPayments.submit(request.customer!.id, request.body.bookingId, request.body.mimeType, bytes);
+      noStore(reply); return reply.code(201).send({ data: result });
+    });
+    app.get<{ Params: { id: string } }>("/api/customer/payment-submissions/:id/receipt", { schema: { params: idParamsSchema }, preHandler: [noStoreBefore, requireCustomer] }, async (request, reply) => {
+      const file = await data.manualPayments.receiptForCustomer(request.params.id, request.customer!.id);
+      noStore(reply); reply.type(file.receiptMimeType).header("X-Content-Type-Options", "nosniff").header("Content-Security-Policy", "default-src 'none'; sandbox").header("Content-Length", Number(file.receiptByteSize));
+      return reply.send(file.bytes);
+    });
     app.get("/api/customer/history", { schema: { querystring: pageQuerySchema }, preHandler: requireCustomer }, async (request, reply) => { const q = request.query as any; noStore(reply); return await data.customerHistory(request.customer!.id, q.page ?? 1, q.pageSize ?? 20); });
     app.get("/api/customer/notifications", { schema: { querystring: pageQuerySchema }, preHandler: requireCustomer }, async (request, reply) => { const q = request.query as any; noStore(reply); return await data.customerNotifications(request.customer!.id, q.page ?? 1, q.pageSize ?? 20); });
     app.patch<{ Params: { id: string } }>("/api/customer/notifications/:id/read", { schema: { params: idParamsSchema }, preHandler: requireCustomerCsrf }, async (request, reply) => { noStore(reply); return { data: await data.markNotificationRead(request.customer!.id, request.params.id) }; });
@@ -540,6 +582,31 @@ export function buildApp(service: SalonService, options: {
 
   if (options.persistentData) {
     const data = options.persistentData;
+    app.get("/api/payment-card", async (_request, reply) => { reply.header("Cache-Control", "no-store"); return { data: await data.manualPayments.publicCard() }; });
+    const guestToken = (request: import("fastify").FastifyRequest) => {
+      const authorization = request.headers.authorization;
+      const match = typeof authorization === "string" ? /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization) : null;
+      if (!match) throw new ApiError(404, "GUEST_PAYMENT_ACCESS_INVALID", "Guest payment access is invalid or expired");
+      return match[1];
+    };
+    const requireGuestPaymentOrigin = async (request: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) => {
+      const origins = normalizeAllowedOrigins(options.allowedCustomerOrigins ?? []);
+      if (!request.headers.origin || !origins.has(request.headers.origin)) return reply.code(403).send({ error: { code: "ORIGIN_FORBIDDEN", message: "Request origin is not allowed" } });
+    };
+    const noStoreGuest = async (_request: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) => { reply.header("Cache-Control", "no-store"); };
+    app.get("/api/guest/payment", { preHandler: noStoreGuest }, async (request, reply) => {
+      const data = await options.persistentData!.manualPayments.guestPayment(guestToken(request));
+      reply.header("Cache-Control", "no-store"); return { data };
+    });
+    app.post<{ Body: { mimeType: string; contentBase64: string } }>("/api/guest/payment-submissions", { bodyLimit: RECEIPT_BODY_LIMIT, schema: { body: guestReceiptUploadSchema }, preHandler: [noStoreGuest, requireGuestPaymentOrigin] }, async (request, reply) => {
+      const result = await options.persistentData!.manualPayments.submitGuest(guestToken(request), request.body.mimeType, request.body.contentBase64);
+      reply.header("Cache-Control", "no-store"); return reply.code(201).send({ data: result });
+    });
+    app.get<{ Params: { id: string } }>("/api/guest/payment-submissions/:id/receipt", { schema: { params: idParamsSchema }, preHandler: noStoreGuest }, async (request, reply) => {
+      const file = await options.persistentData!.manualPayments.guestReceiptForToken(guestToken(request), request.params.id);
+      reply.header("Cache-Control", "no-store"); reply.type(file.receiptMimeType).header("X-Content-Type-Options", "nosniff").header("Content-Security-Policy", "default-src 'none'; sandbox").header("Content-Length", Number(file.receiptByteSize));
+      return reply.send(file.bytes);
+    });
     app.get("/api/site-configuration", async (_request, reply) => { reply.header("Cache-Control", "public, max-age=60"); return { data: await data.getPublicCms() }; });
     app.get("/api/cms/sections", { schema: { querystring: pageQuerySchema } }, async (request, reply) => { const q = request.query as any; reply.header("Cache-Control", "public, max-age=60"); return await data.listSections(true, q.page ?? 1, q.pageSize ?? 50); });
     app.get("/api/cms/hero", async (_request, reply) => { reply.header("Cache-Control", "public, max-age=60"); return { data: await data.getHero() }; });
@@ -585,6 +652,21 @@ export function buildApp(service: SalonService, options: {
       id: request.customer.id, fullName: request.customer.fullName, phone: request.customer.phone, email: request.customer.email,
     } : undefined);
     if (options.customerAuth) reply.header("Cache-Control", "no-store");
+    if (!request.customer && options.persistentData && booking.depositAmountToman > 0) {
+      try {
+        const access = await options.persistentData.manualPayments.createGuestAccess(booking.id);
+        const requestOrigin = request.headers.origin;
+        const allowedPaymentOrigins = normalizeAllowedOrigins(options.allowedCustomerOrigins ?? []);
+        const trustedOrigin = requestOrigin && allowedPaymentOrigins.has(requestOrigin) ? requestOrigin : null;
+        const guestPaymentUrl = `${trustedOrigin ? `${trustedOrigin}/` : ""}#guest-payment/${access.token}`;
+        reply.header("Cache-Control", "no-store");
+        return reply.status(201).send({ data: { ...booking, guestPaymentUrl, guestPaymentExpiresAt: access.expiresAt, guestPaymentLinkStatus: "issued" } });
+      } catch {
+        // Booking creation has already committed; expose a recoverable state without leaking internals.
+        reply.header("Cache-Control", "no-store");
+        return reply.status(201).send({ data: { ...booking, guestPaymentLinkStatus: "unavailable" } });
+      }
+    }
     return reply.status(201).send({ data: booking });
   });
 

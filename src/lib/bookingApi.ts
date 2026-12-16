@@ -72,6 +72,9 @@ export interface BookingApiRecord {
   customerEmail?: string;
   createdAt: string;
   updatedAt: string;
+  guestPaymentUrl?: string;
+  guestPaymentExpiresAt?: string;
+  guestPaymentLinkStatus?: "issued" | "unavailable";
 }
 
 export interface CreateBookingRequest {

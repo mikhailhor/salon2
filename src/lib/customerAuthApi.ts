@@ -9,7 +9,7 @@ export type CustomerSessionData = {
   sessionExpiresAt: string;
 };
 
-async function customerRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function customerAuthRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method || "GET").toUpperCase();
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
@@ -29,13 +29,13 @@ function withRole(customer: CustomerSessionData["customer"]): Customer {
 }
 
 export async function getCustomerSession(): Promise<CustomerSessionData> {
-  const session = await customerRequest<CustomerSessionData>("/api/customer/auth/session");
+  const session = await customerAuthRequest<CustomerSessionData>("/api/customer/auth/session");
   setCustomerCsrfToken(session.csrfToken);
   return session;
 }
 
 export async function loginCustomer(identifier: string, password: string): Promise<Customer> {
-  const session = await customerRequest<CustomerSessionData>("/api/customer/auth/login", {
+  const session = await customerAuthRequest<CustomerSessionData>("/api/customer/auth/login", {
     method: "POST", body: JSON.stringify({ identifier, password }),
   });
   setCustomerCsrfToken(session.csrfToken);
@@ -43,7 +43,7 @@ export async function loginCustomer(identifier: string, password: string): Promi
 }
 
 export async function registerCustomer(input: { fullName: string; phone: string; email?: string; password: string }): Promise<Customer> {
-  const session = await customerRequest<CustomerSessionData>("/api/customer/auth/register", {
+  const session = await customerAuthRequest<CustomerSessionData>("/api/customer/auth/register", {
     method: "POST", body: JSON.stringify(input),
   });
   setCustomerCsrfToken(session.csrfToken);
@@ -57,13 +57,13 @@ export async function updateCustomerProfile(patch: Partial<Pick<Customer, "fullN
     ...(patch.email !== undefined ? { email: patch.email || null } : {}),
     ...(patch.avatar !== undefined ? { avatarUrl: patch.avatar || null } : {}),
   };
-  const profile = await customerRequest<CustomerSessionData["customer"]>("/api/customer/profile", {
+  const profile = await customerAuthRequest<CustomerSessionData["customer"]>("/api/customer/profile", {
     method: "PATCH", body: JSON.stringify(body),
   });
   return withRole(profile);
 }
 
 export async function logoutCustomer(): Promise<void> {
-  try { await customerRequest<{ ok: true }>("/api/customer/auth/logout", { method: "POST" }); }
+  try { await customerAuthRequest<{ ok: true }>("/api/customer/auth/logout", { method: "POST" }); }
   finally { setCustomerCsrfToken(null); }
 }

@@ -143,6 +143,10 @@ jobs:
             echo "::error title=Phase 2 PostgreSQL integration missing::The Phase 2 PostgreSQL test did not run in this CI job."
             exit 1
           fi
+          if ! grep -Fq '# Subtest: PostgreSQL manual payment attempts are owner-scoped, private, audited and atomically review payment without changing booking status' "$RUNNER_TEMP/backend-test-output.log"; then
+            echo "::error title=Manual payment PostgreSQL integration missing::The manual payment PostgreSQL test did not run in this CI job."
+            exit 1
+          fi
           tests=$(awk '$1 == "#" && $2 == "tests" { print $3 }' "$RUNNER_TEMP/backend-test-output.log")
           passed=$(awk '$1 == "#" && $2 == "pass" { print $3 }' "$RUNNER_TEMP/backend-test-output.log")
           skipped=$(awk '$1 == "#" && $2 == "skipped" { print $3 }' "$RUNNER_TEMP/backend-test-output.log")
