@@ -17,6 +17,7 @@ import { parseByteRangeHeader } from "./services/mediaByteRange.js";
 import { BROWSER_BACKUP_MAX_BYTES, BrowserBackupPreviewService, PreviewInputError } from "./services/browserBackupPreviewService.js";
 import { BrowserBackupImportService } from "./services/browserBackupImportService.js";
 import { BrowserBackupMediaRecoveryService } from "./services/browserBackupMediaRecoveryService.js";
+import { validateTrustedProxyCidrs } from "./trustedProxyConfig.js";
 
 export const MAX_MEDIA_BASE64_BYTES = Math.ceil(MAX_MEDIA_BYTES / 3) * 4;
 export const MEDIA_UPLOAD_BODY_LIMIT = MAX_MEDIA_BASE64_BYTES + 16_384;
@@ -180,8 +181,10 @@ export function buildApp(service: SalonService, options: {
   browserBackupMediaRecovery?: BrowserBackupMediaRecoveryService;
   allowedCustomerOrigins?: string[];
   allowedAdminOrigins?: string[];
+  trustedProxyCidrs?: readonly string[];
   production?: boolean;
 } = {}): FastifyInstance {
+  const trustedProxyCidrs = validateTrustedProxyCidrs(options.trustedProxyCidrs ?? []);
   const sensitiveHeaderRedactions = ["req.headers.authorization", "req.headers.cookie", "req.headers.x-csrf-token"];
   const logger = options.logger === true
     ? { redact: sensitiveHeaderRedactions }
@@ -190,6 +193,7 @@ export function buildApp(service: SalonService, options: {
       : options.logger ?? false;
   const app = Fastify({
     logger,
+    trustProxy: trustedProxyCidrs.length > 0 ? trustedProxyCidrs : false,
     bodyLimit: 64 * 1024,
     ajv: { customOptions: { removeAdditional: false } },
   });
