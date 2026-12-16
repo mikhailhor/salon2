@@ -107,7 +107,7 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
 
   sourceVideoRoot = await mkdtemp(join(tmpdir(), "salon-phase2-source-videos-"));
   await mkdir(join(sourceVideoRoot, "videos"), { recursive: true });
-  const syntheticSourceVideos = originalVideoPaths.map((path, index) => ({ path, bytes: makeMp4((30 + index) * 1024 * 1024 + 17 * (index + 1), 0x41 + index) }));
+  const syntheticSourceVideos = originalVideoPaths.map((path, index) => ({ path, bytes: makeMp4((37 + index) * 1024 * 1024 + 17 * (index + 1), 0x41 + index) }));
   for (const item of syntheticSourceVideos) await writeFile(join(sourceVideoRoot, item.path.slice(1)), item.bytes);
   const publicResolver = new PublicStaticAssetResolver(sourceVideoRoot);
   const sourceSnapshots = new Map<string, ResolvedPublicAsset>();
@@ -415,6 +415,20 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
     const asset: ResolvedPublicAsset = { bytes, mimeType: "image/jpeg", byteSize: bytes.length, sha256: sha256(bytes), filename: "budget.jpg" };
     fullAssets.set(path, asset); return asset;
   });
+  const expectedBudgetAggregateBytes = syntheticSourceVideos.reduce((sum, video) => sum + video.bytes.length, 0) + budgetJpegs.reduce((sum, asset) => sum + asset.bytes.length, 0);
+  assert.ok(budgetJpegs.every((asset) => asset.byteSize <= MAX_MEDIA_BYTES));
+  assert.ok(syntheticSourceVideos.every((video) => video.bytes.length <= MAX_MEDIA_BYTES));
+  assert.ok(expectedBudgetAggregateBytes > MAX_PLAN_STATIC_BYTES, `synthetic budget fixture must exceed the fixed 128 MiB aggregate cap: ${expectedBudgetAggregateBytes} > ${MAX_PLAN_STATIC_BYTES}`);
+  assert.equal(MAX_PLAN_STATIC_BYTES, 128 * 1024 * 1024, "the configured aggregate cap remains 128 MiB");
+  const budgetVideoMediaIds = budgetVideoPaths.map((path, index) => staticMediaId(staticReferenceKey(path), sourceSnapshots.get(originalVideoPaths[index])!.sha256));
+  const budgetPhase1Before = await prisma.browserDataImport.findUnique({ where: { backupSha256: budgetDigest } });
+  const budgetDbBefore = {
+    lookbook: await prisma.lookbookEntry.count({ where: { id: { in: budgetLookbookIds } } }),
+    media: await prisma.mediaAsset.count({ where: { id: { in: budgetVideoMediaIds } } }),
+    usages: await prisma.mediaUsage.count({ where: { entityId: { in: budgetLookbookIds } } }),
+    quarantine: await prisma.quarantinedMediaAsset.count({ where: { sourceBackupSha256: budgetDigest } }),
+    recovery: await prisma.mediaRecoveryImport.count({ where: { sourceBackupSha256: budgetDigest } }),
+  };
   const budgetService = new BrowserBackupMediaRecoveryService(prisma, mediaStorage, {
     read: async (path: unknown) => fullAssets.get(String(path)) ?? publicResolver.read(path),
     stat: async (path: unknown) => path === budgetOverLimitPath ? { byteSize: MAX_MEDIA_BYTES + 1 } : publicResolver.stat(path),
@@ -422,10 +436,17 @@ test("PostgreSQL Phase 2 plans, inserts exact video/quarantine bytes, enforces a
   const budgetPlan = await budgetService.createPlan(budgetBackup, adminId);
   assert.equal(budgetPlan.canCommit, false);
   assert.equal(budgetPlan.aggregateWithinLimit, false);
+  assert.equal(budgetPlan.totalPlanBytes, expectedBudgetAggregateBytes, "Plan total matches the independently counted synthetic media bytes");
   assert.ok(budgetPlan.totalPlanBytes > MAX_PLAN_STATIC_BYTES);
   assert.equal(budgetPlan.aggregateLimitBytes, 128 * 1024 * 1024);
   assert.equal(budgetPlan.planToken, null);
-  assert.equal(await prisma.lookbookEntry.count({ where: { id: { in: budgetLookbookIds } } }), 0);
-  assert.equal(await prisma.mediaRecoveryImport.count({ where: { sourceBackupSha256: budgetDigest } }), 0);
+  assert.deepEqual({
+    lookbook: await prisma.lookbookEntry.count({ where: { id: { in: budgetLookbookIds } } }),
+    media: await prisma.mediaAsset.count({ where: { id: { in: budgetVideoMediaIds } } }),
+    usages: await prisma.mediaUsage.count({ where: { entityId: { in: budgetLookbookIds } } }),
+    quarantine: await prisma.quarantinedMediaAsset.count({ where: { sourceBackupSha256: budgetDigest } }),
+    recovery: await prisma.mediaRecoveryImport.count({ where: { sourceBackupSha256: budgetDigest } }),
+  }, budgetDbBefore, "over-budget Plan must not write or alter Phase 1/Phase 2 records");
+  assert.deepEqual(await prisma.browserDataImport.findUnique({ where: { backupSha256: budgetDigest } }), budgetPhase1Before, "Plan must preserve the Phase 1 ledger unchanged");
   assert.equal(budgetJpegs.length, 4);
 });
