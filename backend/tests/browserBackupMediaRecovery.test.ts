@@ -267,31 +267,99 @@ test("Phase 2 isolates an existing-field conflict, requires manual-review acknow
   assert.equal(db.usage.length, 1);
 });
 
-test("Phase 2 isolates a Lookbook change between Plan and Commit and cleans the skipped item's new object", async () => {
-  const videos = [videoBytes(25 * 1024 * 1024 + 51, "isom"), videoBytes(25 * 1024 * 1024 + 53, "mp42")];
-  const paths = ["/videos/stale-attach.mp4", "/videos/still-safe-create.mp4"];
+test("Phase 2 rejects a newly discovered Lookbook conflict despite an old Plan acknowledgement and requires a fresh Plan", async () => {
+  const videos = [videoBytes(25 * 1024 * 1024 + 51, "isom"), videoBytes(25 * 1024 * 1024 + 53, "mp42"), videoBytes(25 * 1024 * 1024 + 55, "mp42")];
+  const paths = ["/videos/already-manual.mp4", "/videos/stale-attach.mp4", "/videos/still-safe-create.mp4"];
   const rows = videos.map((_, index) => ({ id: `look-stale-${index}`, titleFa: `عنوان ${index}`, description: `Description ${index}`, categoryId: "root-a", mediaType: "video", videoUrl: paths[index] }));
   const source = backup({ [BACKUP_KEYS.categories]: [{ id: "root-a", slug: "root-a", nameFa: "دسته", nameEn: "Category", parentId: null }], [BACKUP_KEYS.lookbook]: rows });
   const parsed = parseBrowserBackupForImport(source);
   const { prisma, db } = memoryPrisma(parsed.backupSha256);
-  db.lookbook.push({ ...mapLookbook(rows[0] as any), videoUrl: null, videoMediaId: null, createdAt: new Date("2035-01-01T00:00:00Z"), updatedAt: new Date("2036-01-01T00:00:00Z") });
+  db.lookbook.push({ ...mapLookbook(rows[0] as any), titleFa: "مقدار دستی که باید حفظ شود", videoUrl: null, videoMediaId: null, createdAt: new Date("2034-01-01T00:00:00Z"), updatedAt: new Date("2036-01-01T00:00:00Z") });
+  db.lookbook.push({ ...mapLookbook(rows[1] as any), videoUrl: null, videoMediaId: null, createdAt: new Date("2035-01-01T00:00:00Z"), updatedAt: new Date("2036-01-01T00:00:00Z") });
   const { storage, objects } = fakeStorage();
   const assets = new Map(paths.map((path, index) => [path, { bytes: videos[index], mimeType: "video/mp4", byteSize: videos[index].length, sha256: digest(videos[index]), filename: `${index}.mp4` }]));
   const service = new BrowserBackupMediaRecoveryService(prisma, storage, { read: async (candidate: unknown) => assets.get(String(candidate)) ?? null });
-  const plan = await service.createPlan(source, "admin-stale");
-  assert.equal(plan.outcomeCounts["safe-attach-existing"], 1);
-  assert.equal(plan.outcomeCounts["create-new"], 1);
-  db.lookbook[0].description = "Changed after Plan by another operation";
-  const result = await service.commit(source, "admin-stale", plan.planToken!, plan.confirmationPhrase);
-  assert.equal(result.recoveryOutcome, "partial-manual-review");
-  assert.equal(result.manualReviewCount, 1);
-  assert.equal(result.verification.status, "verified");
-  assert.equal(db.lookbook[0].description, "Changed after Plan by another operation");
-  assert.equal(db.lookbook[0].videoMediaId, null);
+  const oldPlan = await service.createPlan(source, "admin-stale");
+  assert.equal(oldPlan.outcomeCounts["manual-review"], 1);
+  assert.equal(oldPlan.outcomeCounts["safe-attach-existing"], 1);
+  assert.equal(oldPlan.outcomeCounts["create-new"], 1);
+  db.lookbook[1].description = "Changed after Plan by another operation";
+  await assert.rejects(() => service.commit(source, "admin-stale", oldPlan.planToken!, oldPlan.confirmationPhrase, true), { code: "MEDIA_RECOVERY_MANUAL_REVIEW_ACK_REQUIRED" });
+  assert.equal(db.recovery.length, 0, "a newly discovered conflict rolls back before Phase 2 ledger creation");
+  assert.equal(db.media.length, 0, "all database writes from the aborted transaction are rolled back");
   assert.equal(db.lookbook.length, 2);
-  assert.equal(db.lookbook[1].id, rows[1].id);
-  assert.equal(objects.size, 1, "the staged object for the item skipped after snapshot validation is removed");
+  assert.equal(db.lookbook[0].titleFa, "مقدار دستی که باید حفظ شود");
+  assert.equal(db.lookbook[1].description, "Changed after Plan by another operation");
+  assert.equal(db.lookbook[1].videoMediaId, null);
+  assert.equal(db.usage.length, 0);
+  assert.equal(objects.size, 0, "all newly staged media objects are removed after rollback");
+
+  const freshPlan = await service.createPlan(source, "admin-stale");
+  assert.equal(freshPlan.outcomeCounts["manual-review"], 2);
+  assert.equal(freshPlan.outcomeCounts["create-new"], 1);
+  assert.equal(freshPlan.items.filter((item: any) => item.action === "manual-review").length, 2);
+  const result = await service.commit(source, "admin-stale", freshPlan.planToken!, freshPlan.confirmationPhrase, true);
+  assert.equal(result.recoveryOutcome, "partial-manual-review");
+  assert.equal(result.manualReviewCount, 2);
+  assert.equal(result.verification.status, "verified");
+  assert.equal(db.lookbook.length, 3);
+  assert.equal(db.lookbook[0].titleFa, "مقدار دستی که باید حفظ شود");
+  assert.equal(db.lookbook[1].description, "Changed after Plan by another operation");
+  assert.equal(db.lookbook[1].videoMediaId, null);
+  assert.equal(db.lookbook[2].id, rows[2].id);
+  assert.equal(objects.size, 1, "only the independent safe video's object is retained");
   assert.equal(db.usage.length, 1);
+});
+
+test("Phase 2 requires a fresh Plan after post-Plan MediaUsage or MediaAsset conflicts", async (t) => {
+  for (const scenario of ["MediaUsage", "MediaAsset"] as const) await t.test(scenario, async () => {
+    const videos = [videoBytes(25 * 1024 * 1024 + 61, "isom"), videoBytes(25 * 1024 * 1024 + 63, "mp42")];
+    const paths = [`/videos/${scenario}-conflict.mp4`, `/videos/${scenario}-safe.mp4`];
+    const rows = videos.map((_, index) => ({ id: `look-${scenario}-${index}`, titleFa: `عنوان ${index}`, categoryId: "root-a", mediaType: "video", videoUrl: paths[index] }));
+    const source = backup({ [BACKUP_KEYS.categories]: [{ id: "root-a", slug: "root-a", nameFa: "دسته", nameEn: "Category", parentId: null }], [BACKUP_KEYS.lookbook]: rows });
+    const parsed = parseBrowserBackupForImport(source);
+    const { prisma, db } = memoryPrisma(parsed.backupSha256);
+    const { storage, objects } = fakeStorage();
+    const assets = new Map(paths.map((path, index) => [path, { bytes: videos[index], mimeType: "video/mp4", byteSize: videos[index].length, sha256: digest(videos[index]), filename: `${scenario}-${index}.mp4` }]));
+    const service = new BrowserBackupMediaRecoveryService(prisma, storage, { read: async (candidate: unknown) => assets.get(String(candidate)) ?? null });
+    const oldPlan = await service.createPlan(source, `admin-${scenario}`);
+    assert.equal(oldPlan.outcomeCounts["create-new"], 2);
+
+    const conflictingMediaId = staticMediaId(staticReferenceKey(paths[0]), digest(videos[0]));
+    if (scenario === "MediaUsage") {
+      db.usage.push({ id: "late-conflicting-usage", mediaId: "different-media-id", entityType: "lookbook", entityId: rows[0].id, field: "video" });
+    } else {
+      db.media.push({ id: conflictingMediaId, storageKey: "synthetic-private-object", byteSize: videos[0].length, sha256: digest(videos[0]), mimeType: "video/mp4", originalName: "existing.mp4", altText: "", isPublic: false, everPublic: false });
+    }
+
+    await assert.rejects(() => service.commit(source, `admin-${scenario}`, oldPlan.planToken!, oldPlan.confirmationPhrase), { code: "MEDIA_RECOVERY_MANUAL_REVIEW_ACK_REQUIRED" });
+    assert.equal(db.recovery.length, 0);
+    assert.equal(db.lookbook.length, 0);
+    assert.equal(db.usage.length, scenario === "MediaUsage" ? 1 : 0);
+    assert.equal(objects.size, 0, "objects staged under the stale Plan are cleaned after rollback");
+    if (scenario === "MediaAsset") {
+      assert.equal(db.media[0].isPublic, false);
+      assert.equal(db.media[0].everPublic, false, "visibility is never upgraded during a failed attachment attempt");
+    }
+
+    const freshPlan = await service.createPlan(source, `admin-${scenario}`);
+    assert.equal(freshPlan.outcomeCounts["manual-review"], 1);
+    assert.equal(freshPlan.outcomeCounts["create-new"], 1);
+    assert.equal(freshPlan.items.find((item: any) => item.action === "manual-review").reasonCode,
+      scenario === "MediaUsage" ? "conflicting-video-usage" : "existing-media-metadata-or-visibility-mismatch");
+    const result = await service.commit(source, `admin-${scenario}`, freshPlan.planToken!, freshPlan.confirmationPhrase, true);
+    assert.equal(result.recoveryOutcome, "partial-manual-review");
+    assert.equal(result.manualReviewCount, 1);
+    assert.equal(result.verification.status, "verified");
+    assert.equal(db.lookbook.length, 1);
+    assert.equal(db.lookbook[0].id, rows[1].id);
+    assert.equal(objects.size, 1);
+    if (scenario === "MediaUsage") assert.equal(db.usage.length, 2, "the conflicting relationship remains untouched and the independent safe link is created");
+    else {
+      assert.equal(db.media.find((row) => row.id === conflictingMediaId)?.isPublic, false);
+      assert.equal(db.media.filter((row) => row.id === conflictingMediaId).length, 1);
+    }
+  });
 });
 
 test("Phase 2 preserves arbitrary candidate counts from the selected backup and keeps private media separate", async () => {

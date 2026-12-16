@@ -526,6 +526,7 @@ export class BrowserBackupMediaRecoveryService {
           committedVideos.push(item);
         }
 
+        if (commitManualReviews.length) throw new ApiError(409, "MEDIA_RECOVERY_MANUAL_REVIEW_ACK_REQUIRED", "A new item requires manual review after planning. No Phase 2 changes were committed; build a fresh Plan and explicitly acknowledge its displayed manual-review items before retrying.");
         const allManualReviews = [...plan.manualReviews, ...commitManualReviews];
         const acceptedMediaIds = new Set(committedVideos.map((item) => item.mediaId));
         const retainedObjectKeys = new Set([...acceptedMediaIds].map((id) => videoStored.get(id)?.storageKey).filter((key): key is string => Boolean(key)));

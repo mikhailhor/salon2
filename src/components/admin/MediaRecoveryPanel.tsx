@@ -75,7 +75,13 @@ export default function MediaRecoveryPanel() {
       });
       setMessage(`${result.recoveryOutcome === "partial-manual-review" ? "ثبت جزئی انجام شد؛ موارد نیازمند بررسی دستی دست‌نخورده ماندند." : result.alreadyCommitted ? "رکوردهای بازیابی از قبل ثبت بودند؛ فقط بررسی مجدد انجام شد." : "مرحلهٔ بازیابی ثبت شد."} موارد کنارگذاشته‌شده: ${result.manualReviewCount ?? 0}. بررسی: ${result.verification.checksPassed}/${result.verification.checksTotal}، وضعیت ${result.verification.status}، بایت ذخیره‌شده ${result.bytesStored.toLocaleString("en-US")}.${result.verification.failedCheckGroups.length ? ` گروه‌های ناموفق: ${result.verification.failedCheckGroups.join(", ")}` : ""}`);
       setPlan(null); setConfirmation(""); await loadQuarantine();
-    } catch (error) { setMessage(error instanceof Error ? error.message : "ثبت بازیابی انجام نشد."); }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "ثبت بازیابی انجام نشد.";
+      if (errorMessage.startsWith("A new item requires manual review after planning.")) {
+        setPlan(null); setConfirmation(""); setAcknowledgeManualReview(false);
+        setMessage("پس از Plan تعارض تازه‌ای پیدا شد. همهٔ تغییرات این Commit rollback و objectهای موقت پاک شدند؛ لطفاً Plan تازه بسازید، مورد جدید را بازبینی کنید و سپس صریحاً تأیید کنید.");
+      } else setMessage(errorMessage);
+    }
     finally { setBusy(false); }
   };
 

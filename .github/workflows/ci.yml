@@ -147,11 +147,15 @@ jobs:
             echo "::error title=Safe Lookbook attachment unit test missing::The synthetic safe-attachment test did not run in this CI job."
             exit 1
           fi
+          if ! grep -Fq '# Subtest: Phase 2 requires a fresh Plan after post-Plan MediaUsage or MediaAsset conflicts' "$RUNNER_TEMP/backend-test-output.log"; then
+            echo "::error title=Post-Plan conflict test missing::The synthetic MediaUsage/MediaAsset conflict test did not run in this CI job."
+            exit 1
+          fi
           if ! grep -Fq '# Subtest: Phase 2 recognizes an already-attached video and does not duplicate its MediaUsage' "$RUNNER_TEMP/backend-test-output.log"; then
             echo "::error title=Already-attached idempotency test missing::The synthetic no-duplicate-usage test did not run in this CI job."
             exit 1
           fi
-          if ! grep -Fq "# Subtest: Phase 2 isolates a Lookbook change between Plan and Commit and cleans the skipped item's new object" "$RUNNER_TEMP/backend-test-output.log"; then
+          if ! grep -Fq "# Subtest: Phase 2 rejects a newly discovered Lookbook conflict despite an old Plan acknowledgement and requires a fresh Plan" "$RUNNER_TEMP/backend-test-output.log"; then
             echo "::error title=Plan/Commit snapshot test missing::The synthetic snapshot-conflict test did not run in this CI job."
             exit 1
           fi
