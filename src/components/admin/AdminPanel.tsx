@@ -1117,8 +1117,32 @@ function FinanceTab() {
   const [cardSaving, setCardSaving] = useState(false);
   const reloadPaymentQueue = () => Promise.all([adminAuthRequest<any[]>("/api/admin/payment-submissions?status=pending"), adminAuthRequest<any[]>("/api/admin/payment-submissions")]).then(([queue, history]) => { setPaymentQueue(queue); setPaymentHistory(history); }).catch((error) => setPaymentQueueError(error instanceof Error ? error.message : "دریافت رسیدها انجام نشد."));
   useEffect(() => { let active = true; void adminAuthRequest<typeof report>("/api/admin/finance").then((data) => { if (active) setReport(data); }).catch((error) => alert(error instanceof Error ? error.message : "درخواست انجام نشد.")); void Promise.all([adminAuthRequest<NonNullable<typeof card>>("/api/admin/payment-card"), adminAuthRequest<any[]>("/api/admin/payment-submissions?status=pending"), adminAuthRequest<any[]>("/api/admin/payment-submissions")]).then(([settings, queue, history]) => { if (active) { setCard(settings); setPaymentQueue(queue); setPaymentHistory(history); } }).catch((error) => { if (active) setPaymentQueueError(error instanceof Error ? error.message : "دریافت رسیدها انجام نشد."); }); return () => { active = false; }; }, []);
-  const savePaymentCard = async () => { if (!card || cardSaving) return; setCardSaving(true); setPaymentQueueError(null); try { setCard(await adminAuthRequest("/api/admin/payment-card", { method: "PUT", body: JSON.stringify(card) })); } catch (error) { setPaymentQueueError(error instanceof Error ? error.message : "ذخیره اطلاعات کارت انجام نشد."); } finally { setCardSaving(false); } };
-  const reviewPayment = async (id: string, decision: "approved" | "rejected") => { const reason = prompt(decision === "rejected" ? "دلیل رد رسید (الزامی):" : "یادداشت بررسی (اختیاری):"); if (reason === null) return; setPaymentQueueError(null); try { await adminAuthRequest(`/api/admin/payment-submissions/${encodeURIComponent(id)}/review`, { method: "POST", body: JSON.stringify({ decision, reason }) }); await reloadPaymentQueue(); } catch (error) { setPaymentQueueError(error instanceof Error ? error.message : "بررسی رسید انجام نشد."); } };
+  const savePaymentCard = async () => {
+    if (!card || cardSaving) return;
+
+    setCardSaving(true);
+    setPaymentQueueError(null);
+
+    try {
+      const payload = {
+        accountName: card.accountName,
+        cardNumber: card.cardNumber,
+        bankName: card.bankName,
+        isActive: card.isActive,
+      };
+
+      setCard(await adminAuthRequest("/api/admin/payment-card", {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }));
+    } catch (error) {
+      setPaymentQueueError(
+        error instanceof Error ? error.message : "ذخیره اطلاعات کارت انجام نشد."
+      );
+    } finally {
+      setCardSaving(false);
+    }
+  };  const reviewPayment = async (id: string, decision: "approved" | "rejected") => { const reason = prompt(decision === "rejected" ? "دلیل رد رسید (الزامی):" : "یادداشت بررسی (اختیاری):"); if (reason === null) return; setPaymentQueueError(null); try { await adminAuthRequest(`/api/admin/payment-submissions/${encodeURIComponent(id)}/review`, { method: "POST", body: JSON.stringify({ decision, reason }) }); await reloadPaymentQueue(); } catch (error) { setPaymentQueueError(error instanceof Error ? error.message : "بررسی رسید انجام نشد."); } };
   const revenueByService = report?.revenueByService || [];
   const totalRevenue = report?.revenueToman ?? 0;
   const totalDeposits = report?.depositsToman ?? 0;
