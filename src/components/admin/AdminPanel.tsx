@@ -532,6 +532,31 @@ function CategoryAllocation({ cat, subs }: { cat: ServiceCategory; subs: Service
   );
 }
 
+function LookbookVideo({ src, poster, title }: { src?: string | null; poster?: string | null; title: string }) {
+  const [loadError, setLoadError] = useState(false);
+  useEffect(() => setLoadError(false), [src]);
+
+  if (!src) {
+    return <p role="status" className="rounded bg-ink-3 p-3 text-sm text-amber-200">نشانی ویدیو موجود نیست.</p>;
+  }
+
+  return (
+    <div className="overflow-hidden rounded bg-ink-3">
+      <video
+        src={src}
+        poster={poster || undefined}
+        controls
+        playsInline
+        preload="metadata"
+        aria-label={`پخش ویدیو: ${title}`}
+        onError={() => setLoadError(true)}
+        className="block max-h-72 w-full"
+      />
+      {loadError && <p role="alert" className="p-2 text-sm text-red-300">بارگذاری ویدیو ناموفق بود. نشانی یا قالب فایل را بررسی کنید.</p>}
+    </div>
+  );
+}
+
 function LookbookTab() {
   const { lookbook, categories, addLookbook, updateLookbook, deleteLookbook } = useData();
   const [editing, setEditing] = useState<string | null>(null);
@@ -673,12 +698,7 @@ function LookbookTab() {
                       <img src={item.afterImage} alt="after" className="h-20 w-1/2 rounded object-cover" />
                     </div>
                   )}
-                  {item.mediaType === "video" && (
-                    <div className="relative overflow-hidden rounded">
-                      {item.videoThumbnail ? <img src={item.videoThumbnail} alt={item.titleFa} className="h-32 w-full object-cover opacity-80" /> : <div className="h-32 w-full bg-ink-3" />}
-                      <span className="absolute inset-0 flex items-center justify-center text-lg">▶</span>
-                    </div>
-                  )}
+                  {item.mediaType === "video" && <LookbookVideo src={item.videoUrl} poster={item.videoThumbnail} title={item.titleFa} />}
                   <p className="mt-2 text-sm font-bold text-ivory">{item.titleFa} <span className="text-xs text-mist">· {cat?.nameFa}{lbSub ? ` / ${lbSub.nameFa}` : ""}</span> <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] text-mist">{mediaTypes.find((m) => m.id === item.mediaType)?.label}</span></p>
                   {item.description && <p className="text-xs text-ivory-2/80 line-clamp-2">{item.description}</p>}
                   <div className="mt-2 flex flex-wrap gap-2">

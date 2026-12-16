@@ -170,7 +170,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     id: row.id, titleFa: row.titleFa, titleEn: row.titleEn ?? undefined, description: row.description ?? "",
     categoryId: row.categoryId, subCategoryId: row.subCategoryId ?? null, mediaType: row.mediaType,
     image: row.image ?? row.imageUrl ?? (row.imageMediaId ? `/api/media/${encodeURIComponent(row.imageMediaId)}` : undefined), imageMediaId: row.imageMediaId ?? null, beforeImage: row.beforeImage ?? row.beforeImageUrl ?? (row.beforeMediaId ? `/api/media/${encodeURIComponent(row.beforeMediaId)}` : undefined),
-    beforeMediaId: row.beforeMediaId ?? null, afterImage: row.afterImage ?? row.afterImageUrl ?? (row.afterMediaId ? `/api/media/${encodeURIComponent(row.afterMediaId)}` : undefined), afterMediaId: row.afterMediaId ?? null, videoUrl: row.videoUrl ?? (row.videoMediaId ? `/api/media/${encodeURIComponent(row.videoMediaId)}` : undefined),
+    beforeMediaId: row.beforeMediaId ?? null, afterImage: row.afterImage ?? row.afterImageUrl ?? (row.afterMediaId ? `/api/media/${encodeURIComponent(row.afterMediaId)}` : undefined), afterMediaId: row.afterMediaId ?? null, videoUrl: row.videoUrl ?? (row.videoMediaId ? `/api/media/${encodeURIComponent(row.videoMediaId)}?variant=compat-h264-8bit-v1` : undefined),
     videoThumbnail: row.videoThumbnail ?? row.videoThumbnailUrl ?? (row.thumbnailMediaId ? `/api/media/${encodeURIComponent(row.thumbnailMediaId)}` : undefined), thumbnailMediaId: row.thumbnailMediaId ?? null, videoMediaId: row.videoMediaId ?? null, featured: row.featured ?? false,
     isActive: row.isActive ?? true, order: row.sortOrder ?? row.order ?? 0,
     createdAt: typeof row.createdAt === "string" ? row.createdAt : new Date(row.createdAt).toISOString(),
