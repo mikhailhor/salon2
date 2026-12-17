@@ -37,8 +37,8 @@ export default function AuthModal({ open, onClose, initialMode = "login" }: { op
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-ink/80 p-4 backdrop-blur-sm">
-      <div className="relative w-full max-w-md rounded-2xl border border-white/10 bg-ink-2 p-6 md:p-8">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-ink/80 p-4 backdrop-blur-sm">
+      <div className="relative max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-white/10 bg-ink-2 p-6 md:p-8">
         <button onClick={onClose} className="absolute top-4 left-4 text-ivory"><IconClose className="h-5 w-5" /></button>
         <h3 className="text-center font-serif text-2xl text-ivory">{mode === "login" ? "ورود" : "ثبت‌نام"}</h3>
         <p className="mt-2 text-center text-xs text-mist">{mode === "login" ? "با موبایل یا ایمیل وارد شوید" : "حساب کاربری خود را بسازید"}</p>

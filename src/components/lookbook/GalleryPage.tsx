@@ -182,7 +182,7 @@ export default function GalleryPage({ initialCategory, initialType, onBack }: Pr
         {/* مودال جزئیات */}
         {active && (
           <div className="fixed inset-0 z-[60] flex items-end justify-center bg-ink/80 backdrop-blur-sm p-0 sm:items-center sm:p-4" onClick={() => setActiveId(null)} role="dialog" aria-modal="true">
-            <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl border border-white/10 bg-ink shadow-[0_24px_64px_rgba(0,0,0,0.5)] sm:max-h-[88vh] sm:rounded-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex max-h-[calc(100dvh-1rem)] w-full max-w-3xl min-h-0 flex-col overflow-hidden rounded-t-2xl border border-white/10 bg-ink shadow-[0_24px_64px_rgba(0,0,0,0.5)] sm:max-h-[calc(100dvh-2rem)] sm:rounded-2xl" onClick={(e) => e.stopPropagation()}>
               <div className="flex items-center justify-between border-b border-white/10 px-4 py-3 sm:px-5">
                 <div className="text-right">
                   <h3 className="font-serif text-base font-bold text-ivory sm:text-lg">{active.titleFa}</h3>
@@ -191,7 +191,7 @@ export default function GalleryPage({ initialCategory, initialType, onBack }: Pr
                 <button type="button" onClick={() => setActiveId(null)} className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-ivory hover:bg-white/15">✕</button>
               </div>
 
-              <div className="flex-1 overflow-y-auto">
+              <div className="min-h-0 flex-1 overflow-y-auto">
                 <div className="bg-ink-2">
                   {active.mediaType === "single" && active.image && <img src={active.image} alt={active.titleFa} className="max-h-[52vh] w-full object-contain bg-black sm:max-h-[56vh]" />}
                   {active.mediaType === "beforeAfter" && active.beforeImage && active.afterImage && <BeforeAfterSlider before={active.beforeImage} after={active.afterImage} className="aspect-[4/3] sm:aspect-[16/10]" />}
