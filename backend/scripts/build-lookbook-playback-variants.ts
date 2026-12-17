@@ -204,22 +204,24 @@ function inspectSource(info: ProbeInfo, mimeType: string): boolean {
   return Boolean(video?.codec_name && video.pix_fmt && allowed.some((container) => formats.includes(container)) && Number(video.width) > 0 && Number(video.height) > 0 && Number(info.format?.duration) > 0 && audio.every((stream) => stream.codec_name));
 }
 
+export function transcodeCompatiblePlayback(source: string, destination: string): void {
+  execFileSync("ffmpeg", [
+    "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", source,
+    "-map", "0:v:0", "-map", "0:a?",
+    "-vf", "scale=w='min(1920,iw)':h='min(1920,ih)':in_range=auto:out_range=tv:force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p",
+    "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-pix_fmt", "yuv420p", "-profile:v", "high", "-color_range", "tv",
+    "-c:a", "aac", "-b:a", "128k", "-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn",
+    "-movflags", "+faststart", "-tag:v", "avc1", "-fs", String(MAX_MEDIA_BYTES), "-f", "mp4", destination,
+  ], { encoding: "utf8", timeout: 15 * 60 * 1000, maxBuffer: 4 * 1024 * 1024 });
+}
+
 function defaultTools(): MediaTools {
   return {
     probe(path) {
       const output = execFileSync("ffprobe", ["-v", "error", "-show_streams", "-show_format", "-of", "json", path], { encoding: "utf8", timeout: 60_000, maxBuffer: 2 * 1024 * 1024 });
       return JSON.parse(output) as ProbeInfo;
     },
-    transcode(source, destination) {
-      execFileSync("ffmpeg", [
-        "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", source,
-        "-map", "0:v:0", "-map", "0:a?",
-        "-vf", "scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-pix_fmt", "yuv420p", "-profile:v", "high",
-        "-c:a", "aac", "-b:a", "128k", "-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn",
-        "-movflags", "+faststart", "-tag:v", "avc1", "-fs", String(MAX_MEDIA_BYTES), "-f", "mp4", destination,
-      ], { encoding: "utf8", timeout: 15 * 60 * 1000, maxBuffer: 4 * 1024 * 1024 });
-    },
+    transcode: transcodeCompatiblePlayback,
   };
 }
 
