@@ -18,6 +18,8 @@ import { CustomerAuthService } from "./services/customerAuthService.js";
 import { LocalMediaStorageService } from "./services/mediaStorageService.js";
 import { PersistentDataService } from "./services/persistentDataService.js";
 import { BrowserBackupPreviewService, PrismaBrowserBackupPreviewRepository } from "./services/browserBackupPreviewService.js";
+import { BrowserBackupMediaAuditService, PrismaBrowserBackupMediaAuditRepository } from "./services/browserBackupMediaAuditService.js";
+import { BrowserBackupFieldCompletionService } from "./services/browserBackupFieldCompletionService.js";
 import { BrowserBackupImportService } from "./services/browserBackupImportService.js";
 import { BrowserBackupMediaRecoveryService } from "./services/browserBackupMediaRecoveryService.js";
 import { parseTrustedProxyCidrs } from "./trustedProxyConfig.js";
@@ -41,6 +43,8 @@ const customerAuth = new CustomerAuthService(prisma);
 const mediaStorage = new LocalMediaStorageService();
 const persistentData = new PersistentDataService(prisma, mediaStorage);
 const browserBackupPreview = new BrowserBackupPreviewService(new PrismaBrowserBackupPreviewRepository(prisma));
+const browserBackupMediaAudit = new BrowserBackupMediaAuditService(new PrismaBrowserBackupMediaAuditRepository(prisma), mediaStorage);
+const browserBackupFieldCompletion = new BrowserBackupFieldCompletionService(prisma);
 const browserBackupImporter = new BrowserBackupImportService(prisma, () => new Date(), mediaStorage);
 const browserBackupMediaRecovery = new BrowserBackupMediaRecoveryService(prisma, mediaStorage);
 let bootstrapUsername = process.env.ADMIN_BOOTSTRAP_USERNAME;
@@ -71,6 +75,8 @@ const app = buildApp(salonService, {
   customerAuth,
   persistentData,
   browserBackupPreview,
+  browserBackupMediaAudit,
+  browserBackupFieldCompletion,
   browserBackupImporter,
   browserBackupMediaRecovery,
   allowedAdminOrigins,
