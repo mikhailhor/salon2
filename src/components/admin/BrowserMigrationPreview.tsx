@@ -71,6 +71,12 @@ type PlanRecordReview = { sourceRef: string; entity: string; status: string; rea
 type SettingsReview = Record<string, { source: number; importable: number; conflicting: number; unsupported: number; skipped: number; reasonCodes: string[] }>;
 type ImportPlan = { backupSha256: string; planToken: string; expiresAt: string; alreadyImported: boolean; phase1AlreadyCommitted?: boolean; noOpEligible?: boolean; byEntity: Record<string, ImportCounts>; totals: ImportCounts; existingResult?: ImportResult; review: { supportedEntityGroups?: string[]; unsupportedReason?: string; reason?: string; records?: PlanRecordReview[]; recordReviewOmitted?: number; settings?: SettingsReview } };
 type ImportResult = { imported: number; skipped: number; conflicting: number; unsupported: number; alreadyImported?: boolean; byEntity: Record<string, ImportCounts>; phase1NoopAttestation?: { status: "no-op-attested"; attestedAt: string; expiresAt: string; attestedBy: string; planFingerprint: string }; verification?: { status: "verified" | "pending" | "not-applicable"; checksPassed: number; checksTotal: number; failedCheckGroups: string[]; verifiedAt: string | null } };
+type MediaAuditStatus = "exact-match-already-linked" | "exact-match-safe-link-candidate" | "source-file-missing" | "asset-record-missing" | "stored-bytes-missing" | "hash-mismatch" | "metadata-mismatch" | "multiple-exact-candidates" | "existing-relation-conflict" | "external-url-not-verified" | "visibility-unknown" | "manual-review-required";
+type MediaAuditReport = { readOnly: true; externalNetworkRequestsMade: 0; databaseWritesPerformed: false; sourceBackupStored: false; sourceScan: { complete: boolean; sourceBytesRead: number }; assetScan: { complete: boolean; assetsRead: number; assetsTotalConsidered: number; reason: string | null }; totalReferences: number; inspectedReferences: number; omittedReferences: number; counts: { total: number; byStatus: Record<MediaAuditStatus, number> }; details: Array<{ collection: string; field: string; recordId: string; databaseRecordId: string | null; sourceFile: { status: string; sha256?: string; byteSize?: number; mimeType?: string }; mediaAssets: Array<{ id: string; recordedSha256: string; recordedByteSize: number; recordedMimeType: string; storedBytesStatus: string; actualSha256: string | null; actualByteSize: number | null; actualMimeType: string | null; visibilityEvidence: string }>; currentForeignKey: string | null; mediaUsage: { count: number; conflict: boolean; mediaIds: string[] }; status: MediaAuditStatus; exactCandidateIds: string[] }> };
+const MEDIA_AUDIT_LABELS: Record<MediaAuditStatus, string> = {
+  "exact-match-already-linked": "تطبیق دقیق؛ از قبل متصل", "exact-match-safe-link-candidate": "نامزد اتصال دقیق (بدون اعمال)",
+  "source-file-missing": "فایل منبع یافت نشد", "asset-record-missing": "MediaAsset متناظر یافت نشد", "stored-bytes-missing": "بایت‌های ذخیره‌شده در دسترس نیست", "hash-mismatch": "هش بایت‌ها متفاوت است", "metadata-mismatch": "فراداده با بایت‌ها/منبع سازگار نیست", "multiple-exact-candidates": "چند دارایی با تطبیق دقیق", "existing-relation-conflict": "تعارض رابطهٔ موجود", "external-url-not-verified": "نشانی خارجی بررسی نشد", "visibility-unknown": "وضعیت انتشار نامعلوم", "manual-review-required": "نیازمند بررسی دستی",
+};
 
 export default function BrowserMigrationPreview() {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -85,11 +91,13 @@ export default function BrowserMigrationPreview() {
   const [attestationConfirmation, setAttestationConfirmation] = useState("");
   const [acceptConflicts, setAcceptConflicts] = useState(false);
   const [acceptUnsupported, setAcceptUnsupported] = useState(false);
+  const [mediaAudit, setMediaAudit] = useState<MediaAuditReport | null>(null);
 
   const runPreview = async () => {
     const file = selectedFile;
     setError(null);
     setReport(null);
+    setMediaAudit(null);
     setImportPlan(null);
     setImportResult(null);
     setConfirmation(""); setAttestationConfirmation(""); setAcceptConflicts(false); setAcceptUnsupported(false);
@@ -126,6 +134,17 @@ export default function BrowserMigrationPreview() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const runMediaAudit = async () => {
+    if (!backup) return;
+    setError(null); setMediaAudit(null); setBusy(true);
+    try {
+      const response = await adminAuthRequest<MediaAuditReport>("/api/admin/media-reference-audit", { method: "POST", body: JSON.stringify(backup) });
+      setMediaAudit(response);
+    } catch {
+      setError("ممیزی رسانه انجام نشد یا نشست مدیر معتبر نیست. گزارش فقط‌خواندنی بود و هیچ تغییری اعمال نشد.");
+    } finally { setBusy(false); }
   };
 
   const createImportPlan = async () => {
@@ -205,7 +224,7 @@ export default function BrowserMigrationPreview() {
           type="file"
           accept=".json,application/json"
           disabled={busy}
-          onChange={(event) => { setError(null); setReport(null); setBackup(null); setImportPlan(null); setImportResult(null); setConfirmation(""); setAttestationConfirmation(""); setAcceptConflicts(false); setAcceptUnsupported(false); setSelectedFile(event.target.files?.[0] ?? null); }}
+          onChange={(event) => { setError(null); setReport(null); setMediaAudit(null); setBackup(null); setImportPlan(null); setImportResult(null); setConfirmation(""); setAttestationConfirmation(""); setAcceptConflicts(false); setAcceptUnsupported(false); setSelectedFile(event.target.files?.[0] ?? null); }}
           className="block w-full rounded-xl border border-white/10 bg-ink-3 p-3 text-sm text-mist file:me-3 file:rounded-full file:border-0 file:bg-champagne file:px-4 file:py-2 file:font-bold file:text-ink"
         />
         <p className="text-xs leading-6 text-mist">قالب مورد انتظار: <span dir="ltr">salon2-browser-data-backup</span>، نسخهٔ ۱؛ حداکثر اندازه ۸ مگابایت.</p>
@@ -221,6 +240,14 @@ export default function BrowserMigrationPreview() {
         <li>هیچ عملیات Import، Commit یا انتقال واقعی در این مرحله وجود ندارد؛ منبع خالی هرگز دستور حذف محسوب نمی‌شود.</li>
         <li>گزارش مقایسه‌ای و اطلاعات ارسالی cache نمی‌شوند؛ پشتیبان نباید به هیچ سرویس ثالثی ارسال شود.</li>
       </ul>
+
+      {report && <button type="button" disabled={busy || !backup} onClick={() => void runMediaAudit()} className="rounded-full border border-champagne/40 px-5 py-3 text-sm font-bold text-champagne disabled:opacity-50">{busy ? "در حال ممیزی فقط‌خواندنی…" : "ممیزی بایت‌به‌بایت ارجاع‌های Lookbook و CMS"}</button>}
+
+      {mediaAudit && <section className="space-y-4 rounded-xl border border-champagne/30 bg-champagne/5 p-4" aria-live="polite">
+        <div><h4 className="font-bold text-ivory">گزارش ممیزی رسانه (فقط‌خواندنی)</h4><p className="text-xs leading-6 text-mist">فایل پشتیبان در حافظه پردازش شد؛ درخواست شبکهٔ خارجی: صفر؛ نوشتن در پایگاه‌داده: خیر. هیچ URL یا محتوای فایل نمایش داده نمی‌شود. وضعیت انتشار از رابطه استنتاج نشده است.</p><p className="text-xs text-mist">پویش فایل منبع: {mediaAudit.sourceScan.complete ? "کامل" : "محدود"} · بایت خوانده‌شده: {formatNumber(mediaAudit.sourceScan.sourceBytesRead)} · پویش MediaAsset: {mediaAudit.assetScan.complete ? "کامل" : `محدود؛ ${mediaAudit.assetScan.reason ?? "نیازمند بررسی"}`} · رکورد بررسی‌شده: {formatNumber(mediaAudit.assetScan.assetsRead)} از {formatNumber(mediaAudit.assetScan.assetsTotalConsidered)}.</p><p className="text-sm text-ivory">کل ارجاع: {formatNumber(mediaAudit.totalReferences)} · بررسی‌شده: {formatNumber(mediaAudit.inspectedReferences)} · خارج از سقف گزارش: {formatNumber(mediaAudit.omittedReferences)}</p></div>
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{Object.entries(mediaAudit.counts.byStatus).map(([status, count]) => <div key={status} className="rounded-lg bg-ink-3 p-2 text-xs text-mist"><span>{MEDIA_AUDIT_LABELS[status as MediaAuditStatus]}</span><strong className="ms-2 text-ivory">{formatNumber(count)}</strong></div>)}</div>
+        <div className="max-h-[32rem] space-y-2 overflow-auto">{mediaAudit.details.map((item, index) => <details key={`${item.collection}-${item.recordId}-${item.field}-${index}`} className="rounded-lg border border-white/10 bg-ink-3 p-3 text-xs text-mist"><summary className="cursor-pointer text-ivory">{item.collection} · {item.recordId} · {item.field} · {MEDIA_AUDIT_LABELS[item.status]}</summary><div className="mt-2 space-y-1 break-all font-mono" dir="ltr"><p>Database record: {item.databaseRecordId ?? "missing / unresolved"}</p><p>Source: {item.sourceFile.status}{item.sourceFile.sha256 ? ` · sha256 ${item.sourceFile.sha256} · ${item.sourceFile.byteSize} bytes · ${item.sourceFile.mimeType}` : ""}</p><p>FK: {item.currentForeignKey ?? "NULL"} · MediaUsage: {item.mediaUsage.count} · conflict {item.mediaUsage.conflict ? "yes" : "no"} {item.mediaUsage.mediaIds.length ? `(${item.mediaUsage.mediaIds.join(", ")})` : ""}</p>{item.exactCandidateIds.length > 0 && <p>Exact candidates: {item.exactCandidateIds.join(", ")}</p>}{item.mediaAssets.map((asset) => <p key={asset.id} className="border-t border-white/10 pt-1">MediaAsset {asset.id} · bytes {asset.storedBytesStatus} · actual {asset.actualSha256 ?? "—"} / {asset.actualByteSize ?? "—"} / {asset.actualMimeType ?? "—"} · recorded {asset.recordedSha256} / {asset.recordedByteSize} / {asset.recordedMimeType} · visibility {asset.visibilityEvidence}</p>)}</div></details>)}</div>
+      </section>}
 
       {report && (
         <div className="space-y-5 border-t border-white/10 pt-5" aria-live="polite">

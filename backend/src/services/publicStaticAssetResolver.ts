@@ -94,6 +94,8 @@ export class PublicStaticAssetResolver {
         chunks.push(chunk.subarray(0, bytesRead));
       }
       const bytes = Buffer.concat(chunks, total);
+      const finalStat = await handle.stat();
+      if (finalStat.dev !== stat.dev || finalStat.ino !== stat.ino || finalStat.size !== stat.size || total !== finalStat.size || finalStat.mtimeMs !== stat.mtimeMs || finalStat.ctimeMs !== stat.ctimeMs) return null;
       if (!bytes.length) return null;
       const mimeType = sniffMimeType(bytes);
       if (!mimeType) return null;

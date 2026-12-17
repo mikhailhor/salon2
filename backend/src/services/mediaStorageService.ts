@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { ApiError } from "../domain/errors.js";
 
@@ -57,6 +58,32 @@ export class LocalMediaStorageService {
   }
 
   get(storageKey: string) { return readFile(this.objectPath(storageKey)); }
+
+  /** Bounded, read-only object read for audits; never loads arbitrarily large/corrupt stored objects. */
+  async getForAudit(storageKey: string): Promise<Buffer> {
+    let handle;
+    try {
+      handle = await open(this.objectPath(storageKey), fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      const before = await handle.stat();
+      if (!before.isFile() || before.size < 0) throw new ApiError(404, "MEDIA_NOT_FOUND", "فایل یافت نشد.");
+      if (before.size > MAX_MEDIA_BYTES) throw new ApiError(413, "MEDIA_AUDIT_READ_LIMIT", "Stored media exceeds the bounded audit read limit.");
+      const chunks: Buffer[] = [];
+      let total = 0, position = 0;
+      while (total <= MAX_MEDIA_BYTES) {
+        const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, MAX_MEDIA_BYTES + 1 - total));
+        const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+        if (!bytesRead) break;
+        total += bytesRead; position += bytesRead;
+        if (total > MAX_MEDIA_BYTES) throw new ApiError(413, "MEDIA_AUDIT_READ_LIMIT", "Stored media exceeds the bounded audit read limit.");
+        chunks.push(chunk.subarray(0, bytesRead));
+      }
+      const after = await handle.stat();
+      if (!after.isFile() || before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || total !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) {
+        throw new ApiError(409, "MEDIA_AUDIT_FILE_CHANGED", "Stored media changed during audit.");
+      }
+      return Buffer.concat(chunks, total);
+    } finally { await handle?.close().catch(() => undefined); }
+  }
 
   private playbackObjectPath(storageKey: string) {
     this.objectPath(storageKey); // Reuse the strict UUID/path validation for the source key.

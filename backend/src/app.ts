@@ -15,6 +15,7 @@ import { PersistentDataService } from "./services/persistentDataService.js";
 import { MAX_MEDIA_BYTES } from "./services/mediaStorageService.js";
 import { parseByteRangeHeader } from "./services/mediaByteRange.js";
 import { BROWSER_BACKUP_MAX_BYTES, BrowserBackupPreviewService, PreviewInputError } from "./services/browserBackupPreviewService.js";
+import { BrowserBackupMediaAuditService } from "./services/browserBackupMediaAuditService.js";
 import { BrowserBackupImportService } from "./services/browserBackupImportService.js";
 import { BrowserBackupMediaRecoveryService } from "./services/browserBackupMediaRecoveryService.js";
 import { validateTrustedProxyCidrs } from "./trustedProxyConfig.js";
@@ -177,6 +178,7 @@ export function buildApp(service: SalonService, options: {
   customerAuth?: CustomerAuthService;
   persistentData?: PersistentDataService;
   browserBackupPreview?: BrowserBackupPreviewService;
+  browserBackupMediaAudit?: BrowserBackupMediaAuditService;
   browserBackupImporter?: BrowserBackupImportService;
   browserBackupMediaRecovery?: BrowserBackupMediaRecoveryService;
   allowedCustomerOrigins?: string[];
@@ -420,6 +422,38 @@ export function buildApp(service: SalonService, options: {
           }
           // Database errors can contain SQL parameters. Do not log or return them.
           return reply.status(503).send({ error: { code: "PREVIEW_UNAVAILABLE", message: "A safe preview is temporarily unavailable. No data was changed." } });
+        }
+      });
+    }
+
+    if (options.browserBackupMediaAudit) {
+      app.post("/api/admin/media-reference-audit", {
+        bodyLimit: BROWSER_BACKUP_MAX_BYTES,
+        preHandler: requireCsrf,
+        errorHandler: (error, _request, reply) => {
+          reply.header("Cache-Control", "no-store");
+          const status = Number((error as { statusCode?: number }).statusCode);
+          if (status === 413) return reply.status(413).send({ error: { code: "AUDIT_TOO_LARGE", message: "The selected backup exceeds the audit size limit." } });
+          return reply.status(400).send({ error: { code: "INVALID_AUDIT_REQUEST", message: "The selected backup must be sent as JSON." } });
+        },
+      }, async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        const contentType = request.headers["content-type"];
+        if (typeof contentType !== "string" || !/^application\/json(?:\s*;|$)/i.test(contentType)) {
+          return reply.status(415).send({ error: { code: "JSON_REQUIRED", message: "Send the selected backup as JSON." } });
+        }
+        let bodyBytes = 0;
+        try { bodyBytes = Buffer.byteLength(JSON.stringify(request.body), "utf8"); } catch { return reply.status(400).send({ error: { code: "INVALID_BACKUP_JSON", message: "The selected backup is invalid JSON." } }); }
+        if (bodyBytes > BROWSER_BACKUP_MAX_BYTES) return reply.status(413).send({ error: { code: "AUDIT_TOO_LARGE", message: "The selected backup exceeds the audit size limit." } });
+        try {
+          return reply.send({ data: await options.browserBackupMediaAudit!.audit(request.body) });
+        } catch (error) {
+          if (error instanceof PreviewInputError) {
+            const status = error.code === "BACKUP_TOO_LARGE" ? 413 : 400;
+            return reply.status(status).send({ error: { code: error.code, message: "The selected backup is invalid or its integrity could not be verified." } });
+          }
+          // Never return DB/storage errors or log the request body.
+          return reply.status(503).send({ error: { code: "MEDIA_AUDIT_UNAVAILABLE", message: "A safe media audit is temporarily unavailable. No data was changed." } });
         }
       });
     }
