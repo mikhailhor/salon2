@@ -6,7 +6,7 @@ const MAX_BACKUP_BYTES = 8 * 1024 * 1024;
 const ENTITY_LABELS: Record<string, string> = {
   categories: "دسته‌بندی‌ها", specialists: "متخصصان", bookings: "رزروها", customers: "مشتریان",
   history: "سوابق خدمات", lookbook: "Lookbook", media: "رسانه‌ها", sections: "بخش‌های CMS",
-  settings: "تنظیمات سایت", hero: "Hero سایت", notifications: "اعلان‌ها", audit: "گزارش فعالیت", services: "خدمات مستقل قدیمی",
+  settings: "تنظیمات سایت", hero: "Hero سایت", cmsSections: "بخش‌های CMS", cmsHero: "Hero سایت", notifications: "اعلان‌ها", audit: "گزارش فعالیت", services: "خدمات مستقل قدیمی",
   cmsContent: "کلید ترکیبی CMS", cleanupMarker: "نشانگر boot migration", "legacy-services": "خدمات مستقل قدیمی", "compound-cms": "کلید ترکیبی CMS",
 };
 const REVIEW_LABELS: Record<string, string> = {
@@ -73,6 +73,12 @@ type ImportPlan = { backupSha256: string; planToken: string; expiresAt: string; 
 type ImportResult = { imported: number; skipped: number; conflicting: number; unsupported: number; alreadyImported?: boolean; byEntity: Record<string, ImportCounts>; phase1NoopAttestation?: { status: "no-op-attested"; attestedAt: string; expiresAt: string; attestedBy: string; planFingerprint: string }; verification?: { status: "verified" | "pending" | "not-applicable"; checksPassed: number; checksTotal: number; failedCheckGroups: string[]; verifiedAt: string | null } };
 type MediaAuditStatus = "exact-match-already-linked" | "exact-match-safe-link-candidate" | "source-file-missing" | "asset-record-missing" | "stored-bytes-missing" | "hash-mismatch" | "metadata-mismatch" | "multiple-exact-candidates" | "existing-relation-conflict" | "external-url-not-verified" | "visibility-unknown" | "manual-review-required";
 type MediaAuditReport = { readOnly: true; externalNetworkRequestsMade: 0; databaseWritesPerformed: false; sourceBackupStored: false; sourceScan: { complete: boolean; sourceBytesRead: number }; assetScan: { complete: boolean; assetsRead: number; assetsTotalConsidered: number; reason: string | null }; totalReferences: number; inspectedReferences: number; omittedReferences: number; counts: { total: number; byStatus: Record<MediaAuditStatus, number> }; details: Array<{ collection: string; field: string; recordId: string; databaseRecordId: string | null; sourceFile: { status: string; sha256?: string; byteSize?: number; mimeType?: string }; mediaAssets: Array<{ id: string; recordedSha256: string; recordedByteSize: number; recordedMimeType: string; storedBytesStatus: string; actualSha256: string | null; actualByteSize: number | null; actualMimeType: string | null; visibilityEvidence: string }>; currentForeignKey: string | null; mediaUsage: { count: number; conflict: boolean; mediaIds: string[] }; status: MediaAuditStatus; exactCandidateIds: string[] }> };
+type CompletionStatus = "source-has-value-db-empty" | "both-have-same-value" | "both-have-different-values" | "source-empty" | "unsupported-or-ambiguous" | "sensitive-field-excluded";
+type CompletionPlan = { policyVersion: string; backupSha256Prefix: string; planFingerprint: string; planToken: string; expiresAt: string; totalReviewedFields: number; candidateFieldCount: number; sourceRecords: number; statusCounts: Record<CompletionStatus, number>; details: Array<{ recordRef: string; collection: string; field: string; status: CompletionStatus; reasonCode: string }>; detailsOmitted: number; noRecordsCreated: true; noRecordsDeleted: true; existingValuesOverwritten: false; sensitiveFieldsExcluded: true; managerConfirmation: string | null };
+type CompletionResult = { updated: number; alreadyApplied: true; appliedAt: string };
+const COMPLETION_LABELS: Record<CompletionStatus, string> = {
+  "source-has-value-db-empty": "منبع معتبر؛ فیلد دیتابیس خالی (نامزد تکمیل)", "both-have-same-value": "مقدارها یکسان", "both-have-different-values": "متفاوت؛ مقدار دیتابیس حفظ می‌شود", "source-empty": "منبع خالی", "unsupported-or-ambiguous": "نامطمئن/پشتیبانی‌نشده", "sensitive-field-excluded": "حساس یا محافظت‌شده؛ انتقال ممنوع",
+};
 const MEDIA_AUDIT_LABELS: Record<MediaAuditStatus, string> = {
   "exact-match-already-linked": "تطبیق دقیق؛ از قبل متصل", "exact-match-safe-link-candidate": "نامزد اتصال دقیق (بدون اعمال)",
   "source-file-missing": "فایل منبع یافت نشد", "asset-record-missing": "MediaAsset متناظر یافت نشد", "stored-bytes-missing": "بایت‌های ذخیره‌شده در دسترس نیست", "hash-mismatch": "هش بایت‌ها متفاوت است", "metadata-mismatch": "فراداده با بایت‌ها/منبع سازگار نیست", "multiple-exact-candidates": "چند دارایی با تطبیق دقیق", "existing-relation-conflict": "تعارض رابطهٔ موجود", "external-url-not-verified": "نشانی خارجی بررسی نشد", "visibility-unknown": "وضعیت انتشار نامعلوم", "manual-review-required": "نیازمند بررسی دستی",
@@ -92,12 +98,16 @@ export default function BrowserMigrationPreview() {
   const [acceptConflicts, setAcceptConflicts] = useState(false);
   const [acceptUnsupported, setAcceptUnsupported] = useState(false);
   const [mediaAudit, setMediaAudit] = useState<MediaAuditReport | null>(null);
+  const [completionPlan, setCompletionPlan] = useState<CompletionPlan | null>(null);
+  const [completionResult, setCompletionResult] = useState<CompletionResult | null>(null);
+  const [completionConfirmation, setCompletionConfirmation] = useState("");
 
   const runPreview = async () => {
     const file = selectedFile;
     setError(null);
     setReport(null);
     setMediaAudit(null);
+    setCompletionPlan(null); setCompletionResult(null); setCompletionConfirmation("");
     setImportPlan(null);
     setImportResult(null);
     setConfirmation(""); setAttestationConfirmation(""); setAcceptConflicts(false); setAcceptUnsupported(false);
@@ -144,6 +154,31 @@ export default function BrowserMigrationPreview() {
       setMediaAudit(response);
     } catch {
       setError("ممیزی رسانه انجام نشد یا نشست مدیر معتبر نیست. گزارش فقط‌خواندنی بود و هیچ تغییری اعمال نشد.");
+    } finally { setBusy(false); }
+  };
+
+  const createCompletionPlan = async () => {
+    if (!backup) return;
+    setError(null); setCompletionPlan(null); setCompletionResult(null); setCompletionConfirmation(""); setBusy(true);
+    try {
+      const plan = await adminAuthRequest<CompletionPlan>("/api/admin/field-completion/plan", { method: "POST", body: JSON.stringify({ backup }) });
+      setCompletionPlan(plan);
+    } catch {
+      setError("طرح تکمیل امن ساخته نشد یا نشست مدیر معتبر نیست؛ هیچ تغییری اعمال نشده است.");
+    } finally { setBusy(false); }
+  };
+
+  const applyCompletionPlan = async () => {
+    if (!backup || !completionPlan || completionPlan.candidateFieldCount < 1 || !completionPlan.planToken || !completionPlan.managerConfirmation) return;
+    if (completionConfirmation.trim() !== completionPlan.managerConfirmation) { setError("عبارت تأیید با طرح مطابقت ندارد؛ هیچ تغییری اعمال نشده است."); return; }
+    if (!window.confirm(`فقط ${completionPlan.candidateFieldCount} فیلد خالیِ تأییدشده تکمیل می‌شود. رکورد موجود بازنویسی/حذف یا دوباره ایجاد نمی‌شود؛ مشتری، رزرو، پرداخت و رسانه تغییر نمی‌کنند. ادامه می‌دهید؟`)) return;
+    setError(null); setBusy(true);
+    try {
+      const result = await adminAuthRequest<CompletionResult>("/api/admin/field-completion/commit", { method: "POST", body: JSON.stringify({ backup, planToken: completionPlan.planToken, confirmation: completionConfirmation.trim() }) });
+      setCompletionResult(result);
+      setCompletionPlan(null); setCompletionConfirmation("");
+    } catch {
+      setError("اعمال طرح کامل نشد. تراکنش به‌صورت یکپارچه rollback شده یا طرح نیازمند بازسازی است؛ وضعیت داده‌ها را با طرح تازه بررسی کنید.");
     } finally { setBusy(false); }
   };
 
@@ -224,7 +259,7 @@ export default function BrowserMigrationPreview() {
           type="file"
           accept=".json,application/json"
           disabled={busy}
-          onChange={(event) => { setError(null); setReport(null); setMediaAudit(null); setBackup(null); setImportPlan(null); setImportResult(null); setConfirmation(""); setAttestationConfirmation(""); setAcceptConflicts(false); setAcceptUnsupported(false); setSelectedFile(event.target.files?.[0] ?? null); }}
+          onChange={(event) => { setError(null); setReport(null); setMediaAudit(null); setCompletionPlan(null); setCompletionResult(null); setCompletionConfirmation(""); setBackup(null); setImportPlan(null); setImportResult(null); setConfirmation(""); setAttestationConfirmation(""); setAcceptConflicts(false); setAcceptUnsupported(false); setSelectedFile(event.target.files?.[0] ?? null); }}
           className="block w-full rounded-xl border border-white/10 bg-ink-3 p-3 text-sm text-mist file:me-3 file:rounded-full file:border-0 file:bg-champagne file:px-4 file:py-2 file:font-bold file:text-ink"
         />
         <p className="text-xs leading-6 text-mist">قالب مورد انتظار: <span dir="ltr">salon2-browser-data-backup</span>، نسخهٔ ۱؛ حداکثر اندازه ۸ مگابایت.</p>
@@ -236,8 +271,8 @@ export default function BrowserMigrationPreview() {
       </button>
 
       <ul className="list-inside list-disc space-y-1 text-xs leading-6 text-mist">
-        <li>این درخواست فقط queryهای خواندنی PostgreSQL اجرا می‌کند و هیچ ردیفی را درج، به‌روزرسانی، حذف یا جایگزین نمی‌کند.</li>
-        <li>هیچ عملیات Import، Commit یا انتقال واقعی در این مرحله وجود ندارد؛ منبع خالی هرگز دستور حذف محسوب نمی‌شود.</li>
+        <li>درخواست Preview و ممیزی رسانه فقط query خواندنی PostgreSQL اجرا می‌کنند و هیچ ردیفی را درج، به‌روزرسانی، حذف یا جایگزین نمی‌کند؛ تکمیل فیلدها مسیر Plan/Apply جداگانه و محدود دارد.</li>
+        <li>هیچ Import یا Apply خودکاری انجام نمی‌شود؛ تکمیل فقط پس از Plan مستقل و تأیید صریح مدیر ممکن است و منبع خالی هرگز دستور حذف محسوب نمی‌شود.</li>
         <li>گزارش مقایسه‌ای و اطلاعات ارسالی cache نمی‌شوند؛ پشتیبان نباید به هیچ سرویس ثالثی ارسال شود.</li>
       </ul>
 
@@ -247,6 +282,16 @@ export default function BrowserMigrationPreview() {
         <div><h4 className="font-bold text-ivory">گزارش ممیزی رسانه (فقط‌خواندنی)</h4><p className="text-xs leading-6 text-mist">فایل پشتیبان در حافظه پردازش شد؛ درخواست شبکهٔ خارجی: صفر؛ نوشتن در پایگاه‌داده: خیر. هیچ URL یا محتوای فایل نمایش داده نمی‌شود. وضعیت انتشار از رابطه استنتاج نشده است.</p><p className="text-xs text-mist">پویش فایل منبع: {mediaAudit.sourceScan.complete ? "کامل" : "محدود"} · بایت خوانده‌شده: {formatNumber(mediaAudit.sourceScan.sourceBytesRead)} · پویش MediaAsset: {mediaAudit.assetScan.complete ? "کامل" : `محدود؛ ${mediaAudit.assetScan.reason ?? "نیازمند بررسی"}`} · رکورد بررسی‌شده: {formatNumber(mediaAudit.assetScan.assetsRead)} از {formatNumber(mediaAudit.assetScan.assetsTotalConsidered)}.</p><p className="text-sm text-ivory">کل ارجاع: {formatNumber(mediaAudit.totalReferences)} · بررسی‌شده: {formatNumber(mediaAudit.inspectedReferences)} · خارج از سقف گزارش: {formatNumber(mediaAudit.omittedReferences)}</p></div>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{Object.entries(mediaAudit.counts.byStatus).map(([status, count]) => <div key={status} className="rounded-lg bg-ink-3 p-2 text-xs text-mist"><span>{MEDIA_AUDIT_LABELS[status as MediaAuditStatus]}</span><strong className="ms-2 text-ivory">{formatNumber(count)}</strong></div>)}</div>
         <div className="max-h-[32rem] space-y-2 overflow-auto">{mediaAudit.details.map((item, index) => <details key={`${item.collection}-${item.recordId}-${item.field}-${index}`} className="rounded-lg border border-white/10 bg-ink-3 p-3 text-xs text-mist"><summary className="cursor-pointer text-ivory">{item.collection} · {item.recordId} · {item.field} · {MEDIA_AUDIT_LABELS[item.status]}</summary><div className="mt-2 space-y-1 break-all font-mono" dir="ltr"><p>Database record: {item.databaseRecordId ?? "missing / unresolved"}</p><p>Source: {item.sourceFile.status}{item.sourceFile.sha256 ? ` · sha256 ${item.sourceFile.sha256} · ${item.sourceFile.byteSize} bytes · ${item.sourceFile.mimeType}` : ""}</p><p>FK: {item.currentForeignKey ?? "NULL"} · MediaUsage: {item.mediaUsage.count} · conflict {item.mediaUsage.conflict ? "yes" : "no"} {item.mediaUsage.mediaIds.length ? `(${item.mediaUsage.mediaIds.join(", ")})` : ""}</p>{item.exactCandidateIds.length > 0 && <p>Exact candidates: {item.exactCandidateIds.join(", ")}</p>}{item.mediaAssets.map((asset) => <p key={asset.id} className="border-t border-white/10 pt-1">MediaAsset {asset.id} · bytes {asset.storedBytesStatus} · actual {asset.actualSha256 ?? "—"} / {asset.actualByteSize ?? "—"} / {asset.actualMimeType ?? "—"} · recorded {asset.recordedSha256} / {asset.recordedByteSize} / {asset.recordedMimeType} · visibility {asset.visibilityEvidence}</p>)}</div></details>)}</div>
+      </section>}
+
+      {report && <button type="button" disabled={busy || !backup} onClick={() => void createCompletionPlan()} className="rounded-full border border-emerald-300/40 px-5 py-3 text-sm font-bold text-emerald-100 disabled:opacity-50">{busy ? "در حال مقایسهٔ فیلدها…" : "ساخت Dry-run مستقل تکمیل فیلدهای خالی"}</button>}
+      {completionResult && <div role="status" className="rounded-xl border border-emerald-300/30 bg-emerald-300/5 p-4 text-sm text-emerald-100">Apply تأییدشده تکمیل شد: {formatNumber(completionResult.updated)} فیلد؛ زمان: {new Date(completionResult.appliedAt).toLocaleString("fa-IR")}.</div>}
+      {completionPlan && <section className="space-y-4 rounded-xl border border-emerald-300/30 bg-emerald-300/5 p-4" aria-live="polite">
+        <div><h4 className="font-bold text-ivory">طرح مستقل تکمیل فیلدهای خالی (Dry-run)</h4><p className="text-xs leading-6 text-mist">هیچ مقدار منبع یا مقدار شخصی نمایش داده نمی‌شود؛ فقط ارجاع بی‌نام، مجموعه، فیلد، وضعیت و دلیل فنی نشان داده می‌شوند. مشتریان، رمزها، role، تلفن/ایمیل، تاریخ ایجاد، وضعیت انتشار و فیلدهای رسانه از طرح Apply خارج‌اند. هیچ رکورد تازه‌ای ساخته یا حذف نمی‌شود.</p><p className="text-sm text-ivory">رکوردهای منبع: {formatNumber(completionPlan.sourceRecords)} · فیلدهای مقایسه‌شده: {formatNumber(completionPlan.totalReviewedFields)} · نامزدهای خالی معتبر: {formatNumber(completionPlan.candidateFieldCount)} · اثر در Apply: فقط فیلدهای نامزد.</p></div>
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{Object.entries(completionPlan.statusCounts).map(([status, count]) => <div key={status} className="rounded-lg bg-ink-3 p-2 text-xs text-mist"><span>{COMPLETION_LABELS[status as CompletionStatus]}</span><strong className="ms-2 text-ivory">{formatNumber(count)}</strong></div>)}</div>
+        <div className="max-h-80 space-y-2 overflow-auto">{completionPlan.details.map((item, index) => <div key={`${item.recordRef}-${item.field}-${index}`} className="grid gap-1 rounded-lg border border-white/10 bg-ink-3 p-2 text-xs text-mist sm:grid-cols-[7rem_8rem_minmax(6rem,1fr)_minmax(12rem,2fr)]"><span dir="ltr">{item.recordRef}</span><span>{ENTITY_LABELS[item.collection] ?? item.collection}</span><span dir="ltr">{item.field}</span><span>{COMPLETION_LABELS[item.status]} <code dir="ltr" className="ms-1 text-[10px]">{item.reasonCode}</code></span></div>)}</div>
+        {completionPlan.detailsOmitted > 0 && <p className="text-xs text-amber-200">فیلدهای خارج از سقف نمایش: {formatNumber(completionPlan.detailsOmitted)}.</p>}
+        {completionPlan.candidateFieldCount === 0 ? <p className="rounded-lg bg-ink-3 p-3 text-sm leading-6 text-ivory">هیچ نامزد امنی برای پرکردن فیلد خالی پیدا نشد؛ Apply لازم نیست. اختلاف‌ها، فیلدهای حساس و موارد نامطمئن همچنان جداگانه گزارش شده‌اند و مقدارهای فعلی دیتابیس حفظ می‌شوند.</p> : <div className="space-y-3 rounded-lg border border-amber-300/30 bg-amber-300/5 p-3"><p className="text-sm text-amber-100">Apply هنوز انجام نشده است. طرح تا {new Date(completionPlan.expiresAt).toLocaleString("fa-IR")} معتبر است. بررسی کنید نامزدها درست باشند؛ هیچ مقدار فعلی غیرخالی بازنویسی نمی‌شود.</p><label className="block text-sm text-ivory">برای Apply تأییدشده، این عبارت را دقیقاً وارد کنید: <code dir="ltr" className="mx-1 rounded bg-ink px-2 py-1">{completionPlan.managerConfirmation}</code><input value={completionConfirmation} onChange={(event) => setCompletionConfirmation(event.target.value)} dir="ltr" autoComplete="off" className="mt-2 w-full rounded-lg border border-white/10 bg-ink-3 p-3 font-mono text-sm text-ivory" /></label><button type="button" disabled={busy || completionConfirmation.trim() !== completionPlan.managerConfirmation} onClick={() => void applyCompletionPlan()} className="rounded-full border border-amber-200/50 px-5 py-3 text-sm font-bold text-amber-100 disabled:opacity-50">Apply تکمیل فیلدهای خالی (نیازمند تأیید مدیر)</button></div>}
       </section>}
 
       {report && (

@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance, type FastifyLoggerOptions } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyLoggerOptions, type FastifyReply } from "fastify";
 import { ApiError } from "./domain/errors.js";
 import type { CreateBookingCommand } from "./domain/models.js";
 import { SalonService } from "./services/salonService.js";
@@ -16,6 +16,7 @@ import { MAX_MEDIA_BYTES } from "./services/mediaStorageService.js";
 import { parseByteRangeHeader } from "./services/mediaByteRange.js";
 import { BROWSER_BACKUP_MAX_BYTES, BrowserBackupPreviewService, PreviewInputError } from "./services/browserBackupPreviewService.js";
 import { BrowserBackupMediaAuditService } from "./services/browserBackupMediaAuditService.js";
+import { BrowserBackupFieldCompletionService } from "./services/browserBackupFieldCompletionService.js";
 import { BrowserBackupImportService } from "./services/browserBackupImportService.js";
 import { BrowserBackupMediaRecoveryService } from "./services/browserBackupMediaRecoveryService.js";
 import { validateTrustedProxyCidrs } from "./trustedProxyConfig.js";
@@ -179,6 +180,7 @@ export function buildApp(service: SalonService, options: {
   persistentData?: PersistentDataService;
   browserBackupPreview?: BrowserBackupPreviewService;
   browserBackupMediaAudit?: BrowserBackupMediaAuditService;
+  browserBackupFieldCompletion?: BrowserBackupFieldCompletionService;
   browserBackupImporter?: BrowserBackupImportService;
   browserBackupMediaRecovery?: BrowserBackupMediaRecoveryService;
   allowedCustomerOrigins?: string[];
@@ -423,6 +425,50 @@ export function buildApp(service: SalonService, options: {
           // Database errors can contain SQL parameters. Do not log or return them.
           return reply.status(503).send({ error: { code: "PREVIEW_UNAVAILABLE", message: "A safe preview is temporarily unavailable. No data was changed." } });
         }
+      });
+    }
+
+    if (options.browserBackupFieldCompletion) {
+      const fieldCompletionBodyLimit = BROWSER_BACKUP_MAX_BYTES + 16_384;
+      const handleCompletionError = (error: unknown, reply: FastifyReply) => {
+        reply.header("Cache-Control", "no-store");
+        if (error instanceof PreviewInputError) return reply.status(error.code === "BACKUP_TOO_LARGE" ? 413 : 400).send({ error: { code: error.code, message: "The selected backup is invalid or its integrity could not be verified." } });
+        if (error instanceof ApiError) return reply.status(error.statusCode).send({ error: { code: error.code, message: error.message } });
+        return reply.status(503).send({ error: { code: "FIELD_COMPLETION_UNAVAILABLE", message: "The field completion operation did not complete. No partial change was committed." } });
+      };
+      app.post("/api/admin/field-completion/plan", {
+        bodyLimit: fieldCompletionBodyLimit, preHandler: requireCsrf,
+        errorHandler: (error, _request, reply) => {
+          reply.header("Cache-Control", "no-store");
+          const status = Number((error as { statusCode?: number }).statusCode);
+          return reply.status(status === 413 ? 413 : 400).send({ error: { code: status === 413 ? "COMPLETION_PLAN_TOO_LARGE" : "INVALID_COMPLETION_PLAN_REQUEST", message: "Send the selected Salon2 backup as JSON." } });
+        },
+      }, async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        const contentType = request.headers["content-type"];
+        if (typeof contentType !== "string" || !/^application\/json(?:\s*;|$)/i.test(contentType)) return reply.status(415).send({ error: { code: "JSON_REQUIRED", message: "Send the selected backup as JSON." } });
+        try {
+          const body = request.body as { backup?: unknown };
+          if (!body || typeof body !== "object" || !("backup" in body)) return reply.status(400).send({ error: { code: "INVALID_COMPLETION_PLAN_REQUEST", message: "The selected backup payload is missing." } });
+          return reply.send({ data: await options.browserBackupFieldCompletion!.createPlan(body.backup, request.admin!.id) });
+        } catch (error) { return handleCompletionError(error, reply); }
+      });
+      app.post("/api/admin/field-completion/commit", {
+        bodyLimit: fieldCompletionBodyLimit, preHandler: requireCsrf,
+        errorHandler: (error, _request, reply) => {
+          reply.header("Cache-Control", "no-store");
+          const status = Number((error as { statusCode?: number }).statusCode);
+          return reply.status(status === 413 ? 413 : 400).send({ error: { code: status === 413 ? "COMPLETION_PLAN_TOO_LARGE" : "INVALID_COMPLETION_REQUEST", message: "The selected completion request is invalid." } });
+        },
+      }, async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        const contentType = request.headers["content-type"];
+        if (typeof contentType !== "string" || !/^application\/json(?:\s*;|$)/i.test(contentType)) return reply.status(415).send({ error: { code: "JSON_REQUIRED", message: "Send the selected backup as JSON." } });
+        try {
+          const body = request.body as { backup?: unknown; planToken?: unknown; confirmation?: unknown };
+          if (!body || typeof body !== "object" || !("backup" in body) || typeof body.planToken !== "string" || body.planToken.length > 200 || typeof body.confirmation !== "string" || body.confirmation.length > 100) return reply.status(400).send({ error: { code: "INVALID_COMPLETION_REQUEST", message: "The completion request is invalid." } });
+          return reply.send({ data: await options.browserBackupFieldCompletion!.commit(body.backup, request.admin!.id, body.planToken, body.confirmation) });
+        } catch (error) { return handleCompletionError(error, reply); }
       });
     }
 
