@@ -28,7 +28,8 @@ type CandidateSnapshot = {
 };
 type Candidate = { asset: AssetRow; lookbookIds: string[] };
 type Skipped = { reason: string };
-type Summary = { candidates: number; ready: number; succeeded: number; reused: number; skipped: number; errors: number; skipReasons: Record<string, number> };
+type ProbeFailure = { stage: "existing_derivative" | "generated_output"; reasons: string[]; metadata: CompatibleOutputDiagnostics["metadata"] };
+type Summary = { candidates: number; ready: number; succeeded: number; reused: number; skipped: number; errors: number; skipReasons: Record<string, number>; probeFailures: ProbeFailure[] };
 type ProbeInfo = {
   streams?: Array<{ codec_type?: string; codec_name?: string; profile?: string; pix_fmt?: string; bits_per_raw_sample?: string | number; width?: number; height?: number }>;
   format?: { format_name?: string; duration?: string | number };
@@ -106,14 +107,69 @@ export function selectLookbookPlaybackCandidates(snapshot: CandidateSnapshot): {
   return { candidates: [...selected.values()], skipped };
 }
 
-export function inspectCompatibleOutput(info: ProbeInfo): boolean {
+export type CompatibleOutputDiagnostics = {
+  valid: boolean;
+  reasons: string[];
+  metadata: {
+    videoCodec: string | null;
+    pixelFormat: string | null;
+    bitDepth: number | null;
+    bitDepthSource: "ffprobe" | "pixel_format" | "unknown";
+    profile: string | null;
+    width: number | null;
+    height: number | null;
+    formatNames: string[];
+    audioCodecs: string[];
+    durationSeconds: number | null;
+  };
+};
+
+/** Return only allowlisted technical metadata and stable reason codes (never paths or file/database identifiers). */
+export function diagnoseCompatibleOutput(info: ProbeInfo): CompatibleOutputDiagnostics {
   const streams = info.streams ?? [];
   const video = streams.find((stream) => stream.codec_type === "video");
   const audio = streams.filter((stream) => stream.codec_type === "audio");
-  const formats = String(info.format?.format_name ?? "").split(",");
-  const dimensionsValid = Number.isInteger(video?.width) && Number.isInteger(video?.height) && Number(video!.width) > 0 && Number(video!.height) > 0 && Number(video!.width) <= 1920 && Number(video!.height) <= 1920;
-  const bitDepth = video?.bits_per_raw_sample === undefined ? null : Number(video.bits_per_raw_sample);
-  return Boolean(video && video.codec_name === "h264" && video.pix_fmt === "yuv420p" && !(bitDepth !== null && Number.isFinite(bitDepth) && bitDepth > 8) && !/10/.test(String(video.profile ?? "")) && dimensionsValid && formats.includes("mp4") && audio.every((stream) => stream.codec_name === "aac") && Number(info.format?.duration) > 0);
+  const formatNames = String(info.format?.format_name ?? "").split(",").filter(Boolean);
+  const rawBitDepth = video?.bits_per_raw_sample === undefined ? null : Number(video.bits_per_raw_sample);
+  const reportedBitDepth = rawBitDepth !== null && Number.isInteger(rawBitDepth) && rawBitDepth > 0 ? rawBitDepth : null;
+  const inferredBitDepth = video?.pix_fmt === "yuv420p" ? 8 : null;
+  const bitDepth = reportedBitDepth ?? inferredBitDepth;
+  const bitDepthSource: CompatibleOutputDiagnostics["metadata"]["bitDepthSource"] = reportedBitDepth !== null ? "ffprobe" : inferredBitDepth !== null ? "pixel_format" : "unknown";
+  const width = Number.isInteger(video?.width) ? Number(video?.width) : null;
+  const height = Number.isInteger(video?.height) ? Number(video?.height) : null;
+  const durationValue = Number(info.format?.duration);
+  const durationSeconds = Number.isFinite(durationValue) && durationValue > 0 ? durationValue : null;
+  const reasons: string[] = [];
+
+  if (!video || video.codec_name !== "h264") reasons.push("video_codec_not_h264");
+  if (video?.pix_fmt !== "yuv420p") reasons.push("pixel_format_not_yuv420p");
+  if (bitDepth !== 8) reasons.push("bit_depth_not_8_or_unknown");
+  if (video?.profile && /10/i.test(video.profile)) reasons.push("profile_10_bit_incompatible");
+  if (width === null || height === null || width <= 0 || height <= 0 || width > 1920 || height > 1920) reasons.push("dimensions_invalid_or_over_1920");
+  if (!formatNames.includes("mp4")) reasons.push("mp4_format_missing");
+  if (audio.some((stream) => stream.codec_name !== "aac")) reasons.push("audio_codec_not_aac");
+  if (durationSeconds === null) reasons.push("duration_invalid_or_missing");
+
+  return {
+    valid: reasons.length === 0,
+    reasons,
+    metadata: {
+      videoCodec: video?.codec_name ?? null,
+      pixelFormat: video?.pix_fmt ?? null,
+      bitDepth,
+      bitDepthSource,
+      profile: video?.profile ?? null,
+      width,
+      height,
+      formatNames,
+      audioCodecs: audio.map((stream) => stream.codec_name ?? "unknown"),
+      durationSeconds,
+    },
+  };
+}
+
+export function inspectCompatibleOutput(info: ProbeInfo): boolean {
+  return diagnoseCompatibleOutput(info).valid;
 }
 
 export function hasFastStartMp4(bytes: Buffer): boolean {
@@ -169,7 +225,7 @@ function defaultTools(): MediaTools {
 
 export async function processLookbookPlaybackCandidates(options: RunOptions): Promise<Summary> {
   const selection = selectLookbookPlaybackCandidates(options.snapshot);
-  const summary: Summary = { candidates: options.snapshot.videoLookbooks.length, ready: 0, succeeded: 0, reused: 0, skipped: selection.skipped.length, errors: 0, skipReasons: {} };
+  const summary: Summary = { candidates: options.snapshot.videoLookbooks.length, ready: 0, succeeded: 0, reused: 0, skipped: selection.skipped.length, errors: 0, skipReasons: {}, probeFailures: [] };
   for (const item of selection.skipped) bump(summary.skipReasons, item.reason);
   for (const candidate of selection.candidates) {
     const { asset } = candidate;
@@ -211,10 +267,14 @@ export async function processLookbookPlaybackCandidates(options: RunOptions): Pr
         }
         const existingPath = join(workspace, "existing.mp4");
         await writeFile(existingPath, existing, { flag: "wx", mode: 0o600 });
-        let validExisting = false;
-        try { validExisting = inspectCompatibleOutput(options.tools.probe(existingPath)); } catch { /* Corrupt/unsupported derivatives are never replaced. */ }
-        if (validExisting) { summary.reused++; options.onStatus?.("reused"); }
-        else { summary.skipped++; bump(summary.skipReasons, "existing_derivative_requires_manual_review"); options.onStatus?.("skipped", "existing_derivative_requires_manual_review"); }
+        let existingDiagnostics: CompatibleOutputDiagnostics | null = null;
+        try { existingDiagnostics = diagnoseCompatibleOutput(options.tools.probe(existingPath)); } catch { /* Corrupt/unsupported derivatives are never replaced. */ }
+        if (existingDiagnostics?.valid) { summary.reused++; options.onStatus?.("reused"); }
+        else {
+          summary.skipped++; bump(summary.skipReasons, "existing_derivative_requires_manual_review");
+          if (existingDiagnostics) summary.probeFailures.push({ stage: "existing_derivative", reasons: existingDiagnostics.reasons, metadata: existingDiagnostics.metadata });
+          options.onStatus?.("skipped", "existing_derivative_requires_manual_review");
+        }
         continue;
       }
 
@@ -234,9 +294,14 @@ export async function processLookbookPlaybackCandidates(options: RunOptions): Pr
       if (!verifyMediaSignature(derivative, "video/mp4") || !hasFastStartMp4(derivative)) {
         summary.errors++; options.onStatus?.("error", "derivative_signature_invalid"); continue;
       }
-      let validOutput = false;
-      try { validOutput = inspectCompatibleOutput(options.tools.probe(outputPath)); } catch { /* Report as invalid output below. */ }
-      if (!validOutput) { summary.errors++; options.onStatus?.("error", "derivative_probe_invalid"); continue; }
+      let outputDiagnostics: CompatibleOutputDiagnostics | null = null;
+      try { outputDiagnostics = diagnoseCompatibleOutput(options.tools.probe(outputPath)); } catch { /* Report as invalid output below without leaking low-level diagnostics. */ }
+      if (!outputDiagnostics?.valid) {
+        summary.errors++;
+        if (outputDiagnostics) summary.probeFailures.push({ stage: "generated_output", reasons: outputDiagnostics.reasons, metadata: outputDiagnostics.metadata });
+        else summary.probeFailures.push({ stage: "generated_output", reasons: ["ffprobe_failed_or_invalid_json"], metadata: { videoCodec: null, pixelFormat: null, bitDepth: null, bitDepthSource: "unknown", profile: null, width: null, height: null, formatNames: [], audioCodecs: [], durationSeconds: null } });
+        options.onStatus?.("error", "derivative_probe_invalid"); continue;
+      }
       try {
         await options.storage.putPlayback(asset.storageKey, derivative);
         summary.succeeded++; options.onStatus?.("created");
