@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { MAX_MEDIA_BYTES } from "../src/services/mediaStorageService.js";
 import {
   assertTargetDatabase,
+  diagnoseCompatibleOutput,
   hasFastStartMp4,
   inspectCompatibleOutput,
   processLookbookPlaybackCandidates,
@@ -191,11 +192,58 @@ test("create-if-absent conflict preserves the concurrently written derivative", 
   assert.equal(storage.writes.length, 0);
 });
 
-test("derivative validation requires compatible H.264 metadata, AAC audio, dimensions, MP4, and faststart", () => {
-  assert.equal(inspectCompatibleOutput(compatibleInfo), true);
+test("derivative validation returns a safe technical report for a valid H.264 8-bit MP4", () => {
+  const report = diagnoseCompatibleOutput(compatibleInfo);
+  assert.equal(report.valid, true);
+  assert.deepEqual(report.reasons, []);
+  assert.deepEqual(report.metadata, {
+    videoCodec: "h264", pixelFormat: "yuv420p", bitDepth: 8, bitDepthSource: "ffprobe", profile: "High",
+    width: 1920, height: 1080, formatNames: ["mov", "mp4", "m4a", "3gp", "3g2", "mj2"],
+    audioCodecs: ["aac"], durationSeconds: 3.5,
+  });
   assert.equal(hasFastStartMp4(fakeMp4()), true);
   assert.equal(hasFastStartMp4(fakeMp4(false)), false);
-  assert.equal(inspectCompatibleOutput({ ...compatibleInfo, streams: [{ ...compatibleInfo.streams[0], pix_fmt: "yuv420p10le" }] }), false);
-  assert.equal(inspectCompatibleOutput({ ...compatibleInfo, streams: [{ ...compatibleInfo.streams[0], width: 2048 }] }), false);
-  assert.equal(inspectCompatibleOutput({ ...compatibleInfo, streams: [...compatibleInfo.streams.slice(0, 1), { codec_type: "audio", codec_name: "opus" }] }), false);
+});
+
+test("derivative diagnostics identify each compatibility predicate without leaking file identifiers", () => {
+  const video = compatibleInfo.streams[0];
+  const cases: Array<[string, any]> = [
+    ["video_codec_not_h264", { ...compatibleInfo, streams: [{ ...video, codec_name: "hevc" }] }],
+    ["pixel_format_not_yuv420p", { ...compatibleInfo, streams: [{ ...video, pix_fmt: "yuv420p10le" }] }],
+    ["bit_depth_not_8_or_unknown", { ...compatibleInfo, streams: [{ ...video, bits_per_raw_sample: "10" }] }],
+    ["profile_10_bit_incompatible", { ...compatibleInfo, streams: [{ ...video, profile: "High 10" }] }],
+    ["dimensions_invalid_or_over_1920", { ...compatibleInfo, streams: [{ ...video, width: 2048 }] }],
+    ["mp4_format_missing", { ...compatibleInfo, format: { ...compatibleInfo.format, format_name: "matroska,webm" } }],
+    ["audio_codec_not_aac", { ...compatibleInfo, streams: [...compatibleInfo.streams.slice(0, 1), { codec_type: "audio", codec_name: "opus" }] }],
+    ["duration_invalid_or_missing", { ...compatibleInfo, format: { ...compatibleInfo.format, duration: "N/A" } }],
+    ["video_codec_not_h264", { streams: [{ codec_type: "audio", codec_name: "aac" }], format: compatibleInfo.format }],
+  ];
+  for (const [expectedReason, info] of cases) {
+    const report = diagnoseCompatibleOutput(info);
+    assert.equal(report.valid, false);
+    assert.ok(report.reasons.includes(expectedReason), `expected ${expectedReason}; got ${report.reasons.join(",")}`);
+    assert.doesNotMatch(JSON.stringify(report), /path|filename|storageKey|sha256|url|customer|database/i);
+  }
+  const derivedBitDepth = diagnoseCompatibleOutput({ ...compatibleInfo, streams: [{ ...video, bits_per_raw_sample: undefined }] });
+  assert.equal(derivedBitDepth.metadata.bitDepth, 8);
+  assert.equal(derivedBitDepth.metadata.bitDepthSource, "pixel_format");
+  assert.equal(derivedBitDepth.valid, true, "the exact yuv420p output pixel format establishes 8-bit depth when ffprobe omits raw sample depth");
+});
+
+test("probe failure summary contains only technical metadata and validation reason codes", async () => {
+  const storage = mockStorage();
+  const invalidOutput = { ...compatibleInfo, streams: [{ ...compatibleInfo.streams[0], codec_name: "hevc", pix_fmt: "yuv420p10le", bits_per_raw_sample: "10" }, compatibleInfo.streams[1]] };
+  const tools = mockTools({ probe(path: string) { return path.endsWith("source.bin") ? sourceInfo : invalidOutput; } });
+  const result = await processLookbookPlaybackCandidates({ snapshot: snapshot(), storage, apply: true, tools });
+  assert.equal(result.errors, 1);
+  assert.equal(result.probeFailures.length, 1);
+  assert.equal(result.probeFailures[0].stage, "generated_output");
+  assert.deepEqual(result.probeFailures[0].reasons, ["video_codec_not_h264", "pixel_format_not_yuv420p", "bit_depth_not_8_or_unknown"]);
+  assert.deepEqual(result.probeFailures[0].metadata, {
+    videoCodec: "hevc", pixelFormat: "yuv420p10le", bitDepth: 10, bitDepthSource: "ffprobe", profile: "High",
+    width: 1920, height: 1080, formatNames: ["mov", "mp4", "m4a", "3gp", "3g2", "mj2"],
+    audioCodecs: ["aac"], durationSeconds: 3.5,
+  });
+  assert.doesNotMatch(JSON.stringify(result.probeFailures), /path|filename|storageKey|sha256|url|customer|database/i);
+  assert.equal(storage.writes.length, 0);
 });
