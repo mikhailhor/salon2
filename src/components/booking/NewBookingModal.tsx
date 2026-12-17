@@ -203,7 +203,7 @@ export default function NewBookingModal() {
     >
       <div className="absolute inset-0 bg-ink/85 backdrop-blur-sm" onClick={closeBooking} />
       {/* موبایل: فول‌اسکرین با اسکرول نرم، دسکتاپ: مودال مرکزی */}
-      <div className="absolute inset-0 flex flex-col overscroll-contain overflow-hidden bg-ink lg:inset-3 lg:rounded-[1.5rem] lg:border lg:border-white/10 lg:shadow-[0_24px_64px_rgba(0,0,0,0.5)] xl:inset-6">
+      <div className="absolute inset-0 flex h-[100dvh] flex-col overscroll-contain overflow-hidden bg-ink lg:inset-3 lg:h-auto lg:rounded-[1.5rem] lg:border lg:border-white/10 lg:shadow-[0_24px_64px_rgba(0,0,0,0.5)] xl:inset-6">
         {/* هدر چسبان */}
         <div className="sticky top-0 z-10 flex shrink-0 items-center justify-between border-b border-white/10 bg-ink px-4 py-3 sm:px-6 sm:py-4">
           <div className="flex items-center gap-3">
@@ -281,7 +281,7 @@ export default function NewBookingModal() {
               </div>
             </div>
 
-            <div className="flex flex-1 flex-col overflow-hidden lg:flex-row">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:flex-row">
               {/* سایدبار دسکتاپ — تصویر و خلاصه */}
               <div className="relative hidden w-[340px] shrink-0 overflow-hidden border-l border-white/10 bg-ink-2 lg:block xl:w-[380px]">
                 <img
@@ -314,8 +314,8 @@ export default function NewBookingModal() {
               </div>
 
               {/* محتوای اصلی — اسکرول مستقل */}
-              <div className="flex flex-1 flex-col overflow-y-auto overscroll-contain">
-                <div className="flex-1 p-4 sm:p-6 lg:p-8">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+                <div className="min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
                   {step === 0 && (
                     <div>
                       <h3 className="font-serif text-lg text-ivory sm:text-xl">دسته را انتخاب کنید</h3>
@@ -479,8 +479,8 @@ export default function NewBookingModal() {
                           ["موبایل", booking.phone],
                         ].map(([k, v]) => (
                           <div key={k} className="flex items-center justify-between gap-4 px-4 py-3 sm:px-5 sm:py-3.5">
-                            <dt className="text-xs text-mist sm:text-sm">{k}</dt>
-                            <dd className="text-right text-sm font-bold text-ivory">{v}</dd>
+                            <dt className="shrink-0 text-xs text-mist sm:text-sm">{k}</dt>
+                            <dd className="min-w-0 break-words text-right text-sm font-bold text-ivory">{v}</dd>
                           </div>
                         ))}
                       </dl>

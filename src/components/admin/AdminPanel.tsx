@@ -46,18 +46,18 @@ export default function AdminPanel({ onClose }: { onClose?: () => void }) {
 
   return (
     <div className="min-h-screen bg-ink text-ivory">
-      <div className="sticky top-0 z-30 flex items-center justify-between border-b border-white/10 bg-ink px-4 py-3 sm:px-6">
-        <div className="flex items-center gap-3">
+      <div className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-ink px-4 py-3 sm:px-6">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
           <span className="rounded-full bg-champagne px-3 py-1 text-xs font-bold text-ink">پنل مدیریت لیندا</span>
           <span className="hidden text-xs text-mist md:inline">مدیر: {user.fullName}</span>
         </div>
-        <div className="flex gap-2">
+        <div className="flex shrink-0 flex-wrap justify-end gap-2">
           {onClose && <button onClick={onClose} className="rounded-full border border-white/10 px-4 py-1.5 text-xs text-ivory">بازگشت به سایت</button>}
           <button onClick={logout} className="rounded-full bg-white/5 px-4 py-1.5 text-xs text-ivory">خروج</button>
         </div>
       </div>
 
-      <div className="flex">
+      <div className="flex min-w-0">
         <aside className="sticky top-[57px] hidden h-[calc(100vh-57px)] w-56 shrink-0 overflow-y-auto border-l border-white/10 bg-ink-2 p-3 md:block">
           <nav className="grid gap-1">
             {tabs.map((t) => (
@@ -69,7 +69,7 @@ export default function AdminPanel({ onClose }: { onClose?: () => void }) {
           <p className="mt-6 text-[11px] leading-relaxed text-mist">تمام تغییرات به صورت آنی در سایت اعمال می‌شوند و در حالت سینمایی و معمولی هماهنگ هستند.</p>
         </aside>
 
-        <div className="flex-1">
+        <div className="min-w-0 flex-1">
           {/* mobile tabs */}
           <div className="flex gap-2 overflow-x-auto border-b border-white/10 bg-ink-2 p-3 md:hidden">
             {tabs.map((t) => (
@@ -236,8 +236,8 @@ function DashboardTab() {
         <h4 className="font-bold text-ivory">رزروهای اخیر</h4>
         <div className="mt-3 grid gap-2">
           {recent.map((b) => (
-            <div key={b.id} className="flex justify-between rounded-lg bg-ink-3 p-3 text-xs">
-              <span className="text-ivory">{b.customerName} · {b.timeSlot}</span>
+            <div key={b.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-ink-3 p-3 text-xs">
+              <span className="min-w-0 break-words text-ivory">{b.customerName} · {b.timeSlot}</span>
               <span className={cn("rounded-full border px-2 py-0.5 text-[10px]", BOOKING_STATUSES[b.status].color)}>{BOOKING_STATUSES[b.status].label}</span>
             </div>
           ))}
@@ -1176,7 +1176,7 @@ function FinanceTab() {
         {card && <><div className="mt-3 grid gap-3 sm:grid-cols-2"><label className="text-xs text-mist">نام صاحب کارت<input value={card.accountName} onChange={(event) => setCard({ ...card, accountName: event.target.value })} maxLength={120} className="mt-1 w-full rounded bg-ink-3 p-2 text-sm text-ivory" /></label><label className="text-xs text-mist">نام بانک<input value={card.bankName} onChange={(event) => setCard({ ...card, bankName: event.target.value })} maxLength={80} className="mt-1 w-full rounded bg-ink-3 p-2 text-sm text-ivory" /></label><label className="text-xs text-mist sm:col-span-2">شماره کارت ۱۶ رقمی<input inputMode="numeric" dir="ltr" value={card.cardNumber} onChange={(event) => setCard({ ...card, cardNumber: event.target.value })} maxLength={32} className="mt-1 w-full rounded bg-ink-3 p-2 text-sm text-ivory" /></label></div><label className="mt-3 flex items-center gap-2 text-sm text-ivory"><input type="checkbox" checked={card.isActive} onChange={(event) => setCard({ ...card, isActive: event.target.checked })} /> فعال‌سازی نمایش به مشتری</label><button type="button" disabled={cardSaving} onClick={() => void savePaymentCard()} className="mt-3 rounded-full bg-champagne px-4 py-2 text-xs font-bold text-ink disabled:opacity-50">{cardSaving ? "در حال ذخیره…" : "ذخیره اطلاعات کارت"}</button></>}
         {paymentQueueError && <p role="alert" className="mt-3 text-xs text-red-200">{paymentQueueError}</p>}
       </section>
-      <section className="rounded-xl border border-white/10 bg-ink-2 p-4"><div className="flex items-center justify-between"><h3 className="font-bold text-ivory">رسیدهای در انتظار بررسی ({paymentQueue.length})</h3><button type="button" onClick={() => void reloadPaymentQueue()} className="text-xs text-champagne underline">تازه‌سازی</button></div>
+      <section className="rounded-xl border border-white/10 bg-ink-2 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold text-ivory">رسیدهای در انتظار بررسی ({paymentQueue.length})</h3><button type="button" onClick={() => void reloadPaymentQueue()} className="text-xs text-champagne underline">تازه‌سازی</button></div>
         {paymentQueue.length === 0 ? <p className="mt-3 text-xs text-mist">رسید در صف بررسی نیست.</p> : <div className="mt-3 grid gap-3">{paymentQueue.map((attempt) => <article key={attempt.id} className="grid gap-3 rounded-xl bg-ink-3 p-3 sm:grid-cols-[1fr_auto] sm:items-center"><div><p className="text-sm font-bold text-ivory">{attempt.booking?.customerName || "مشتری"} · {attempt.booking?.customerPhone || ""}</p><p className="mt-1 text-xs text-mist">رزرو {attempt.booking?.jalaliDate} · {attempt.booking?.timeSlot} · وضعیت رزرو: {BOOKING_STATUSES[attempt.booking?.status as keyof typeof BOOKING_STATUSES]?.label || "نامشخص"} · بیعانه {formatToman(attempt.depositAmountToman)}</p><p className="mt-1 text-[11px] text-mist">ارسال: {new Date(attempt.submittedAt).toLocaleString("fa-IR")}</p><a href={`/api/admin/payment-submissions/${encodeURIComponent(attempt.id)}/receipt`} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs text-champagne underline">مشاهده رسید خصوصی</a></div><div className="flex flex-wrap gap-2"><button type="button" disabled={!(["pending", "awaiting_payment", "confirmed"].includes(attempt.booking?.status))} title={!(["pending", "awaiting_payment", "confirmed"].includes(attempt.booking?.status)) ? "وضعیت رزرو برای تأیید بیعانه مجاز نیست" : undefined} onClick={() => void reviewPayment(attempt.id, "approved")} className="rounded-full bg-emerald-300/15 px-4 py-2 text-xs font-bold text-emerald-200 disabled:cursor-not-allowed disabled:opacity-40">تأیید بیعانه</button><button type="button" onClick={() => void reviewPayment(attempt.id, "rejected")} className="rounded-full bg-red-300/10 px-4 py-2 text-xs font-bold text-red-200">رد با ذکر دلیل</button></div></article>)}</div>}
       </section>
       <section className="rounded-xl border border-white/10 bg-ink-2 p-4"><h3 className="font-bold text-ivory">سوابق رسیدها و تلاش‌های قبلی</h3><div className="mt-3 max-h-80 space-y-2 overflow-y-auto">{paymentHistory.map((attempt) => <div key={attempt.id} className="rounded-lg bg-ink-3 p-3 text-xs"><div className="flex flex-wrap justify-between gap-2"><span className="text-ivory">{attempt.booking?.customerName || "مشتری"} · {attempt.booking?.jalaliDate} · رزرو: {BOOKING_STATUSES[attempt.booking?.status as keyof typeof BOOKING_STATUSES]?.label || "نامشخص"} · {formatToman(attempt.depositAmountToman)}</span><span className={attempt.status === "approved" ? "text-emerald-200" : attempt.status === "rejected" ? "text-red-200" : "text-amber-200"}>{attempt.status === "approved" ? "تأییدشده" : attempt.status === "rejected" ? "ردشده" : "در انتظار"}</span></div>{attempt.reviewReason && <p className="mt-1 leading-5 text-mist">دلیل/یادداشت: {attempt.reviewReason}</p>}<div className="mt-1 flex justify-between text-[11px] text-mist"><span>ارسال: {new Date(attempt.submittedAt).toLocaleString("fa-IR")}{attempt.reviewedAt ? ` · بررسی: ${new Date(attempt.reviewedAt).toLocaleString("fa-IR")}` : ""}</span><a href={`/api/admin/payment-submissions/${encodeURIComponent(attempt.id)}/receipt`} target="_blank" rel="noreferrer" className="text-champagne underline">رسید خصوصی</a></div></div>)}</div></section>
@@ -1189,7 +1189,7 @@ function FinanceTab() {
         <h4 className="font-bold text-ivory">پرفروش‌ترین دسته‌ها</h4>
         {report && revenueByService.length === 0 ? <p className="mt-2 text-xs text-mist">داده‌ای موجود نیست</p> : (
           <ul className="mt-3 space-y-2">
-            {revenueByService.map((item) => <li key={item.categoryId} className="flex justify-between rounded bg-ink-3 p-2 text-xs"><span className="text-ivory">{item.name}</span><span className="text-champagne">{formatToman(item.revenueToman)}</span></li>)}
+            {revenueByService.map((item) => <li key={item.categoryId} className="flex flex-wrap justify-between gap-2 rounded bg-ink-3 p-2 text-xs"><span className="min-w-0 break-words text-ivory">{item.name}</span><span className="text-champagne">{formatToman(item.revenueToman)}</span></li>)}
           </ul>
         )}
       </div>
@@ -1197,8 +1197,8 @@ function FinanceTab() {
         <h4 className="font-bold text-ivory">سوابق پرداخت</h4>
         <div className="mt-3 max-h-64 overflow-y-auto">
           {(report?.recentPayments || []).map((payment) => (
-            <div key={payment.id} className="flex justify-between border-b border-white/5 py-2 text-xs">
-              <span className="text-ivory">{payment.customerName} · {isoToJalaliDisplay(payment.date)}</span>
+            <div key={payment.id} className="flex flex-wrap justify-between gap-2 border-b border-white/5 py-2 text-xs">
+              <span className="min-w-0 break-words text-ivory">{payment.customerName} · {isoToJalaliDisplay(payment.date)}</span>
               <span className="text-champagne">{formatToman(payment.totalPriceToman)} ({payment.paymentStatus})</span>
             </div>
           ))}

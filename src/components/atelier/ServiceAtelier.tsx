@@ -49,7 +49,7 @@ export default function ServiceAtelier() {
         </div>
 
         {/* کارت‌ها — روی موبایل ۱ ستون، بعد ۲، ۳، ۵ */}
-        <div className="grid grid-cols-1 gap-3 grid-cols-2 sm:gap-4 md:grid-cols-3 lg:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 md:grid-cols-3 lg:grid-cols-5">
           {mainCats.map((cat) => {
             const subs = subCategoriesOf(categories, cat.id);
             const count = subs.length > 0 ? subs.length : 1;

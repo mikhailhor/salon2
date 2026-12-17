@@ -136,7 +136,7 @@ export default function CustomerDashboard({ onClose, managerCustomerId }: { onCl
   ] as const;
 
   return (
-    <div className={cn(managerMode ? "space-y-4" : "min-h-screen bg-ink pb-[env(safe-area-inset-bottom)]")}>
+    <div className={cn("min-w-0", managerMode ? "space-y-4" : "min-h-screen bg-ink pb-[env(safe-area-inset-bottom)]")}>
       {managerMode ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-ink-2 px-4 py-3 sm:px-5 sm:py-4">
           <div className="flex min-w-0 items-center gap-3">
@@ -147,7 +147,7 @@ export default function CustomerDashboard({ onClose, managerCustomerId }: { onCl
         </div>
       ) : (
         <div className="sticky top-0 z-20 border-b border-white/10 bg-ink/95 backdrop-blur-md">
-          <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-3 sm:px-5 sm:py-4 md:px-8 lg:px-12">
+          <div className="mx-auto flex min-w-0 max-w-[1440px] items-center justify-between gap-3 px-4 py-3 sm:px-5 sm:py-4 md:px-8 lg:px-12">
             <div className="flex min-w-0 items-center gap-3">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-champagne font-serif text-sm font-bold text-ink sm:h-11 sm:w-11">{customer.fullName.slice(0, 1)}</div>
               <div className="min-w-0"><p className="truncate text-sm font-bold text-ivory sm:text-base">{customer.fullName}</p><p className="truncate text-xs text-mist">{customer.phone}</p></div>
