@@ -43,7 +43,7 @@ interface DataContextValue {
   addHistory: (h: Omit<BeautyHistory, "id">) => Promise<boolean>;
 
   // media
-  addMedia: (m: Omit<MediaItem, "id" | "uploadedAt">) => Promise<boolean>;
+  addMedia: (m: Omit<MediaItem, "id" | "uploadedAt">) => Promise<MediaItem | false>;
   updateMedia: (id: string, patch: Partial<MediaItem>) => Promise<boolean>;
   deleteMedia: (id: string) => Promise<boolean>;
 
@@ -258,12 +258,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     } catch { setDataError("ثبت سابقه در PostgreSQL ناموفق بود؛ وضعیت UI تغییر نکرد."); return false; }
   }, []);
 
-  const addMedia = useCallback(async (m: Omit<MediaItem, "id" | "uploadedAt">) => {
+  const addMedia = useCallback(async (m: Omit<MediaItem, "id" | "uploadedAt">): Promise<MediaItem | false> => {
     const match = /^data:([^;,]+);base64,([A-Za-z0-9+/]+={0,2})$/.exec(m.url);
     if (!match || match[1].toLowerCase() !== m.mimeType.toLowerCase()) { setDataError("فقط فایل واقعی انتخاب‌شده با MIME سازگار قابل بارگذاری است؛ URL به‌تنهایی رسانه نیست."); return false; }
     try {
       const row = await adminAuthRequest<any>("/api/admin/media", { method: "POST", body: JSON.stringify({ filename: m.filename, mimeType: m.mimeType, contentBase64: match[2], altText: m.altText, isPublic: m.isPublic ?? false }) });
-      setMedia((prev) => [{ id: row.id, url: row.url, filename: row.filename, altText: row.altText, mimeType: row.mimeType, sizeLabel: `${row.sizeBytes} B`, isPublic: row.isPublic, uploadedAt: row.uploadedAt, usedIn: row.usedIn ?? [] }, ...prev]); setDataError(null); return true;
+      const item: MediaItem = { id: row.id, url: row.url, filename: row.filename, altText: row.altText, mimeType: row.mimeType, sizeLabel: `${row.sizeBytes} B`, isPublic: row.isPublic, uploadedAt: row.uploadedAt, usedIn: row.usedIn ?? [] }; setMedia((prev) => [item, ...prev]); setDataError(null); return item;
     } catch { setDataError("آپلود فایل رسانه در PostgreSQL انجام نشد."); return false; }
   }, []);
 
